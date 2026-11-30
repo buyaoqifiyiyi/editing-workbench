@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -35,6 +36,14 @@ class _FakeHttpResponse:
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_cli_help_prints_default_windows_paths(self):
+        result = subprocess.run(
+            [sys.executable, '-I', '-m', 'openedit_engine', 'bootstrap', '--help'],
+            capture_output=True, text=True, check=True,
+        )
+        for folder in ('OpenEditTools', 'OpenEditEngine'):
+            self.assertIn('%LOCALAPPDATA%\\' + folder, result.stdout)
+
     def test_craft_download_uses_the_workbench_pins(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
