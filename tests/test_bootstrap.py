@@ -2,19 +2,21 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
-from openedit_engine import api
+from openedit_engine import api, software_detection as detection
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'src' / 'openedit_engine' / 'runtime' / 'scripts'
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import bootstrap_tools  # noqa: E402
+import craft_activation  # noqa: E402
 import upstream_guard  # noqa: E402
 
 
@@ -33,6 +35,24 @@ class _FakeHttpResponse:
 
 
 class BootstrapTests(unittest.TestCase):
+    def test_craft_download_uses_the_workbench_pins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for app in ('filmcraft', 'effectcraft'):
+                entry = bootstrap_tools.CATALOG_BY_ID[app]
+                pinned = entry['version']
+                wrong = root / f'{app}-99.9.9'
+                wrong.mkdir()
+                (wrong / f'{app}-cli.exe').touch()
+                self.assertFalse(bootstrap_tools.detect_component(entry, root, root)[0])
+                with patch.object(bootstrap_tools.platform, 'machine', return_value='AMD64'), \
+                        patch.object(upstream_guard, '_download_verified_zip', side_effect=RuntimeError('end of fixture')) as fetch:
+                    with self.assertRaisesRegex(RuntimeError, 'end of fixture'):
+                        bootstrap_tools._install_craft_release(entry, root)
+                url, _, digest, repo = fetch.call_args.args
+                self.assertEqual(url, f'https://github.com/{repo}/releases/download/v{pinned}/{app}-{pinned}-windows-x64-portable.zip')
+                self.assertEqual(digest, entry['portable_sha256']['x64'])
+
     def test_catalog_integrity_and_no_personal_paths(self):
         ids = [entry['id'] for entry in bootstrap_tools.CATALOG]
         self.assertEqual(len(ids), len(set(ids)))
@@ -41,8 +61,7 @@ class BootstrapTests(unittest.TestCase):
             self.assertIn(entry['tier'], bootstrap_tools.TIERS)
             self.assertTrue(entry['license'].strip(), entry['id'])
             serialized = json.dumps(entry, ensure_ascii=False)
-            self.assertNotIn('MECHREVO', serialized)
-            self.assertNotIn('C:\\Users\\', serialized)
+            self.assertNotRegex(serialized, r'(?i)[a-z]:[/\\]+users[/\\]+')
 
     def test_dry_run_empty_and_prepopulated_temp_dirs(self):
         with tempfile.TemporaryDirectory(prefix='openedit-boot-test-') as tmp:
@@ -67,7 +86,7 @@ class BootstrapTests(unittest.TestCase):
             # Pre-populate a small subset inside isolated temp dirs
             (tools_dir / 'models' / 'vad').mkdir(parents=True, exist_ok=True)
             (tools_dir / 'models' / 'vad' / 'silero_vad.onnx').write_bytes(b'vad-fixture')
-            opt_init = engine_dir / 'optional' / 'pyscenedetect-0.7.2' / 'scenedetect' / '__init__.py'
+            opt_init = engine_dir / 'optional' / 'pyscenedetect-0.7.3' / 'scenedetect' / '__init__.py'
             opt_init.parent.mkdir(parents=True, exist_ok=True)
             opt_init.write_text('# fixture', encoding='utf-8')
             sub_rep = bootstrap_tools.run_bootstrap(
@@ -121,6 +140,174 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn('https://hf-mirror.com', tokens)
         cmd = api.command_for('bootstrap', tokens)
         self.assertEqual(Path(cmd[1]).name, 'bootstrap_tools.py')
+
+
+class CraftReleaseInstallTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='openedit-craft-install-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.tools = self.root / 'custom-tools'
+        self.state_path = self.tools / 'upstream-state.json'
+        self.apps = ('filmcraft', 'effectcraft')
+        self.old_versions = dict(zip(self.apps, ('0.20.1', '0.24.1')))
+        self.payloads = {}
+        self.downloads = []
+        self.fail_app = None
+        overrides = {f'OPENEDIT_{app.upper()}_{suffix}': '' for app in self.apps for suffix in ('CLI', 'ROOT')}
+        self.enterContext(patch.dict(os.environ, {
+            **overrides, 'LOCALAPPDATA': str(self.root), 'OPENEDIT_CRAFT_TOOLS_DIR': str(self.tools),
+        }))
+        self.enterContext(patch.object(bootstrap_tools.platform, 'machine', return_value='AMD64'))
+        self.enterContext(patch.object(bootstrap_tools, '_system_ffmpeg_status', return_value={
+            'ffmpeg': 'fake-ffmpeg', 'ffprobe': 'fake-ffprobe',
+        }))
+        for app in self.apps:
+            entry = bootstrap_tools.CATALOG_BY_ID[app]
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, 'w') as zf:
+                zf.writestr(f'portable/{self.cli_name(app)}', f'release-{app}'.encode())
+            self.payloads[app] = buffer.getvalue()
+            self.enterContext(patch.dict(entry['portable_sha256'], {
+                'x64': hashlib.sha256(self.payloads[app]).hexdigest(),
+            }))
+        self.enterContext(patch('urllib.request.urlopen', side_effect=self.fetch))
+
+    @staticmethod
+    def cli_name(app):
+        return f'{app}-cli{detection._exe_suffix()}'
+
+    def fetch(self, request, **_kwargs):
+        app = Path(request.full_url).name.split('-')[0]
+        self.downloads.append(app)
+        if app == self.fail_app:
+            raise OSError(f'{app} fixture download failed')
+        return _FakeHttpResponse(self.payloads[app])
+
+    def make_cli(self, app, version):
+        cli = self.tools / f'{app}-{version}' / self.cli_name(app)
+        cli.parent.mkdir(parents=True, exist_ok=True)
+        cli.write_bytes(f'legacy-{app}-{version}'.encode())
+        return cli
+
+    def install(self, **kwargs):
+        return bootstrap_tools.run_bootstrap(tier='core', tools_dir=self.tools, engine_dir=self.root / 'engine', **kwargs)
+
+    def active(self, path_cli=None):
+        with patch.object(detection.shutil, 'which', return_value=str(path_cli) if path_cli else None):
+            return {app: detection.find_craft_cli(app) for app in self.apps}
+
+    def seed_old_pair(self, *, pinned):
+        old = {app: self.make_cli(app, version) for app, version in self.old_versions.items()}
+        state = {'schema_version': 1, 'audit': 'preserved'}
+        if pinned:
+            state['active_pair'] = {app: p.relative_to(self.tools).as_posix() for app, p in old.items()}
+        self.state_path.write_text(json.dumps(state), encoding='utf-8')
+        return old, state
+
+    def test_old_pin_and_path_yield_to_release_but_explicit_overrides_win(self):
+        old, old_state = self.seed_old_pair(pinned=True)
+        stray = self.make_cli('filmcraft', '99.9.9')
+        collision = self.make_cli('effectcraft', bootstrap_tools.CATALOG_BY_ID['effectcraft']['version'])
+        collision_bytes = collision.read_bytes()
+        report = self.install()
+        self.assertEqual(report['status'], 'passed')
+        self.assertEqual(self.active(stray), report['craft_pair'])
+        with patch.object(detection.shutil, 'which', return_value=str(stray)), \
+                patch.object(detection, '_tool_path', return_value=None):
+            detected = detection.detect_backends()
+        self.assertEqual({app: detected[app]['path'] for app in self.apps}, report['craft_pair'])
+        self.assertTrue(all(detected[app]['version_status'] in ('verified', 'verified_runtime') for app in self.apps))
+        state = json.loads(self.state_path.read_text(encoding='utf-8'))
+        self.assertEqual(state['previous_pair'], old_state['active_pair'])
+        self.assertEqual(state['audit'], 'preserved')
+        self.assertEqual(collision.read_bytes(), collision_bytes)
+        for app, path in report['craft_pair'].items():
+            self.assertEqual(Path(path).read_bytes(), f'release-{app}'.encode())
+            self.assertEqual(state['verified_versions'][app]['version'], bootstrap_tools.CATALOG_BY_ID[app]['version'])
+        with patch.dict(os.environ, {'OPENEDIT_FILMCRAFT_CLI': str(stray),
+                                     'OPENEDIT_EFFECTCRAFT_ROOT': str(old['effectcraft'].parent)}):
+            self.assertEqual(self.active(), {'filmcraft': str(stray), 'effectcraft': str(old['effectcraft'])})
+        craft_activation.rollback(self.tools, self.state_path)
+        self.assertEqual(self.active(stray), {app: str(path) for app, path in old.items()})
+
+    def test_second_download_failure_keeps_legacy_pair_and_retry_reuses_first(self):
+        old, _ = self.seed_old_pair(pinned=False)
+        before = self.state_path.read_bytes()
+        self.fail_app = 'effectcraft'
+        install_engine = Mock()
+        report = self.install(_before_switch=install_engine)
+        self.assertEqual(report['status'], 'failed')
+        install_engine.assert_not_called()
+        self.assertIsNone(report['craft_pair'])
+        self.assertEqual(self.state_path.read_bytes(), before)
+        self.assertEqual(self.active(), {app: str(path) for app, path in old.items()})
+        self.fail_app = None
+        retry = self.install()
+        self.assertEqual(retry['status'], 'passed')
+        self.assertEqual(self.downloads, ['filmcraft', 'effectcraft', 'effectcraft'])
+        self.assertEqual(self.active(), retry['craft_pair'])
+
+    def test_engine_install_failure_leaves_old_pair_and_cached_retry(self):
+        old, _ = self.seed_old_pair(pinned=True)
+        before = self.state_path.read_bytes()
+
+        def fail_engine_install():
+            self.assertEqual(self.active(), {app: str(path) for app, path in old.items()})
+            raise RuntimeError('fixture engine install failed')
+
+        with self.assertRaisesRegex(RuntimeError, 'fixture engine install failed'):
+            self.install(_before_switch=fail_engine_install)
+        self.assertEqual(self.state_path.read_bytes(), before)
+        install_engine = Mock()
+        self.assertEqual(self.install(_before_switch=install_engine)['status'], 'passed')
+        install_engine.assert_called_once_with()
+        self.assertEqual(self.downloads, list(self.apps))
+
+    def test_bootstrap_refuses_to_race_another_craft_activation(self):
+        with bootstrap_tools.runtime_common.file_lock(self.tools / '.upstream-upgrade.lock'):
+            with self.assertRaisesRegex(ValueError, 'Another OpenEdit Craft upgrade'):
+                self.install()
+        self.assertFalse(self.state_path.exists())
+        self.assertEqual(self.downloads, [])
+
+    def test_single_component_and_failed_state_write_do_not_publish_a_pair(self):
+        self.assertEqual(self.install(only=['filmcraft'])['status'], 'passed')
+        self.assertFalse(self.state_path.exists())
+        with patch.object(detection.shutil, 'which', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'filmcraft-cli not found'):
+                detection.find_craft_cli('filmcraft')
+        write = bootstrap_tools.runtime_common.write_json_atomic
+
+        def fail_state_write(path, payload):
+            if path == self.state_path:
+                raise PermissionError('fixture state write failed')
+            return write(path, payload)
+
+        with patch.object(bootstrap_tools.runtime_common, 'write_json_atomic', side_effect=fail_state_write):
+            with self.assertRaisesRegex(PermissionError, 'fixture state write failed'):
+                self.install()
+        self.assertFalse(self.state_path.exists())
+        self.assertEqual(self.install()['status'], 'passed')
+        self.assertEqual(self.downloads, list(self.apps))
+
+    def test_force_and_repeat_keep_existing_rollback(self):
+        old, _ = self.seed_old_pair(pinned=True)
+        first = self.install()['craft_pair']
+        self.fail_app = 'effectcraft'
+        before = self.state_path.read_bytes()
+        self.assertEqual(self.install(force=True)['status'], 'failed')
+        self.assertEqual(self.state_path.read_bytes(), before)
+        self.assertEqual(self.active(), first)
+        self.fail_app = None
+        forced = self.install(force=True)['craft_pair']
+        self.assertNotEqual(first, forced)
+        self.assertTrue(all(Path(path).is_file() for path in first.values()))
+        after = self.state_path.read_bytes()
+        self.assertEqual(self.install()['craft_pair'], forced)
+        self.assertEqual(self.state_path.read_bytes(), after)
+        craft_activation.rollback(self.tools, self.state_path)
+        self.assertEqual(self.active(), {app: str(path) for app, path in old.items()})
 
 
 if __name__ == '__main__':

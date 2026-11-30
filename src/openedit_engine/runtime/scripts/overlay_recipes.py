@@ -17,6 +17,8 @@ VALID_TEXT_PRESETS = frozenset({
     'dropInLines',
 })
 VALID_BLEND_MODES = frozenset({'Add', 'Screen', 'Overlay', 'Normal'})
+# kinetic_text style -> default reveal seconds (reference AE projects: selector sweeps 0.18 / 0.63-1.74 s)
+KINETIC_TEXT_STYLES = {'pop_bounce': 0.7, 'tracking_sweep': 0.7, 'random_pop': 1.2, 'beat_wave': 0.35, 'flash_sweep': 0.18}
 _HEX_RE = re.compile(r'^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$')
 RECIPE_PATH_PARAMS = {
     'whip_transition': ('clip_a', 'clip_b'),
@@ -251,6 +253,53 @@ def _validate_params(recipe_name, raw_params, duration):
             raise ValueError(f'params.text_preset must be one of {sorted(VALID_TEXT_PRESETS)}')
         p['text_preset'] = tp
         p['position_y'] = _check_num(p.get('position_y', 0.72), 'params.position_y', 0.1, 0.9)
+    elif recipe_name == 'kinetic_text':
+        if 'text' not in p:
+            raise ValueError('overlay recipe kinetic_text requires params.text')
+        p['text'] = _check_text(p['text'], 'params.text', 120)
+        style = p.get('style', 'pop_bounce')
+        if style not in KINETIC_TEXT_STYLES:
+            raise ValueError(f'params.style must be one of {sorted(KINETIC_TEXT_STYLES)}')
+        p['style'] = style
+        p['color'] = _check_hex(p.get('color', '#FFFFFF'), 'params.color')
+        p['accent_color'] = _check_hex(p.get('accent_color', '#FFD23F'), 'params.accent_color')
+        p['stroke_color'] = _check_hex(p.get('stroke_color', '#0B1220'), 'params.stroke_color')
+        p['stroke_width'] = _check_num(p.get('stroke_width', 4.0), 'params.stroke_width', 0.0, 24.0)
+        p['size'] = _check_num(p['size'], 'params.size', 16.0, 300.0) if 'size' in p else None
+        p['position_y'] = _check_num(p.get('position_y', 0.5), 'params.position_y', 0.1, 0.9)
+        p['start'] = _check_num(p.get('start', 0.0), 'params.start', 0.0, duration)
+        p['reveal'] = _check_num(p.get('reveal', KINETIC_TEXT_STYLES[style]), 'params.reveal', 0.05, 10.0)
+        p['by_words'] = _check_bool(p.get('by_words', False), 'params.by_words')
+        p['seed'] = _check_int(p.get('seed', 7), 'params.seed', 0, 10000)
+        p['tracking'] = _check_num(p.get('tracking', -36.0), 'params.tracking', -300.0, 300.0)
+        p['fade_out'] = _check_num(p.get('fade_out', 0.0), 'params.fade_out', 0.0, min(3.0, duration))
+        beats = p.get('beats', [p['start']])
+        if not isinstance(beats, list) or not 1 <= len(beats) <= 64:
+            raise ValueError('params.beats must be an array of 1..64 local times')
+        beats = [_check_num(b, f'params.beats[{i}]', 0.0, duration) for i, b in enumerate(beats)]
+        if any(b2 - b1 < 0.02 for b1, b2 in zip(beats, beats[1:])):
+            raise ValueError('params.beats must be strictly increasing (>= 0.02s apart)')
+        p['beats'] = beats
+    elif recipe_name == 'line_draw':
+        pts = p.get('points', [[0.15, 0.8], [0.5, 0.72], [0.85, 0.8]])
+        if not isinstance(pts, list) or not 2 <= len(pts) <= 32:
+            raise ValueError('params.points must be an array of 2..32 [x, y] pairs (0..1 of the frame)')
+        clean = []
+        for i, pt in enumerate(pts):
+            if not isinstance(pt, list) or len(pt) != 2:
+                raise ValueError(f'params.points[{i}] must be [x, y]')
+            clean.append([_check_num(pt[0], f'params.points[{i}][0]', -0.2, 1.2), _check_num(pt[1], f'params.points[{i}][1]', -0.2, 1.2)])
+        p['points'] = clean
+        p['color'] = _check_hex(p.get('color', '#FFFFFF'), 'params.color')
+        p['width'] = _check_num(p.get('width', 10.0), 'params.width', 1.0, 80.0)
+        p['start'] = _check_num(p.get('start', 0.0), 'params.start', 0.0, duration)
+        p['draw'] = _check_num(p.get('draw', 0.47), 'params.draw', 0.04, 10.0)
+        p['closed'] = _check_bool(p.get('closed', False), 'params.closed')
+        p['erase'] = _check_num(p.get('erase', 0.0), 'params.erase', 0.0, duration)
+        easing = p.get('easing', 'easeOut')
+        if easing not in ('easeOut', 'linear', 'smoothstep', 'easeIn'):
+            raise ValueError('params.easing must be easeOut, easeIn, smoothstep or linear')
+        p['easing'] = easing
     elif recipe_name == 'beat_flash':
         p['color'] = _check_hex(p.get('color', '#FFFFFF'), 'params.color')
         default_peak = round(duration * 0.35, 3)
@@ -720,6 +769,87 @@ def _expand_beat_flash(p, w, h, dur):
         'blend_mode': p['blend_mode'],
         'effects': [{'name': 'Glow', 'values': {'threshold': 35.0, 'radius': 36.0, 'intensity': 1.5}}] if p['glow'] else [],
         'keyframes': [{'path': 'transform/opacity', 'keys': keys, 'interpolation': 'easyEaseOut'}],
+    }]
+
+
+def _expand_kinetic_text(p, w, h, dur):
+    """Per-character AE text-animator moves distilled from the reference projects (see KINETIC_TEXT_STYLES)."""
+    k = min(w, h) / 1080.0
+    size = p['size'] or round(h * 0.11, 1)
+    cx, cy = round(w * 0.5, 2), round(h * p['position_y'] + size * 0.34, 2)
+    st, rv, style = float(p['start']), float(p['reveal']), p['style']
+    based = 2 if p['by_words'] else 1  # Words | Characters Excluding Spaces
+
+    def end_t(t):
+        return round(min(dur, t), 4)
+
+    sel1 = 'text/animators/#1/selectors/#1'
+    anims, kfs = [], []
+    if style in ('pop_bounce', 'random_pop'):
+        sel = {'based_on': based, 'shape': 0}
+        if style == 'random_pop':
+            sel.update({'randomize': True, 'random_seed': p['seed']})
+        anims.append({'name': 'reveal', 'properties': {'scale': [0.0, 0.0, 100.0], 'opacity': 0.0}, 'selector': sel})
+        kfs.append({'path': f'{sel1}/start', 'keys': [{'time': round(st, 4), 'value': 0.0}, {'time': end_t(st + rv), 'value': 100.0}],
+                    'interpolation': 'linear'})
+        if style == 'pop_bounce':
+            # a 30%-wide triangle scale bump trails the reveal front -> each glyph overshoots then settles
+            anims.append({'name': 'bump', 'properties': {'scale': [135.0, 135.0, 100.0]},
+                          'selector': {'based_on': based, 'shape': 3, 'end': 30.0}})
+            kfs.append({'path': 'text/animators/#2/selectors/#1/offset',
+                        'keys': [{'time': round(st, 4), 'value': -30.0}, {'time': end_t(st + rv * 1.3), 'value': 100.0}],
+                        'interpolation': 'linear'})
+    elif style == 'tracking_sweep':
+        anims.append({'name': 'sweep', 'properties': {'opacity': 0.0, 'tracking': p['tracking']}, 'selector': {'based_on': based, 'shape': 5}})
+        kfs.append({'path': f'{sel1}/start', 'keys': [{'time': round(st, 4), 'value': 0.0}, {'time': end_t(st + rv), 'value': 100.0}],
+                    'interpolation': 'easeOut'})
+    else:  # beat_wave / flash_sweep: text stays readable, a highlight band runs through on every beat
+        band = 35.0 if style == 'beat_wave' else 18.0
+        props = {'fillColor': p['accent_color']}
+        if style == 'beat_wave':
+            props.update({'scale': [122.0, 122.0, 100.0], 'tracking': round(p['tracking'] * 0.5, 2)})
+        anims.append({'name': 'wave', 'properties': props, 'selector': {'based_on': based, 'shape': 3, 'end': band, 'offset': -band}})
+        keys, beats = [], p['beats']
+        for i, b in enumerate(beats):
+            stop = b + rv
+            if i + 1 < len(beats):
+                stop = min(stop, beats[i + 1] - 0.006)
+            stop = min(stop, dur)
+            if stop - b < 0.01:
+                continue
+            if keys:
+                keys.append({'time': round(b - 0.003, 4), 'value': 100.0})
+            keys.append({'time': round(b, 4), 'value': -band})
+            keys.append({'time': round(stop, 4), 'value': 100.0})
+        if keys:
+            kfs.append({'path': f'{sel1}/offset', 'keys': keys, 'interpolation': 'easeOut' if style == 'beat_wave' else 'linear'})
+    if p['fade_out'] > 0:
+        kfs.append({'path': 'transform/opacity', 'keys': [{'time': round(dur - p['fade_out'], 4), 'value': 100.0},
+                                                          {'time': round(dur, 4), 'value': 0.0}], 'interpolation': 'easeIn'})
+    sw = round(p['stroke_width'] * k, 2)
+    return [{
+        'type': 'text', 'name': 'kinetic_text', 'text': p['text'], 'size': size, 'color': p['color'],
+        'stroke': sw > 0, 'stroke_color': p['stroke_color'], 'stroke_width': sw, 'justify': 'center',
+        'position': [cx, cy], 'styles': ['dropShadow'], 'text_animators': anims, 'keyframes': kfs,
+    }]
+
+
+def _expand_line_draw(p, w, h, dur):
+    """Trim-Paths stroke growth (reference projects: Trim End 0->100 in 0.47-0.5s), optional erase at the end."""
+    k = min(w, h) / 1080.0
+    st = float(p['start'])
+    kfs = [{'path': 'contents/trim/end', 'keys': [{'time': round(st, 4), 'value': 0.0},
+                                                  {'time': round(min(dur, st + p['draw']), 4), 'value': 100.0}],
+            'interpolation': p['easing']}]
+    if p['erase'] > 0:
+        e0 = max(min(dur, st + p['draw']), dur - p['erase'])
+        if dur - e0 > 0.01:
+            kfs.append({'path': 'contents/trim/start', 'keys': [{'time': round(e0, 4), 'value': 0.0},
+                                                                {'time': round(dur, 4), 'value': 100.0}],
+                        'interpolation': 'easeIn'})
+    return [{
+        'type': 'shape', 'name': 'line_draw', 'path_vertices': [[round(x * w, 2), round(y * h, 2)] for x, y in p['points']],
+        'path_closed': p['closed'], 'stroke': p['color'], 'strokeWidth': round(p['width'] * k, 2), 'trim': True, 'keyframes': kfs,
     }]
 
 
@@ -2085,6 +2215,34 @@ RECIPES = {
             'glow': 'bool (default true)',
         },
         'builder': _expand_beat_flash,
+    },
+    'kinetic_text': {
+        'description': 'Per-character kinetic title from the reference AE projects: pop_bounce (scale-in + overshoot), tracking_sweep (squeezed fade-in), random_pop (random order), beat_wave / flash_sweep (highlight band on every beat).',
+        'params': {
+            'text': 'title text (required, <= 120 chars)',
+            'style': 'pop_bounce | tracking_sweep | random_pop | beat_wave | flash_sweep (default pop_bounce)',
+            'reveal': 'seconds of the reveal / sweep (defaults: pop 0.7, tracking 0.7, random 1.2, wave 0.35, flash 0.18)',
+            'start': 'local seconds the reveal starts (default 0)',
+            'beats': 'beat_wave / flash_sweep: local times of each sweep (default [start])',
+            'by_words': 'bool, animate per word instead of per character (default false)',
+            'size': '16..300 px (default 11% of height)', 'position_y': '0.1..0.9 (default 0.5)',
+            'color': 'hex (default #FFFFFF)', 'accent_color': 'hex highlight for wave/flash (default #FFD23F)',
+            'stroke_color': 'hex (default #0B1220)', 'stroke_width': '0..24 px at 1080p (default 4)',
+            'tracking': '-300..300 squeeze for tracking_sweep / beat_wave (default -36, reference value)',
+            'seed': 'random_pop order seed (default 7)', 'fade_out': '0..3 s fade at the end (default 0)',
+        },
+        'builder': _expand_kinetic_text,
+    },
+    'line_draw': {
+        'description': 'Stroke that draws itself along a path (Trim Paths), optionally erasing at the end; reference timing 0.47 s.',
+        'params': {
+            'points': '2..32 [x, y] pairs in 0..1 frame units (default a gentle underline)',
+            'color': 'hex (default #FFFFFF)', 'width': '1..80 px at 1080p (default 10)',
+            'start': 'local seconds (default 0)', 'draw': '0.04..10 s (default 0.47)',
+            'closed': 'bool (default false)', 'erase': 'seconds of trailing erase at the end (default 0)',
+            'easing': 'easeOut | easeIn | smoothstep | linear (default easeOut)',
+        },
+        'builder': _expand_line_draw,
     },
     'cinematic_bars': {
         'description': 'Smooth animated top and bottom cinema letterbox bars inside transparent overlay comp.',

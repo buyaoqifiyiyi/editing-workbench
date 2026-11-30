@@ -1,19 +1,21 @@
 """Tiered installer and readiness checker for OpenEdit external tools and offline AI models."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.error
 import urllib.request
-import zipfile
+from uuid import uuid4
 
+import file_hash
 import runtime_common
-import upstream_guard
+from openedit_engine import software_detection
 
 TIERS = ('core', 'ai', 'full', 'gpu-heavy')
 _TIER_RANK = {name: idx for idx, name in enumerate(TIERS)}
@@ -54,6 +56,11 @@ CATALOG = (
         'kind': 'github_craft_release',
         'repo': 'storytold/filmcraft',
         'app_id': 'filmcraft',
+        'version': software_detection.VERIFIED_BASELINES['filmcraft']['baseline'],
+        'portable_sha256': {
+            'x64': '59aa7c7f8e4ad2bb14ce58622b4d22d7ed0142172c5597a6a3f81f6eb20862da',
+            'arm64': '07317c0ea859993c3210efe5cd45de208f0511cb40505183d1d66bddf9b642c2',
+        },
         'license': 'MIT OR Apache-2.0',
         'size_mb': 214,
         'description': 'ArtCraft FilmCraft multitrack timeline, Lumetri grading, captions, and MP4/OTIO/FCPXML exporter.',
@@ -64,6 +71,11 @@ CATALOG = (
         'kind': 'github_craft_release',
         'repo': 'storytold/effectcraft',
         'app_id': 'effectcraft',
+        'version': software_detection.VERIFIED_BASELINES['effectcraft']['baseline'],
+        'portable_sha256': {
+            'x64': 'f644a1b66f91051e338f01370fb05932f6115dbfefb197f82d8fa6afa5bea20d',
+            'arm64': '16518d05ecd741c55ff09460e1837c660609457135b989b7a4abf98db1e7498c',
+        },
         'license': 'MIT OR Apache-2.0',
         'size_mb': 216,
         'description': 'ArtCraft EffectCraft motion graphics, 308 VFX, and ProRes 4444 alpha overlay renderer.',
@@ -91,8 +103,8 @@ CATALOG = (
         'id': 'pyscenedetect',
         'tier': 'ai',
         'kind': 'pip_no_deps_target',
-        'package': 'scenedetect==0.7.2',
-        'target_subdir': 'optional/pyscenedetect-0.7.2',
+        'package': 'scenedetect==0.7.3',
+        'target_subdir': 'optional/pyscenedetect-0.7.3',
         'license': 'BSD-3-Clause',
         'size_mb': 1,
         'description': 'Optional PySceneDetect cut detector installed without opencv-python to protect headless CSRT tracking.',
@@ -142,7 +154,7 @@ CATALOG = (
         'id': 'birefnet',
         'tier': 'ai',
         'kind': 'files',
-        'files': (_hf_file('onnx-community/BiRefNet_lite', 'onnx/model.onnx', 'models/matting/birefnet_lite.onnx'),),
+        'files': (_hf_file('onnx-community/BiRefNet_lite-ONNX', 'onnx/model.onnx', 'models/matting/birefnet_lite.onnx'),),
         'license': 'MIT',
         'size_mb': 214,
         'description': 'BiRefNet-lite ONNX weights for commercial-safe non-green-screen matting.',
@@ -233,10 +245,10 @@ CATALOG = (
         'id': 'hyperframes',
         'tier': 'full',
         'kind': 'npm_hyperframes',
-        'packages': ('hyperframes', 'gsap'),
+        'packages': ('hyperframes@0.10.0', 'gsap@3.15.1'),
         'license': 'Apache-2.0',
         'size_mb': 112,
-        'description': 'Headless HyperFrames + GSAP data-motion overlay backend (requires Node.js >=22 + Chrome/Edge).',
+        'description': 'Headless HyperFrames + GSAP data-motion overlay backend (requires Node.js >=22.19 + Chrome/Edge).',
     },
     {
         'id': 'matanyone2_vendor',
@@ -304,6 +316,8 @@ CATALOG = (
 )
 
 CATALOG_BY_ID = {entry['id']: entry for entry in CATALOG}
+CRAFT_APPS = ('filmcraft', 'effectcraft')
+CRAFT_RECEIPT = '.openedit-release.json'
 
 
 def default_tools_dir():
@@ -398,19 +412,39 @@ def _system_ffmpeg_status():
     return found
 
 
-def detect_component(entry, tools_dir, engine_dir):
+def _craft_archive(entry):
+    arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'
+    filename = f"{entry['app_id']}-{entry['version']}-windows-{arch}-portable.zip"
+    return filename, entry['portable_sha256'][arch]
+
+
+def _cached_craft_cli(entry, tools_root, preferred=None):
+    app_id = entry['app_id']
+    _, digest = _craft_archive(entry)
+    release_root = software_detection._workbench_craft_dir(tools_root, app_id)
+    folders = sorted(release_root.glob(f"{entry['version']}-{digest[:16]}-*"))
+    if preferred is not None:
+        folders.sort(key=lambda folder: not preferred.is_relative_to(folder))
+    for folder in folders:
+        try:
+            receipt = json.loads((folder / CRAFT_RECEIPT).read_text(encoding='utf-8'))
+            if receipt['zip_sha256'] != digest:
+                continue
+            cli = software_detection._resolve_pair_cli(tools_root, app_id, receipt['cli'])
+            if folder.resolve() == folder and cli.is_relative_to(folder) and file_hash.matches(cli, receipt['cli_sha256']):
+                return cli
+        except (KeyError, TypeError, ValueError, OSError):
+            continue
+    return None
+
+
+def detect_component(entry, tools_dir, engine_dir, *, preferred=None):
     """Check strictly within tools_dir / engine_dir (except ffmpeg system check) if component is present."""
     cid = entry['id']
     kind = entry['kind']
     if kind == 'github_craft_release':
-        app_id = entry['app_id']
-        cli_name = f'{app_id}-cli.exe' if os.name == 'nt' else f'{app_id}-cli'
-        for folder in sorted(tools_dir.glob(f'{app_id}*'), reverse=True):
-            if folder.is_dir():
-                for hit in sorted(folder.rglob(cli_name)):
-                    if hit.is_file():
-                        return True, str(hit.resolve())
-        return False, None
+        cli = _cached_craft_cli(entry, tools_dir, preferred)
+        return (cli is not None, str(cli) if cli else None)
     if kind == 'system_ffmpeg':
         found = _system_ffmpeg_status()
         if 'ffmpeg' in found and 'ffprobe' in found:
@@ -479,35 +513,101 @@ def select_components(*, tier='ai', only=None):
 
 
 def _install_craft_release(entry, tools_dir, *, keep_archives=False, timeout=120):
-    rel = upstream_guard._fetch_github_latest_release(entry['repo'], timeout=min(int(timeout), 30))
-    tag = str(rel.get('tag_name') or '').strip()
-    version = tag.lstrip('vV') or 'latest'
-    asset, sums_asset = upstream_guard._select_portable_asset(entry['app_id'], version, rel.get('assets'))
-    if not asset or not asset.get('download_url'):
-        raise RuntimeError(f'No Windows portable asset found for {entry["repo"]} ({tag})')
-    expected_sha = upstream_guard._expected_sha256(asset, sums_asset, entry['repo'], timeout=min(int(timeout), 30))
-    dest_dir = (tools_dir / f"{entry['app_id']}-{version}").resolve()
-    with tempfile.TemporaryDirectory(prefix=f"openedit-bootstrap-{entry['app_id']}-", dir=str(tools_dir)) as stage:
+    import upstream_guard
+
+    app_id = entry['app_id']
+    version = entry['version']
+    filename, expected_sha = _craft_archive(entry)
+    url = f"https://github.com/{entry['repo']}/releases/download/v{version}/{filename}"
+    release_root = software_detection._workbench_craft_dir(tools_dir, app_id)
+    if release_root.resolve() != release_root:
+        raise ValueError(f'Craft release directory redirects elsewhere: {release_root}')
+    # Each extraction gets its own path so even --force cannot overwrite an
+    # active installation or its rollback copy before the pair is committed.
+    dest_dir = release_root / f'{version}-{expected_sha[:16]}-{uuid4().hex}'
+    with tempfile.TemporaryDirectory(prefix=f'.bootstrap-{app_id}-', dir=tools_dir) as stage:
         stage_root = Path(stage)
-        zip_path = stage_root / asset['name']
-        if expected_sha:
-            upstream_guard._download_verified_zip(asset['download_url'], zip_path, expected_sha, entry['repo'], timeout=timeout)
-        else:
-            download_file(asset['download_url'], zip_path, timeout=timeout)
+        zip_path = stage_root / filename
+        upstream_guard._download_verified_zip(url, zip_path, expected_sha, entry['repo'], timeout=timeout)
         extract_dir = stage_root / 'extracted'
         upstream_guard._safe_extract_zip(zip_path, extract_dir)
+        staged_cli = Path(upstream_guard._find_staged_cli(extract_dir, app_id))
+        if not staged_cli.stat().st_size:
+            raise ValueError(f'Empty Craft CLI in {filename}')
+        cli = dest_dir / staged_cli.relative_to(extract_dir)
+        runtime_common.write_json_atomic(extract_dir / CRAFT_RECEIPT, {
+            'cli': cli.relative_to(tools_dir).as_posix(),
+            'zip_sha256': expected_sha,
+            'cli_sha256': file_hash.sha256(staged_cli),
+        })
         if keep_archives:
             arch_dir = tools_dir / '_archives'
             arch_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(zip_path, arch_dir / asset['name'])
-        if dest_dir.exists():
-            shutil.rmtree(dest_dir)
-        shutil.move(str(extract_dir), str(dest_dir))
-    cli = upstream_guard._find_staged_cli(dest_dir, entry['app_id'])
+            shutil.copy2(zip_path, arch_dir / filename)
+        release_root.mkdir(exist_ok=True)
+        extract_dir.rename(dest_dir)
     return {'action': 'installed', 'path': str(cli), 'version': version}
 
 
+def _previous_craft_pair(tools_root, state):
+    if 'active_pair' in state:
+        pair = state['active_pair']
+    else:
+        pair = {}
+        for app in CRAFT_APPS:
+            cli = next((p for p in software_detection._legacy_craft_candidates(tools_root, app) if p.is_file()), None)
+            if cli is None:
+                return None
+            pair[app] = cli.relative_to(tools_root).as_posix()
+    try:
+        paths = software_detection.resolve_active_pair(tools_root, pair)
+    except ValueError:
+        return None
+    old_verified = state.get('verified_versions')
+    verified = {}
+    for app, cli in paths.items():
+        info = old_verified.get(app) if isinstance(old_verified, dict) else None
+        digest = file_hash.sha256(cli)
+        version = software_detection._query_cli_version(cli)
+        if not isinstance(info, dict) or info.get('version') != version:
+            info = {'release_verified': False}
+        if info.get('cli_sha256') not in (None, digest):
+            return None
+        verified[app] = dict(info, version=version, tag='v' + version, cli_sha256=digest)
+    return pair, verified
+
+
+def _activate_craft_release(tools_root, state_path, state, components, before_switch):
+    craft = {item['id']: item for item in components if item['id'] in CRAFT_APPS}
+    pair = {app: Path(craft[app]['path']).relative_to(tools_root).as_posix() for app in CRAFT_APPS}
+    paths = software_detection.resolve_active_pair(tools_root, pair)
+    verified = {}
+    for app, cli in paths.items():
+        entry = CATALOG_BY_ID[app]
+        version = entry['version']
+        _, digest = _craft_archive(entry)
+        verified[app] = dict(version=version, tag='v' + version, zip_sha256=digest, cli_sha256=file_hash.sha256(cli))
+    old_verified = state.get('verified_versions')
+    same_release = state.get('workbench_release') is True and isinstance(old_verified, dict) and all(
+        isinstance(old_verified.get(app), dict)
+        and old_verified[app].get('zip_sha256') == verified[app]['zip_sha256']
+        for app in CRAFT_APPS
+    )
+    updated = dict(state, schema_version=1, workbench_release=True, active_pair=pair, verified_versions=verified)
+    if state.get('active_pair') != pair and not same_release:
+        previous = _previous_craft_pair(tools_root, state)
+        if previous:
+            updated['previous_pair'], updated['previous_verified_versions'] = previous
+    if before_switch is not None:
+        before_switch()
+    if updated != state:
+        runtime_common.write_json_atomic(state_path, updated)
+    return {app: str(path) for app, path in paths.items()}
+
+
 def _install_zip_bundle(entry, tools_dir, *, keep_archives=False, timeout=120):
+    import upstream_guard
+
     dest_dir = (tools_dir / entry['target_dir']).resolve()
     with tempfile.TemporaryDirectory(prefix=f"openedit-bootstrap-{entry['id']}-", dir=str(tools_dir)) as stage:
         stage_root = Path(stage)
@@ -559,7 +659,7 @@ def _install_pyscenedetect(entry, engine_dir):
 def _install_npm_hyperframes(entry, tools_dir):
     npm = shutil.which('npm.cmd') or shutil.which('npm')
     if not npm:
-        raise RuntimeError('npm not found in PATH; install Node.js >=22 and re-run bootstrap --tier full')
+        raise RuntimeError('npm not found in PATH; install Node.js >=22.19 and re-run bootstrap --tier full')
     hf_dir = (tools_dir / 'hyperframes').resolve()
     hf_dir.mkdir(parents=True, exist_ok=True)
     pkg_json = hf_dir / 'package.json'
@@ -603,7 +703,7 @@ def _install_torch_venv(entry, tools_dir, torch_index_url):
 
 def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_endpoint=None,
                   torch_index_url=DEFAULT_TORCH_INDEX_URL, dry_run=False, force=False,
-                  keep_archives=False, timeout=120):
+                  keep_archives=False, timeout=120, _before_switch=None):
     tools_root = (
         Path(os.path.expandvars(str(tools_dir))).expanduser().resolve()
         if tools_dir is not None else default_tools_dir()
@@ -614,6 +714,9 @@ def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_e
     )
     endpoint = normalize_hf_endpoint(hf_endpoint)
     selected = select_components(tier=tier, only=only)
+    selected_craft = {entry['id'] for entry in selected if entry['kind'] == 'github_craft_release'}
+    full_pair = selected_craft == set(CRAFT_APPS)
+    state_path = tools_root / 'upstream-state.json'
     if not dry_run:
         tools_root.mkdir(parents=True, exist_ok=True)
         engine_root.mkdir(parents=True, exist_ok=True)
@@ -622,15 +725,21 @@ def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_e
     items = []
     manual_hints = []
 
-    def _run_install():
+    def _run_install(state):
+        try:
+            active_paths = software_detection.resolve_active_pair(tools_root, state.get('active_pair'))
+        except ValueError:
+            active_paths = {}
         for entry in selected:
-            present, found_path = detect_component(entry, tools_root, engine_root)
+            present, found_path = detect_component(entry, tools_root, engine_root, preferred=active_paths.get(entry['id']))
             rec = {
                 'id': entry['id'],
                 'tier': entry['tier'],
                 'license': entry['license'],
                 'approx_size_mb': entry['size_mb'],
             }
+            if entry['id'] in selected_craft:
+                rec['version'] = entry['version']
             if present and not (force and entry['kind'] != 'system_ffmpeg'):
                 rec.update(status='already_installed', path=found_path)
                 summary['already_installed'] += 1
@@ -673,14 +782,22 @@ def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_e
                 summary['failed'] += 1
             items.append(rec)
 
+    craft_pair = None
     if dry_run:
-        _run_install()
+        _run_install(software_detection._read_upstream_state(state_path) if full_pair else {})
     else:
         with runtime_common.file_lock(
             tools_root / '.bootstrap.lock', blocking=False, pad_empty=False,
             busy_message='Another openedit bootstrap task is already running',
         ):
-            _run_install()
+            craft_lock = runtime_common.file_lock(
+                tools_root / '.upstream-upgrade.lock', busy_message='Another OpenEdit Craft upgrade is running',
+            ) if selected_craft else nullcontext()
+            with craft_lock:
+                state = software_detection._read_upstream_state(state_path) if full_pair else {}
+                _run_install(state)
+                if full_pair and not summary['failed']:
+                    craft_pair = _activate_craft_release(tools_root, state_path, state, items, _before_switch)
 
     status = 'failed' if summary['failed'] > 0 else 'passed'
     return {
@@ -692,11 +809,12 @@ def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_e
         'hf_endpoint': endpoint,
         'summary': summary,
         'components': items,
+        'craft_pair': craft_pair,
         'manual_hints': manual_hints,
     }
 
 
-def main(argv=None):
+def main(argv=None, *, _before_switch=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8', errors='replace')
@@ -724,6 +842,7 @@ def main(argv=None):
             force=args.force,
             keep_archives=args.keep_archives,
             timeout=args.timeout,
+            _before_switch=_before_switch,
         )
     except Exception as exc:
         print(json.dumps({'status': 'failed', 'error': str(exc)}, ensure_ascii=False, indent=2))

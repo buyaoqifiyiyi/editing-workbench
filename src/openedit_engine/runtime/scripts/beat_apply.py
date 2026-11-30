@@ -112,7 +112,8 @@ def apply(args):
         raise ValueError('Beat application requires at least two plain primary clips and no captions/effects/composites/missing assets')
     cursor = 0
     forbidden = ('transform', 'keyframes', 'motion_easing', 'animations', 'effects', 'filters',
-                 'grading', 'mask', 'chroma', 'background', 'mix_mode', 'transition', 'speed_curve', 'matting_cache')
+                 'grading', 'mask', 'chroma', 'background', 'mix_mode', 'transition', 'speed_curve', 'matting_cache',
+                 'shader_fx')
     for clip in plan['clips']:
         if (clip['track'] != 'video' or editor.us(clip['start']) != cursor or clip['speed'] != 1 or
                 clip['volume'] != 0 or any(clip.get(k) for k in forbidden)):

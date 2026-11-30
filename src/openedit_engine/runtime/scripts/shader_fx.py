@@ -296,6 +296,277 @@ vec4 transition(vec2 uv) {
 }
 """,
     },
+    # The presets below are original implementations written for this engine (same MIT terms as the
+    # file), following the GL-Transitions `transition(uv)` contract; no third-party GLSL was copied.
+    'whip_pan': {
+        'defaults': {'direction': [1.0, 0.0], 'blur': 0.35},
+        'glsl': """
+uniform vec2 direction;
+uniform float blur;
+vec4 strip_wp(vec2 q, vec2 dir) {
+    if (q.x >= 0.0 && q.x <= 1.0 && q.y >= 0.0 && q.y <= 1.0) return getFromColor(q);
+    return getToColor(q - dir);
+}
+vec4 transition(vec2 uv) {
+    vec2 dir = abs(direction.x) >= abs(direction.y) ? vec2(sign(direction.x + 1e-6), 0.0) : vec2(0.0, sign(direction.y));
+    float p = progress;
+    float e = p < 0.5 ? 4.0 * p * p * p : 1.0 - pow(-2.0 * p + 2.0, 3.0) / 2.0;
+    float bell = sin(p * 3.14159265);
+    // 48 taps keep the gap between ghost copies small at peak blur; interleaved gradient noise on
+    // gl_FragCoord is float-precision safe (a sin() hash on large arguments collapses into stripes)
+    float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    vec4 acc = vec4(0.0);
+    for (int i = 0; i < 48; i++) {
+        float k = ((float(i) + jit) / 48.0 - 0.5) * blur * bell;
+        acc += strip_wp(uv + dir * (e + k), dir);
+    }
+    return vec4(acc.rgb / 48.0, 1.0);
+}
+""",
+    },
+    'flash_white': {
+        'defaults': {'intensity': 1.0, 'width': 6.0},
+        'glsl': """
+uniform float intensity;
+uniform float width;
+vec4 transition(vec2 uv) {
+    float f = exp(-pow((progress - 0.5) * width, 2.0)) * intensity;
+    vec4 c = progress < 0.5 ? getFromColor(uv) : getToColor(uv);
+    return vec4(mix(c.rgb, vec3(1.0), clamp(f, 0.0, 1.0)), 1.0);
+}
+""",
+    },
+    'pixelize': {
+        'defaults': {'minCells': 12.0},
+        'glsl': """
+uniform float minCells;
+vec4 transition(vec2 uv) {
+    float d = min(progress, 1.0 - progress);
+    float s = pow(clamp(2.0 * d, 0.0, 1.0), 0.6);
+    vec2 grid = vec2(ratio, 1.0) * mix(480.0, minCells, s);
+    vec2 p = s > 0.02 ? (floor(uv * grid) + 0.5) / grid : uv;
+    return mix(getFromColor(p), getToColor(p), smoothstep(0.4, 0.6, progress));
+}
+""",
+    },
+    'ripple': {
+        'defaults': {'amplitude': 60.0, 'speed': 40.0, 'strength': 0.03},
+        'glsl': """
+uniform float amplitude;
+uniform float speed;
+uniform float strength;
+vec4 transition(vec2 uv) {
+    vec2 dir = (uv - vec2(0.5)) * vec2(ratio, 1.0);
+    float dist = length(dir);
+    vec2 off = dist > 1e-4 ? dir / dist * sin(dist * amplitude - progress * speed) * strength * sin(progress * 3.14159265) : vec2(0.0);
+    off.x /= ratio;
+    return mix(getFromColor(uv + off), getToColor(uv + off), smoothstep(0.2, 0.8, progress));
+}
+""",
+    },
+    'noise_dissolve': {
+        'defaults': {'edge': 0.12, 'scale': 6.0, 'glow': 0.8},
+        'glsl': """
+uniform float edge;
+uniform float scale;
+uniform float glow;
+float h_nd(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+float vn_nd(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h_nd(i), h_nd(i + vec2(1.0, 0.0)), f.x), mix(h_nd(i + vec2(0.0, 1.0)), h_nd(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+vec4 transition(vec2 uv) {
+    vec2 q = uv * vec2(ratio, 1.0) * scale;
+    float n = 0.5 * vn_nd(q) + 0.25 * vn_nd(q * 2.03) + 0.125 * vn_nd(q * 4.01) + 0.0625 * vn_nd(q * 8.07);
+    n /= 0.9375;
+    float t = progress * (1.0 + edge) - edge;
+    float m = smoothstep(t, t + edge, n);
+    vec4 c = mix(getToColor(uv), getFromColor(uv), m);
+    float rim = 1.0 - abs(m * 2.0 - 1.0);
+    return vec4(clamp(c.rgb + rim * glow * vec3(1.0, 0.62, 0.28), 0.0, 1.0), 1.0);
+}
+""",
+    },
+    'doorway': {
+        'defaults': {'depth': 0.75},
+        'glsl': """
+uniform float depth;
+vec4 transition(vec2 uv) {
+    float e = progress * progress * (3.0 - 2.0 * progress);
+    float hw = 0.5 * e;
+    if (uv.x < 0.5 - hw) return getFromColor(uv + vec2(hw, 0.0));
+    if (uv.x > 0.5 + hw) return getFromColor(uv - vec2(hw, 0.0));
+    float z = mix(depth, 1.0, e);
+    return getToColor((uv - 0.5) * z + 0.5);
+}
+""",
+    },
+    'slice_shift': {
+        'defaults': {'count': 9.0, 'stagger': 0.4},
+        'glsl': """
+uniform float count;
+uniform float stagger;
+vec4 transition(vec2 uv) {
+    float band = floor(uv.y * count);
+    float delay = fract(sin(band * 78.233 + 1.7) * 43758.5453) * stagger;
+    float p = clamp((progress - delay) / max(1.0 - stagger, 0.05), 0.0, 1.0);
+    p = p * p * (3.0 - 2.0 * p);
+    float dir = mod(band, 2.0) < 1.0 ? 1.0 : -1.0;
+    vec2 a = uv + vec2(dir * p, 0.0);
+    if (a.x >= 0.0 && a.x <= 1.0) return getFromColor(a);
+    return getToColor(a - vec2(dir, 0.0));
+}
+""",
+    },
+    'circle_iris': {
+        'defaults': {'smoothness': 0.08, 'center': [0.5, 0.5]},
+        'glsl': """
+uniform float smoothness;
+uniform vec2 center;
+vec4 transition(vec2 uv) {
+    vec2 d = (uv - center) * vec2(ratio, 1.0);
+    // farthest corner from center (aspect-corrected), so the iris finishes exactly at progress=1
+    vec2 far = max(center, 1.0 - center) * vec2(ratio, 1.0);
+    float r = progress * (length(far) + smoothness);
+    float m = smoothstep(r - smoothness, r, length(d));
+    return mix(getToColor(uv), getFromColor(uv), m);
+}
+""",
+    },
+    'venetian_blinds': {
+        'defaults': {'count': 12.0, 'smoothness': 0.08, 'vertical': 0.0},
+        'glsl': """
+uniform float count;
+uniform float smoothness;
+uniform float vertical;
+vec4 transition(vec2 uv) {
+    float axis = mix(uv.y, uv.x, step(0.5, vertical));
+    // every slat is an identical repeating stripe 0..1; all slats wipe open in sync, classic venetian-blinds look
+    float band = fract(axis * count);
+    float edge = smoothstep(progress - smoothness, progress, band);
+    return mix(getToColor(uv), getFromColor(uv), edge);
+}
+""",
+    },
+    'luma_highlight': {
+        'defaults': {'smoothness': 0.30, 'edge_glow': 0.065, 'from_weight': 0.75},
+        'glsl': """
+uniform float smoothness;
+uniform float edge_glow;
+uniform float from_weight;
+vec4 transition(vec2 uv) {
+    vec4 a = getFromColor(uv);
+    vec4 b = getToColor(uv);
+    float la = dot(a.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float lb = dot(b.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float w = clamp(from_weight, 0.0, 1.0);
+    float luma = clamp(w * la + (1.0 - w) * lb, 0.0, 1.0);
+    float sm = max(smoothness, 0.01);
+    float thresh = mix(1.02, -sm - 0.02, progress);
+    float m = smoothstep(thresh, thresh + sm, luma);
+    float band = m * (1.0 - m) * 4.0 * edge_glow * sin(clamp(progress, 0.0, 1.0) * 3.14159265);
+    vec3 rgb = clamp(mix(a.rgb, b.rgb, m) + vec3(1.0, 0.96, 0.90) * band, 0.0, 1.0);
+    return vec4(rgb, 1.0);
+}
+""",
+    },
+    'luma_shadow': {
+        'defaults': {'smoothness': 0.32, 'from_weight': 0.70},
+        'glsl': """
+uniform float smoothness;
+uniform float from_weight;
+vec4 transition(vec2 uv) {
+    vec4 a = getFromColor(uv);
+    vec4 b = getToColor(uv);
+    float la = dot(a.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float lb = dot(b.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float w = clamp(from_weight, 0.0, 1.0);
+    float invLuma = 1.0 - clamp(w * la + (1.0 - w) * lb, 0.0, 1.0);
+    float sm = max(smoothness, 0.01);
+    float thresh = mix(1.02, -sm - 0.02, progress);
+    float m = smoothstep(thresh, thresh + sm, invLuma);
+    return vec4(mix(a.rgb, b.rgb, m), 1.0);
+}
+""",
+    },
+    'organic_diagonal_wipe': {
+        'defaults': {'smoothness': 0.28, 'noise_scale': 3.4, 'noise_amp': 0.16, 'angle_x': 0.62},
+        'glsl': """
+uniform float smoothness;
+uniform float noise_scale;
+uniform float noise_amp;
+uniform float angle_x;
+float odw_hash(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+float odw_noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(odw_hash(i), odw_hash(i + vec2(1.0, 0.0)), f.x),
+        mix(odw_hash(i + vec2(0.0, 1.0)), odw_hash(i + vec2(1.0, 1.0)), f.x),
+        f.y
+    );
+}
+vec4 transition(vec2 uv) {
+    vec2 q = uv * vec2(ratio, 1.0) * max(noise_scale, 0.5);
+    float n = 0.65 * odw_noise(q) + 0.35 * odw_noise(q * 2.13 + 7.4);
+    float ax = clamp(angle_x, 0.0, 1.0);
+    float diag = uv.x * ax + (1.0 - uv.y) * (1.0 - ax);
+    float field = diag + (n - 0.5) * noise_amp;
+    float sm = max(smoothness, 0.01);
+    float max_n = 0.5 * abs(noise_amp);
+    float thresh = mix(-sm - max_n - 0.02, 1.0 + max_n + 0.02, progress);
+    float m = 1.0 - smoothstep(thresh, thresh + sm, field);
+    return mix(getFromColor(uv), getToColor(uv), m);
+}
+""",
+    },
+    'crystal_prism_dissolve': {
+        'defaults': {'scale': 5.2, 'edge': 0.24, 'glow': 0.18, 'glow_color': (0.58, 0.86, 1.0)},
+        'glsl': """
+uniform float scale;
+uniform float edge;
+uniform float glow;
+uniform vec3 glow_color;
+float cpd_hash(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+float cpd_noise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(cpd_hash(i), cpd_hash(i + vec2(1.0, 0.0)), f.x),
+        mix(cpd_hash(i + vec2(0.0, 1.0)), cpd_hash(i + vec2(1.0, 1.0)), f.x),
+        f.y
+    );
+}
+vec4 transition(vec2 uv) {
+    vec2 p = uv * vec2(ratio, 1.0);
+    vec2 q = mat2(0.7071, -0.7071, 0.7071, 0.7071) * p * max(scale, 0.5);
+    float n = 0.50 * cpd_noise(q) + 0.28 * cpd_noise(q * 2.07 + 3.1) + 0.14 * cpd_noise(q * 4.19) + 0.08 * cpd_noise(q * 8.03);
+    float ed = max(edge, 0.01);
+    float thresh = mix(-ed - 0.02, 1.02, progress);
+    float m = 1.0 - smoothstep(thresh, thresh + ed, n);
+    vec4 a = getFromColor(uv);
+    vec4 b = getToColor(uv);
+    float band = m * (1.0 - m) * 4.0 * glow * sin(clamp(progress, 0.0, 1.0) * 3.14159265);
+    return vec4(clamp(mix(a.rgb, b.rgb, m) + glow_color * band, 0.0, 1.0), 1.0);
+}
+""",
+    },
 }
 
 ISF_PRESETS = {
@@ -303,33 +574,245 @@ ISF_PRESETS = {
   "DESCRIPTION": "Warm 35mm film halation & soft specular bloom (ISF MIT)",
   "INPUTS": [
     {"NAME": "intensity", "TYPE": "float", "DEFAULT": 0.65, "MIN": 0.0, "MAX": 2.0},
-    {"NAME": "threshold", "TYPE": "float", "DEFAULT": 0.65, "MIN": 0.1, "MAX": 1.0},
-    {"NAME": "radius", "TYPE": "float", "DEFAULT": 4.0, "MIN": 0.5, "MAX": 16.0},
+    {"NAME": "threshold", "TYPE": "float", "DEFAULT": 0.8, "MIN": 0.1, "MAX": 0.98},
+    {"NAME": "radius", "TYPE": "float", "DEFAULT": 8.0, "MIN": 0.5, "MAX": 32.0},
     {"NAME": "tint_red", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 1.5}
   ]
 }*/
+// Highlight extraction: soft knee above threshold, squared so mid-bright skin
+// barely contributes while speculars / light sources dominate.
+float bright_mask(vec3 s) {
+    float luma = max(dot(s, vec3(0.2126, 0.7152, 0.0722)), max(s.r, max(s.g, s.b)) * 0.85);
+    float k = clamp((luma - threshold) / max(1.0 - threshold, 1e-3), 0.0, 1.0);
+    return k * k;
+}
 void main() {
     vec2 uv = isf_FragNormCoord;
     vec4 base = IMG_NORM_PIXEL(inputImage, uv);
-    vec2 texel = radius / max(RENDERSIZE, vec2(1.0));
+    // radius = spread unit in pixels; halo reaches ~6x radius (48px at default)
+    vec2 px = 1.0 / max(RENDERSIZE, vec2(1.0));
+    float reach = radius * 6.0;
     vec3 glow = vec3(0.0);
     float wsum = 0.0;
-    for (int x = -2; x <= 2; x++) {
-        for (int y = -2; y <= 2; y++) {
-            float d = length(vec2(float(x), float(y)));
-            float w = exp(-0.35 * d * d);
-            vec3 s = IMG_NORM_PIXEL(inputImage, uv + vec2(float(x), float(y)) * texel).rgb;
-            float luma = dot(s, vec3(0.2126, 0.7152, 0.0722));
-            float mask = smoothstep(threshold, 1.0, luma);
-            glow += s * mask * w;
-            wsum += w;
-        }
+    // 48-tap golden-angle spiral: wide, smooth falloff in a single pass
+    for (int i = 0; i < 48; i++) {
+        float fi = float(i) + 0.5;
+        float r = sqrt(fi / 48.0);
+        float a = fi * 2.39996323;
+        vec2 o = vec2(cos(a), sin(a)) * r * reach;
+        float w = exp(-2.2 * r * r);
+        vec3 s = IMG_NORM_PIXEL(inputImage, uv + o * px).rgb;
+        glow += s * bright_mask(s) * w;
+        wsum += w;
     }
     glow /= max(wsum, 1e-4);
-    vec3 halation = glow * vec3(1.15 * tint_red + 0.15, 0.52, 0.24) * intensity;
-    vec3 out_rgb = clamp(base.rgb + halation, 0.0, 1.0);
+    vec3 halation = clamp(glow * vec3(1.15 * tint_red + 0.15, 0.52, 0.24) * intensity * 1.6, 0.0, 1.0);
+    // screen blend: lifts dark surroundings into a glow, never clips bright skin to white
+    vec3 out_rgb = 1.0 - (1.0 - clamp(base.rgb, 0.0, 1.0)) * (1.0 - halation);
     float halo_alpha = clamp(max(base.a, dot(halation, vec3(0.3333)) * 1.4), 0.0, 1.0);
     gl_FragColor = vec4(out_rgb, halo_alpha);
+}
+""",
+    'light_leak': """/*{
+  "DESCRIPTION": "Organic film light leak: drifting warm edge blobs with flicker and streaks, screen-blended",
+  "INPUTS": [
+    {"NAME": "intensity", "TYPE": "float", "DEFAULT": 0.6, "MIN": 0.0, "MAX": 1.5},
+    {"NAME": "speed", "TYPE": "float", "DEFAULT": 0.35, "MIN": 0.0, "MAX": 3.0},
+    {"NAME": "seed", "TYPE": "float", "DEFAULT": 3.0, "MIN": 0.0, "MAX": 100.0},
+    {"NAME": "warmth", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "flash", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 1.0}
+  ]
+}*/
+float hash_ll(float n) {
+    return fract(sin(n * 91.345 + seed * 17.13) * 43758.5453);
+}
+float noise_ll(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n = i.x + i.y * 57.0;
+    return mix(mix(hash_ll(n), hash_ll(n + 1.0), f.x), mix(hash_ll(n + 57.0), hash_ll(n + 58.0), f.x), f.y);
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec4 base = IMG_NORM_PIXEL(inputImage, uv);
+    float aspect = RENDERSIZE.x / max(RENDERSIZE.y, 1.0);
+    float t = TIME * speed;
+    vec3 leak = vec3(0.0);
+    for (int i = 0; i < 3; i++) {
+        float fi = float(i);
+        vec2 c = vec2(hash_ll(fi * 3.1) * 1.4 - 0.2 + 0.35 * sin(t * (0.6 + 0.3 * fi) + fi * 2.0),
+                      hash_ll(fi * 7.7) * 1.2 - 0.1 + 0.25 * cos(t * (0.5 + 0.2 * fi) + fi));
+        // leaks live near the frame edges, like light entering at the film gate
+        c.x = mix(c.x, step(0.5, c.x) * 1.1 - 0.05, 0.6);
+        vec2 d = (uv - c) * vec2(aspect, 1.0);
+        float r = 0.35 + 0.25 * hash_ll(fi * 11.0);
+        float blob = exp(-dot(d, d) / (r * r));
+        vec3 warm = mix(vec3(1.0, 0.35, 0.08), vec3(1.0, 0.78, 0.38), hash_ll(fi * 5.3));
+        leak += mix(vec3(1.0, 0.45, 0.75), warm, warmth) * blob;
+    }
+    float flick = 0.75 + 0.25 * noise_ll(vec2(t * 3.0, seed));
+    float streak = noise_ll(vec2(uv.x * 3.0 + t, uv.y * 0.6)) * 0.5 + 0.5;
+    leak = clamp(leak * flick * streak * intensity + vec3(1.0, 0.85, 0.7) * flash, 0.0, 1.0);
+    vec3 o = 1.0 - (1.0 - clamp(base.rgb, 0.0, 1.0)) * (1.0 - leak);
+    gl_FragColor = vec4(o, max(base.a, dot(leak, vec3(0.3333))));
+}
+""",
+    'impact_shake': """/*{
+  "DESCRIPTION": "Decaying impact camera shake (position + roll) with shutter motion blur and edge-safe overscan",
+  "INPUTS": [
+    {"NAME": "amplitude", "TYPE": "float", "DEFAULT": 28.0, "MIN": 0.0, "MAX": 120.0},
+    {"NAME": "frequency", "TYPE": "float", "DEFAULT": 24.0, "MIN": 1.0, "MAX": 60.0},
+    {"NAME": "decay", "TYPE": "float", "DEFAULT": 0.35, "MIN": 0.05, "MAX": 5.0},
+    {"NAME": "start", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 30.0},
+    {"NAME": "rotation", "TYPE": "float", "DEFAULT": 1.2, "MIN": 0.0, "MAX": 8.0},
+    {"NAME": "blur", "TYPE": "float", "DEFAULT": 0.6, "MIN": 0.0, "MAX": 1.5}
+  ]
+}*/
+float h_sk(float n) {
+    return fract(sin(n * 12.9898) * 43758.5453) * 2.0 - 1.0;
+}
+float n_sk(float x, float s) {
+    float i = floor(x);
+    float f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(h_sk(i + s), h_sk(i + 1.0 + s), f);
+}
+float env_sk(float t) {
+    float lt = t - start;
+    if (lt < 0.0) return 0.0;
+    float e = max(0.0, 1.0 - lt / decay);
+    return e * e;
+}
+vec3 shake_at(float t) {
+    float lt = max(t - start, 0.0) * frequency;
+    float e = env_sk(t);
+    return vec3(n_sk(lt, 3.7) * amplitude * e, n_sk(lt, 91.1) * amplitude * e, n_sk(lt * 0.7, 47.3) * radians(rotation) * e);
+}
+vec2 warp_sk(vec2 uv, vec3 s, float zoom) {
+    vec2 p = (uv - 0.5) * RENDERSIZE;
+    float cs = cos(s.z);
+    float sn = sin(s.z);
+    p = vec2(cs * p.x - sn * p.y, sn * p.x + cs * p.y) / zoom - s.xy;
+    return p / max(RENDERSIZE, vec2(1.0)) + 0.5;
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    float e = env_sk(TIME);
+    // overscan just enough to hide the frame edge at the current shake strength
+    float zoom = 1.0 + e * (amplitude * 2.2 / max(min(RENDERSIZE.x, RENDERSIZE.y), 1.0) + radians(rotation) * 0.6);
+    vec4 acc = vec4(0.0);
+    float shutter = blur / 48.0;
+    for (int i = 0; i < 6; i++) {
+        float k = float(i) / 5.0;
+        acc += IMG_NORM_PIXEL(inputImage, warp_sk(uv, shake_at(TIME - shutter * k), zoom));
+    }
+    gl_FragColor = acc / 6.0;
+}
+""",
+    'handheld_shake': """/*{
+  "DESCRIPTION": "Continuous handheld camera life (multi-octave smooth noise on position + roll, S_Shake style); decay>0 fades it out after start. Pixel amplitude is at 1080p and auto-scaled",
+  "INPUTS": [
+    {"NAME": "amplitude", "TYPE": "float", "DEFAULT": 9.0, "MIN": 0.0, "MAX": 80.0},
+    {"NAME": "frequency", "TYPE": "float", "DEFAULT": 2.2, "MIN": 0.2, "MAX": 12.0},
+    {"NAME": "rotation", "TYPE": "float", "DEFAULT": 0.35, "MIN": 0.0, "MAX": 5.0},
+    {"NAME": "start", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 30.0},
+    {"NAME": "decay", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 10.0},
+    {"NAME": "seed", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 100.0}
+  ]
+}*/
+float h_hh(float n) {
+    return fract(sin(n * 12.9898) * 43758.5453) * 2.0 - 1.0;
+}
+float n_hh(float x, float s) {
+    float i = floor(x);
+    float f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(h_hh(i + s), h_hh(i + 1.0 + s), f);
+}
+float fbm_hh(float x, float s) {
+    return n_hh(x, s) * 0.6 + n_hh(x * 2.07, s + 17.0) * 0.28 + n_hh(x * 4.13, s + 41.0) * 0.12;
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    float lt = TIME - start;
+    float e = 0.0;
+    if (lt >= 0.0) {
+        e = decay <= 0.001 ? 1.0 : pow(max(0.0, 1.0 - lt / decay), 2.0);
+    }
+    float minrs = max(min(RENDERSIZE.x, RENDERSIZE.y), 1.0);
+    float k = minrs / 1080.0;
+    float ph = max(lt, 0.0) * frequency;
+    float sd = seed * 7.0;
+    vec2 off = vec2(fbm_hh(ph, sd), fbm_hh(ph, sd + 53.0)) * amplitude * k * e;
+    float rot = fbm_hh(ph * 0.8, sd + 101.0) * radians(rotation) * e;
+    float zoom = 1.0 + e * (amplitude * k * 2.2 / minrs + radians(rotation) * 0.6);
+    vec2 p = (uv - 0.5) * RENDERSIZE;
+    float cs = cos(rot);
+    float sn = sin(rot);
+    p = vec2(cs * p.x - sn * p.y, sn * p.x + cs * p.y) / zoom - off;
+    gl_FragColor = IMG_NORM_PIXEL(inputImage, p / max(RENDERSIZE, vec2(1.0)) + 0.5);
+}
+""",
+    'twitch': """/*{
+  "DESCRIPTION": "Twitch-style random per-step glitch jumps: position snap, zoom kick, RGB split and exposure flash; decay=0 runs continuously (7.11 reference), decay>0 fades after a hit (frieren 80->0 in 0.42s). Pixel sizes at 1080p, auto-scaled",
+  "INPUTS": [
+    {"NAME": "amount", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 1.5},
+    {"NAME": "rate", "TYPE": "float", "DEFAULT": 12.0, "MIN": 1.0, "MAX": 30.0},
+    {"NAME": "chance", "TYPE": "float", "DEFAULT": 0.7, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "shift", "TYPE": "float", "DEFAULT": 24.0, "MIN": 0.0, "MAX": 200.0},
+    {"NAME": "zoomKick", "TYPE": "float", "DEFAULT": 0.06, "MIN": 0.0, "MAX": 0.4},
+    {"NAME": "rgbSplit", "TYPE": "float", "DEFAULT": 10.0, "MIN": 0.0, "MAX": 60.0},
+    {"NAME": "flash", "TYPE": "float", "DEFAULT": 0.35, "MIN": 0.0, "MAX": 1.5},
+    {"NAME": "start", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 30.0},
+    {"NAME": "decay", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 10.0},
+    {"NAME": "seed", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 100.0}
+  ]
+}*/
+float h_tw(float n) {
+    return fract(sin(n * 78.233 + seed * 13.17) * 43758.5453);
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    float lt = TIME - start;
+    float e = 0.0;
+    if (lt >= 0.0) {
+        e = decay <= 0.001 ? 1.0 : pow(max(0.0, 1.0 - lt / decay), 2.0);
+    }
+    float stp = floor(max(lt, 0.0) * rate);
+    float hit = h_tw(stp * 1.7 + 3.1) < chance ? 1.0 : 0.0;
+    float a = amount * e * hit;
+    float minrs = max(min(RENDERSIZE.x, RENDERSIZE.y), 1.0);
+    float k = minrs / 1080.0;
+    vec2 off = (vec2(h_tw(stp + 11.0), h_tw(stp + 29.0)) * 2.0 - 1.0) * shift * k * a;
+    float z = 1.0 + zoomKick * a * h_tw(stp + 47.0) + 2.0 * shift * k * a / minrs;
+    vec2 q = ((uv - 0.5) * RENDERSIZE / z - off) / max(RENDERSIZE, vec2(1.0)) + 0.5;
+    vec2 dir = normalize(vec2(h_tw(stp + 61.0) * 2.0 - 1.0, (h_tw(stp + 73.0) * 2.0 - 1.0) * 0.35) + vec2(1e-4));
+    vec2 sp = dir * rgbSplit * k * a / max(RENDERSIZE, vec2(1.0));
+    vec4 c = IMG_NORM_PIXEL(inputImage, q);
+    float r = IMG_NORM_PIXEL(inputImage, q + sp).r;
+    float b = IMG_NORM_PIXEL(inputImage, q - sp).b;
+    vec3 col = vec3(r, c.g, b);
+    float fl = flash * a * step(0.55, h_tw(stp + 89.0));
+    col = col + (1.0 - col) * fl * 0.6 + col * fl * 0.4;
+    gl_FragColor = vec4(clamp(col, 0.0, 1.0), c.a);
+}
+""",
+    # Rendered by the stateful CPU path `_run_datamosh` (needs an accumulation buffer + dense optical flow,
+    # which a single-pass shader with only prevImage cannot do); this header supplies defaults/ranges.
+    'datamosh': """/*{
+  "DESCRIPTION": "Datamosh P-frame smear: an accumulated frame is dragged along macroblock optical flow without residual, pixels bloom along motion and only slowly refresh",
+  "INPUTS": [
+    {"NAME": "amount", "TYPE": "float", "DEFAULT": 0.85, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "blockSize", "TYPE": "float", "DEFAULT": 16.0, "MIN": 4.0, "MAX": 64.0},
+    {"NAME": "start", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 30.0},
+    {"NAME": "drift", "TYPE": "float", "DEFAULT": 1.4, "MIN": 0.2, "MAX": 4.0},
+    {"NAME": "refresh", "TYPE": "float", "DEFAULT": 0.03, "MIN": 0.0, "MAX": 0.5},
+    {"NAME": "chroma", "TYPE": "float", "DEFAULT": 2.0, "MIN": 0.0, "MAX": 12.0}
+  ]
+}*/
+void main() {
+    gl_FragColor = IMG_NORM_PIXEL(inputImage, isf_FragNormCoord);
 }
 """,
     'prism_chromatic': """/*{
@@ -550,6 +1033,61 @@ void main() {
     vec3 canvas = clamp(mix(bgColor, dotColor, dot_mask) * vig, 0.0, 1.0);
     vec3 out_rgb = mix(canvas, src.rgb, clamp(blendInput, 0.0, 1.0));
     gl_FragColor = vec4(out_rgb, blendInput > 0.0 ? src.a : 1.0);
+}
+""",
+    'halftone_print': """/*{
+  "DESCRIPTION": "Luminance-driven rotated halftone print screen on footage (AE CC Ball Action / Color Halftone look)",
+  "INPUTS": [
+    {"NAME": "cellPx", "TYPE": "float", "DEFAULT": 9.0, "MIN": 3.0, "MAX": 80.0},
+    {"NAME": "angleDeg", "TYPE": "float", "DEFAULT": 45.0, "MIN": -180.0, "MAX": 180.0},
+    {"NAME": "inkColor", "TYPE": "vec3", "DEFAULT": [0.06, 0.05, 0.08]},
+    {"NAME": "paperColor", "TYPE": "vec3", "DEFAULT": [0.96, 0.94, 0.88]},
+    {"NAME": "keepColor", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "contrast", "TYPE": "float", "DEFAULT": 1.15, "MIN": 0.3, "MAX": 3.0},
+    {"NAME": "mixAmt", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 1.0}
+  ]
+}*/
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec4 src = IMG_NORM_PIXEL(inputImage, uv);
+    float a = radians(angleDeg);
+    mat2 rot = mat2(cos(a), -sin(a), sin(a), cos(a));
+    vec2 p = rot * (uv * RENDERSIZE);
+    float sp = max(cellPx, 2.0);
+    vec2 cell_id = floor(p / sp);
+    vec2 center_px = transpose(rot) * ((cell_id + 0.5) * sp);
+    vec4 samp = IMG_NORM_PIXEL(inputImage, clamp(center_px / max(RENDERSIZE, vec2(1.0)), 0.0, 1.0));
+    float lum = dot(samp.rgb, vec3(0.299, 0.587, 0.114));
+    lum = clamp((lum - 0.5) * contrast + 0.5, 0.0, 1.0);
+    float radius = sqrt(1.0 - lum) * sp * 0.72;
+    float d = length(mod(p, sp) - 0.5 * sp);
+    float ink = 1.0 - smoothstep(radius - 0.8, radius + 0.8, d);
+    vec3 ink_rgb = mix(inkColor, samp.rgb * 0.85, clamp(keepColor, 0.0, 1.0));
+    vec3 fx = mix(paperColor, ink_rgb, ink);
+    gl_FragColor = vec4(mix(src.rgb, fx, clamp(mixAmt, 0.0, 1.0)), src.a);
+}
+""",
+    'mirror_tile': """/*{
+  "DESCRIPTION": "AE Motion Tile with mirror edges: shrink/offset/drift footage with seamless mirrored borders (no black edges on whip/shake)",
+  "INPUTS": [
+    {"NAME": "tiles", "TYPE": "float", "DEFAULT": 1.0, "MIN": 1.0, "MAX": 8.0},
+    {"NAME": "offsetX", "TYPE": "float", "DEFAULT": 0.0, "MIN": -4.0, "MAX": 4.0},
+    {"NAME": "offsetY", "TYPE": "float", "DEFAULT": 0.0, "MIN": -4.0, "MAX": 4.0},
+    {"NAME": "driftX", "TYPE": "float", "DEFAULT": 0.0, "MIN": -4.0, "MAX": 4.0},
+    {"NAME": "driftY", "TYPE": "float", "DEFAULT": 0.0, "MIN": -4.0, "MAX": 4.0},
+    {"NAME": "mirror", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 1.0}
+  ]
+}*/
+float fold_mt(float u, float m) {
+    float r = mod(u, 2.0);
+    float mirrored = r < 1.0 ? r : 2.0 - r;
+    return m > 0.5 ? mirrored : fract(u);
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec2 q = (uv - 0.5) * max(tiles, 1.0) + 0.5 + vec2(offsetX + driftX * TIME, offsetY + driftY * TIME);
+    vec2 t = vec2(fold_mt(q.x, mirror), fold_mt(q.y, mirror));
+    gl_FragColor = IMG_NORM_PIXEL(inputImage, clamp(t, 0.0, 1.0));
 }
 """,
     'echo_chromatic_snap': """/*{
@@ -803,6 +1341,291 @@ void main() {
     gl_FragColor = vec4(out_rgb, out_a);
 }
 """,
+    'light_sweep': """/*{
+  "DESCRIPTION": "CC Light Sweep style directional light band sweeping once across the frame, additively blended",
+  "INPUTS": [
+    {"NAME": "center", "TYPE": "point2D", "DEFAULT": [0.5, 0.5]},
+    {"NAME": "direction", "TYPE": "float", "DEFAULT": 115.0, "MIN": 0.0, "MAX": 360.0},
+    {"NAME": "width", "TYPE": "float", "DEFAULT": 0.12, "MIN": 0.01, "MAX": 0.6},
+    {"NAME": "sharpness", "TYPE": "float", "DEFAULT": 0.55, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "intensity", "TYPE": "float", "DEFAULT": 1.5, "MIN": 0.0, "MAX": 4.0},
+    {"NAME": "color", "TYPE": "vec3", "DEFAULT": [1.0, 0.97, 0.88]},
+    {"NAME": "start", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 30.0},
+    {"NAME": "duration", "TYPE": "float", "DEFAULT": 0.6, "MIN": 0.05, "MAX": 6.0},
+    {"NAME": "travel", "TYPE": "float", "DEFAULT": 1.5, "MIN": 0.5, "MAX": 3.0}
+  ]
+}*/
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec4 base = IMG_NORM_PIXEL(inputImage, uv);
+    float aspect = RENDERSIZE.x / max(RENDERSIZE.y, 1.0);
+    float lt = clamp((TIME - start) / max(duration, 0.0001), 0.0, 1.0);
+    float ang = radians(direction);
+    vec2 dir = vec2(cos(ang), sin(ang));
+    vec2 p = (uv - center) * vec2(aspect, 1.0);
+    float along = dot(p, dir);
+    float offset = mix(-travel, travel, lt);
+    float d = abs(along - offset);
+    float soft = mix(width * 1.6, width * 0.22, sharpness);
+    float band = exp(-(d * d) / max(soft * soft, 1e-5));
+    float env = smoothstep(0.0, 0.12, lt) * (1.0 - smoothstep(0.85, 1.0, lt));
+    vec3 add = color * band * intensity * env;
+    vec3 o = clamp(base.rgb + add, 0.0, 1.0);
+    gl_FragColor = vec4(o, max(base.a, clamp(band * env, 0.0, 1.0)));
+}
+""",
+    'lens_flare': """/*{
+  "DESCRIPTION": "Optical Flares style point-source lens flare: core glow, horizontal anamorphic streak, and ghost rings travelling along the axis through frame center",
+  "INPUTS": [
+    {"NAME": "source", "TYPE": "point2D", "DEFAULT": [0.5, 0.5]},
+    {"NAME": "brightness", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 3.0},
+    {"NAME": "coreSize", "TYPE": "float", "DEFAULT": 0.05, "MIN": 0.005, "MAX": 0.3},
+    {"NAME": "streakLength", "TYPE": "float", "DEFAULT": 0.8, "MIN": 0.0, "MAX": 2.0},
+    {"NAME": "streakWidth", "TYPE": "float", "DEFAULT": 0.004, "MIN": 0.0005, "MAX": 0.03},
+    {"NAME": "ringCount", "TYPE": "float", "DEFAULT": 4.0, "MIN": 0.0, "MAX": 8.0},
+    {"NAME": "ringSpread", "TYPE": "float", "DEFAULT": 0.5, "MIN": 0.0, "MAX": 1.5},
+    {"NAME": "color", "TYPE": "vec3", "DEFAULT": [1.0, 0.93, 0.78]},
+    {"NAME": "ringColor", "TYPE": "vec3", "DEFAULT": [0.5, 0.75, 1.0]}
+  ]
+}*/
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec4 base = IMG_NORM_PIXEL(inputImage, uv);
+    float aspect = RENDERSIZE.x / max(RENDERSIZE.y, 1.0);
+    vec2 p = (uv - source) * vec2(aspect, 1.0);
+    float r2 = dot(p, p);
+    float core = exp(-r2 / (coreSize * coreSize)) * brightness;
+    float streak = exp(-(p.y * p.y) / max(streakWidth * streakWidth, 1e-6)) * exp(-abs(p.x) / max(streakLength, 1e-4)) * brightness * 0.8;
+    vec3 col = color * (core + streak);
+    vec2 axis = vec2(0.5) - source;
+    vec3 rings = vec3(0.0);
+    for (int i = 1; i <= 8; i++) {
+        if (float(i) > ringCount) break;
+        float t = float(i) / 8.0 * ringSpread + 0.15;
+        vec2 gpos = source + axis * (1.0 + t);
+        vec2 gd = (uv - gpos) * vec2(aspect, 1.0);
+        float ring = exp(-dot(gd, gd) / 0.0225) * (0.5 / float(i));
+        rings += mix(color, ringColor, fract(float(i) * 0.37)) * ring;
+    }
+    vec3 add = clamp(col + rings * brightness, 0.0, 4.0);
+    vec3 o = clamp(base.rgb + add, 0.0, 1.0);
+    gl_FragColor = vec4(o, max(base.a, clamp(core + streak, 0.0, 1.0)));
+}
+""",
+    'chroma_key': """/*{
+  "DESCRIPTION": "Green/blue screen chroma key: YUV-chroma distance matte with spill suppression. Use --alpha to export the cut-out as ProRes 4444",
+  "INPUTS": [
+    {"NAME": "keyColor", "TYPE": "vec3", "DEFAULT": [0.0, 0.694, 0.251]},
+    {"NAME": "tolerance", "TYPE": "float", "DEFAULT": 0.12, "MIN": 0.0, "MAX": 0.6},
+    {"NAME": "softness", "TYPE": "float", "DEFAULT": 0.10, "MIN": 0.01, "MAX": 0.6},
+    {"NAME": "edgeShift", "TYPE": "float", "DEFAULT": 0.0, "MIN": -0.3, "MAX": 0.3},
+    {"NAME": "spillSuppress", "TYPE": "float", "DEFAULT": 0.85, "MIN": 0.0, "MAX": 1.5},
+    {"NAME": "shadowsRecover", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 1.0}
+  ]
+}*/
+float luma_ck(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+vec2 chroma_ck(vec3 c) {
+    float y = luma_ck(c);
+    return vec2((c.b - y) * 0.565, (c.r - y) * 0.713);
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec4 base = IMG_NORM_PIXEL(inputImage, uv);
+    vec3 rgb = clamp(base.rgb, 0.0, 1.0);
+    vec2 uvP = chroma_ck(rgb);
+    vec2 uvK = chroma_ck(clamp(keyColor, 0.0, 1.0));
+    float dist = length(uvP - uvK);
+    float lo = max(tolerance + edgeShift, 0.0);
+    float hi = max(lo + softness, lo + 1e-4);
+    float a = clamp(smoothstep(lo, hi, dist), 0.0, 1.0);
+    float spillFactor = (1.0 - a) * spillSuppress;
+    float kr = keyColor.r, kg = keyColor.g, kb = keyColor.b;
+    vec3 despilled = rgb;
+    if (kg >= kr && kg >= kb) {
+        float spill = max(rgb.g - max(rgb.r, rgb.b), 0.0);
+        despilled.g -= spill * spillFactor;
+        despilled.r += spill * spillFactor * 0.08;
+        despilled.b += spill * spillFactor * 0.08;
+    } else if (kb >= kr && kb >= kg) {
+        float spill = max(rgb.b - max(rgb.r, rgb.g), 0.0);
+        despilled.b -= spill * spillFactor;
+        despilled.r += spill * spillFactor * 0.08;
+        despilled.g += spill * spillFactor * 0.08;
+    } else {
+        float spill = max(rgb.r - max(rgb.g, rgb.b), 0.0);
+        despilled.r -= spill * spillFactor;
+        despilled.g += spill * spillFactor * 0.08;
+        despilled.b += spill * spillFactor * 0.08;
+    }
+    despilled = clamp(despilled, 0.0, 1.0);
+    float shadow_lift = shadowsRecover * (1.0 - luma_ck(despilled)) * 0.25;
+    despilled = clamp(despilled + shadow_lift, 0.0, 1.0);
+    gl_FragColor = vec4(despilled, a * base.a);
+}
+""",
+    'roughen_edges': """/*{
+  "DESCRIPTION": "AE Roughen Edges style: noise-displaced ragged alpha boundary for a hand-cut / weathered cutout look",
+  "INPUTS": [
+    {"NAME": "border", "TYPE": "float", "DEFAULT": 6.0, "MIN": 0.0, "MAX": 60.0},
+    {"NAME": "scale", "TYPE": "float", "DEFAULT": 40.0, "MIN": 2.0, "MAX": 200.0},
+    {"NAME": "complexity", "TYPE": "float", "DEFAULT": 3.0, "MIN": 1.0, "MAX": 5.0},
+    {"NAME": "rate", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 3.0},
+    {"NAME": "seed", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 100.0}
+  ]
+}*/
+float hash_re(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+float noise_re(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash_re(i + seed);
+    float b = hash_re(i + vec2(1.0, 0.0) + seed);
+    float c = hash_re(i + vec2(0.0, 1.0) + seed);
+    float d = hash_re(i + vec2(1.0, 1.0) + seed);
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm_re(vec2 p) {
+    float v = 0.0;
+    float amp = 0.5;
+    int oct = int(clamp(complexity, 1.0, 5.0));
+    for (int i = 0; i < 5; i++) {
+        if (i >= oct) break;
+        v += noise_re(p) * amp;
+        p *= 2.03;
+        amp *= 0.55;
+    }
+    return v;
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    float aspect = RENDERSIZE.x / max(RENDERSIZE.y, 1.0);
+    vec2 pxy = uv * vec2(aspect, 1.0) * scale + vec2(TIME * rate, 0.0);
+    float n1 = fbm_re(pxy) - 0.5;
+    float n2 = fbm_re(pxy + vec2(17.0, 31.0)) - 0.5;
+    vec2 disp = vec2(n1, n2) * (border / max(RENDERSIZE.y, 1.0));
+    vec4 c = IMG_NORM_PIXEL(inputImage, clamp(uv + disp, 0.0, 1.0));
+    gl_FragColor = c;
+}
+""",
+    'mesh_warp': """/*{
+  "DESCRIPTION": "Puppet-Pin / Mesh-Warp style local image drag: up to 3 soft-falloff pins, each with a static pose offset (animate via keyframes to pose, like dragging a Puppet Pin) plus an optional continuous sway for hair/cloth/ear-flap life. Offsets and radius are in normalized frame units (0..1)",
+  "INPUTS": [
+    {"NAME": "pin1Pos", "TYPE": "point2D", "DEFAULT": [0.5, 0.25]},
+    {"NAME": "pin1Offset", "TYPE": "point2D", "DEFAULT": [0.0, 0.0]},
+    {"NAME": "pin1Radius", "TYPE": "float", "DEFAULT": 0.20, "MIN": 0.02, "MAX": 0.8},
+    {"NAME": "pin2Pos", "TYPE": "point2D", "DEFAULT": [0.32, 0.55]},
+    {"NAME": "pin2Offset", "TYPE": "point2D", "DEFAULT": [0.0, 0.0]},
+    {"NAME": "pin2Radius", "TYPE": "float", "DEFAULT": 0.18, "MIN": 0.02, "MAX": 0.8},
+    {"NAME": "pin3Pos", "TYPE": "point2D", "DEFAULT": [0.68, 0.55]},
+    {"NAME": "pin3Offset", "TYPE": "point2D", "DEFAULT": [0.0, 0.0]},
+    {"NAME": "pin3Radius", "TYPE": "float", "DEFAULT": 0.18, "MIN": 0.02, "MAX": 0.8},
+    {"NAME": "swayAmp", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 0.12},
+    {"NAME": "swayFreq", "TYPE": "float", "DEFAULT": 1.2, "MIN": 0.05, "MAX": 6.0},
+    {"NAME": "seed", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 100.0}
+  ]
+}*/
+vec2 pin_weight_disp(vec2 p, vec2 pinPos, vec2 pinOffset, float radius, float phase, vec2 aspectv) {
+    vec2 d = (p - pinPos) * aspectv;
+    float w = exp(-dot(d, d) / max(radius * radius, 1e-5));
+    vec2 sway = vec2(sin(TIME * swayFreq * 6.28318 + phase), cos(TIME * swayFreq * 6.28318 * 0.77 + phase * 1.7)) * swayAmp * w;
+    return (pinOffset + sway) * w;
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    float aspect = RENDERSIZE.x / max(RENDERSIZE.y, 1.0);
+    vec2 av = vec2(aspect, 1.0);
+    float ph1 = seed * 7.0;
+    float ph2 = seed * 7.0 + 97.0;
+    float ph3 = seed * 7.0 + 193.0;
+    vec2 d1v = (uv - pin1Pos) * av;
+    vec2 d2v = (uv - pin2Pos) * av;
+    vec2 d3v = (uv - pin3Pos) * av;
+    float w1 = exp(-dot(d1v, d1v) / max(pin1Radius * pin1Radius, 1e-5));
+    float w2 = exp(-dot(d2v, d2v) / max(pin2Radius * pin2Radius, 1e-5));
+    float w3 = exp(-dot(d3v, d3v) / max(pin3Radius * pin3Radius, 1e-5));
+    vec2 sway1 = vec2(sin(TIME * swayFreq * 6.28318 + ph1), cos(TIME * swayFreq * 6.28318 * 0.77 + ph1 * 1.7)) * swayAmp;
+    vec2 sway2 = vec2(sin(TIME * swayFreq * 6.28318 + ph2), cos(TIME * swayFreq * 6.28318 * 0.77 + ph2 * 1.7)) * swayAmp;
+    vec2 sway3 = vec2(sin(TIME * swayFreq * 6.28318 + ph3), cos(TIME * swayFreq * 6.28318 * 0.77 + ph3 * 1.7)) * swayAmp;
+    vec2 dispSum = w1 * (pin1Offset + sway1) + w2 * (pin2Offset + sway2) + w3 * (pin3Offset + sway3);
+    float wsum = max(w1 + w2 + w3, 1e-5);
+    vec2 disp = (dispSum / wsum) * clamp(wsum, 0.0, 1.0);
+    vec2 sampleUv = clamp(uv - disp / av, 0.0, 1.0);
+    gl_FragColor = IMG_NORM_PIXEL(inputImage, sampleUv);
+}
+""",
+    'turbulent_displace': """/*{
+  "DESCRIPTION": "Continuous turbulent-flow displacement (AE Turbulent Displace style): multi-octave noise field warps the whole frame, evolving over time. Meant to stay mounted on footage for the full clip duration, not just at a cut. amount is in pixels at 1080p and auto-scaled",
+  "INPUTS": [
+    {"NAME": "amount", "TYPE": "float", "DEFAULT": 18.0, "MIN": 0.0, "MAX": 120.0},
+    {"NAME": "scale", "TYPE": "float", "DEFAULT": 3.0, "MIN": 0.2, "MAX": 20.0},
+    {"NAME": "complexity", "TYPE": "float", "DEFAULT": 2.0, "MIN": 1.0, "MAX": 4.0},
+    {"NAME": "evolution", "TYPE": "float", "DEFAULT": 0.25, "MIN": 0.0, "MAX": 3.0},
+    {"NAME": "seed", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 100.0}
+  ]
+}*/
+float hash_td(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+float noise_td(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash_td(i), b = hash_td(i + vec2(1.0, 0.0)), c = hash_td(i + vec2(0.0, 1.0)), d = hash_td(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm_td(vec2 p, float oct) {
+    float v = 0.0;
+    float amp = 0.5;
+    for (int i = 0; i < 4; i++) {
+        if (float(i) >= oct) break;
+        v += amp * (noise_td(p) * 2.0 - 1.0);
+        p *= 2.07;
+        amp *= 0.55;
+    }
+    return v;
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    float aspect = RENDERSIZE.x / max(RENDERSIZE.y, 1.0);
+    vec2 av = vec2(aspect, 1.0);
+    float minrs = max(min(RENDERSIZE.x, RENDERSIZE.y), 1.0);
+    float k = minrs / 1080.0;
+    vec2 p = uv * av * scale + vec2(seed * 13.0, seed * 7.0);
+    float t = TIME * evolution;
+    float dx = fbm_td(p + vec2(t, 0.0), complexity);
+    float dy = fbm_td(p + vec2(0.0, t) + 17.0, complexity);
+    vec2 disp = vec2(dx, dy) * (amount * k / minrs);
+    vec2 sampleUv = clamp(uv + disp / av, 0.0, 1.0);
+    gl_FragColor = IMG_NORM_PIXEL(inputImage, sampleUv);
+}
+""",
+    'polar_warp': """/*{
+  "DESCRIPTION": "Continuous polar-coordinates warp (AE Polar Coordinates style): remaps the frame between rectangular and polar space, with optional spin over time. interpolation 0=rectangular (no effect), 1=full polar/tunnel (extreme, use only for deliberate 'little planet' shots). Default is a mild lens-like distortion meant to stay mounted on footage for the full clip duration",
+  "INPUTS": [
+    {"NAME": "interpolation", "TYPE": "float", "DEFAULT": 0.15, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "zoom", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.1, "MAX": 4.0},
+    {"NAME": "spin", "TYPE": "float", "DEFAULT": 0.0, "MIN": -3.0, "MAX": 3.0},
+    {"NAME": "center", "TYPE": "point2D", "DEFAULT": [0.5, 0.5]}
+  ]
+}*/
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    float aspect = RENDERSIZE.x / max(RENDERSIZE.y, 1.0);
+    vec2 av = vec2(aspect, 1.0);
+    vec2 d = (uv - center) * av;
+    float r = length(d) * zoom;
+    float a = atan(d.y, d.x) + TIME * spin;
+    // Polar target: angle maps to x (wrapped to the frame width), radius maps to y.
+    vec2 polar_uv = vec2(fract(a / 6.28318530718 + 0.5), r);
+    vec2 rect_uv = uv;
+    vec2 mixed = mix(rect_uv, polar_uv, clamp(interpolation, 0.0, 1.0));
+    gl_FragColor = IMG_NORM_PIXEL(inputImage, clamp(mixed, 0.0, 1.0));
+}
+""",
 }
 
 _DEEP_GLOW_PREFILTER_GLSL = """#version 330 core
@@ -1050,6 +1873,58 @@ def _run_deep_glow_multipass(ctx, frames, tw, th, comps, uniforms):
                     obj.release()
                 except Exception:
                     pass
+
+
+def _run_datamosh(frames, fps, uniforms):
+    """Stateful datamosh: accumulate a frame and push it along block-quantized Farneback flow (no residual).
+
+    Before `start` the clip plays clean (that frame acts as the last I-frame). After it, every frame
+    re-predicts from the accumulator, so old pixels bloom along the new motion; `refresh` leaks the true
+    frame back in so the smear eventually heals, and static blocks heal faster than moving ones.
+    """
+    amount = float(np.clip(uniforms.get('amount', 0.85), 0.0, 1.0))
+    bs = int(np.clip(round(float(uniforms.get('blockSize', 16.0))), 4, 64))
+    start = float(uniforms.get('start', 0.0))
+    drift = float(np.clip(uniforms.get('drift', 1.4), 0.2, 4.0))
+    refresh = float(np.clip(uniforms.get('refresh', 0.03), 0.0, 0.5))
+    chroma = float(np.clip(uniforms.get('chroma', 2.0), 0.0, 12.0))
+    h, w = frames[0].shape[:2]
+    gx, gy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+    bw, bh = max(1, w // bs), max(1, h // bs)
+    acc = frames[0][..., :3].astype(np.float32)
+    prev_gray = cv2.cvtColor(np.ascontiguousarray(frames[0][..., :3]), cv2.COLOR_RGB2GRAY)
+    out = [frames[0].copy()]
+    for idx in range(1, len(frames)):
+        cur = frames[idx]
+        cur_rgb = cur[..., :3].astype(np.float32)
+        gray = cv2.cvtColor(np.ascontiguousarray(cur[..., :3]), cv2.COLOR_RGB2GRAY)
+        small = (max(16, w // 2), max(16, h // 2))
+        flow = cv2.calcOpticalFlowFarneback(cv2.resize(prev_gray, small), cv2.resize(gray, small),
+                                            None, 0.5, 3, 21, 3, 5, 1.2, 0) * 2.0
+        # macroblock motion vectors, like a P-frame
+        blocks = cv2.resize(flow, (bw, bh), interpolation=cv2.INTER_AREA)
+        flow = cv2.resize(blocks, (w, h), interpolation=cv2.INTER_NEAREST)
+        mag = np.linalg.norm(cv2.resize(blocks, (w, h), interpolation=cv2.INTER_NEAREST), axis=-1)
+        prev_gray = gray
+        if idx / fps < start:
+            acc = cur_rgb
+            out.append(cur.copy())
+            continue
+        pred = cv2.remap(acc, gx - flow[..., 0] * drift, gy - flow[..., 1] * drift,
+                         interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        # static blocks heal quickly; moving blocks keep the smear and only leak `refresh` of the truth
+        heal = np.where(mag < 0.4, 0.35, refresh)[..., None].astype(np.float32)
+        acc = pred * (1.0 - heal) + cur_rgb * heal
+        mosh = acc.copy()
+        if chroma > 0:
+            shift = np.float32(chroma)
+            mosh[..., 0] = cv2.remap(acc[..., 0], gx + shift, gy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+            mosh[..., 2] = cv2.remap(acc[..., 2], gx - shift, gy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        rgb = np.clip(cur_rgb * (1.0 - amount) + mosh * amount, 0, 255).astype(np.uint8)
+        frame = cur.copy()
+        frame[..., :3] = rgb
+        out.append(frame)
+    return out
 
 
 def _ease(t, kind):
@@ -1508,6 +2383,8 @@ def run_effect(args):
         gl_ver = ctx.info.get('GL_VERSION')
         if preset_name == 'deep_glow' and not args.shader:
             rendered = _run_deep_glow_multipass(ctx, frames, tw, th, comps, uniforms)
+        elif preset_name == 'datamosh' and not args.shader:
+            rendered = _run_datamosh(frames, float(use_fps), uniforms)
         else:
             prog = ctx.program(vertex_shader=_VERT_GLSL, fragment_shader=glsl_src)
             quad = np.array([-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0], dtype='f4')

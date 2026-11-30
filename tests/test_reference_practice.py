@@ -166,7 +166,7 @@ class PracticeMcpTests(unittest.IsolatedAsyncioTestCase):
                            if name in os.environ}
             environment['PYTHONPATH'] = str(Path(__file__).resolve().parents[1] / 'src')
             params = StdioServerParameters(command=sys.executable,
-                args=['-m', 'openedit_engine.mcp_server', '--state-dir', str(root / 'state')],
+                args=['-m', 'openedit_engine.mcp_server', '--no-release-check', '--state-dir', str(root / 'state')],
                 env=environment)
             async with Client(params) as client:
                 discovered = (await client.call_tool('describe_operations', {})).structured_content

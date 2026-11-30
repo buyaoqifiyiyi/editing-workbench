@@ -282,7 +282,7 @@ class KnowledgeInterfaceTests(unittest.TestCase):
 class KnowledgeMcpTests(unittest.IsolatedAsyncioTestCase):
     async def test_mcp_retrieves_knowledge_and_explains_endpoints(self):
         with tempfile.TemporaryDirectory() as state:
-            async with Client(create_server(state)) as client:
+            async with Client(create_server(state, check_releases=False)) as client:
                 self.assertIn('FilmCraft', client.instructions)
                 self.assertIn('planning', client.instructions)
                 info = (await client.call_tool('describe_operations', {})).structured_content
@@ -305,7 +305,7 @@ class KnowledgeMcpTests(unittest.IsolatedAsyncioTestCase):
                                              'USERPROFILE', 'TEMP', 'TMP') if k in os.environ}
             env['PYTHONPATH'] = str(root / 'src')
             params = StdioServerParameters(command=sys.executable,
-                args=['-m', 'openedit_engine.mcp_server', '--state-dir', state], env=env)
+                args=['-m', 'openedit_engine.mcp_server', '--no-release-check', '--state-dir', state], env=env)
             async with Client(params) as client:
                 self.assertIn('FilmCraft', client.instructions)
                 self.assertIn('planning', client.instructions)

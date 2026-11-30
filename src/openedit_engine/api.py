@@ -22,11 +22,16 @@ _CORE = {
     'contract-check': 'Verify live FilmCraft/EffectCraft MCP tools, required commands, and a miniature E2E strict-decode build.',
     'upstream-check': 'Read-only check of upstream FilmCraft/EffectCraft GitHub Releases against verified baselines.',
     'upstream-upgrade': 'Download, SHA-256 verify, sandbox contract-check, and promote passing upstream Craft releases.',
-    'filmcraft-exec': 'Direct JSON command escape hatch to all 718 FilmCraft engine commands.',
-    'effectcraft-exec': 'Direct JSON command and AE-style JSX script escape hatch to all 308 EffectCraft effects and 763 commands.',
+    'filmcraft-exec': 'Run native FilmCraft JSON commands on the selected project.',
+    'effectcraft-exec': 'Run native EffectCraft JSON commands or an AE-style JSX script.',
 }
 
 _SCRIPTS = {
+    'voiceover': ('voiceover.py', 'Synthesize narration with a local Piper voice into a new mono PCM WAV for the timeline.'),
+    'timeline': ('timeline_edit.py', 'Read compact active tracks and clip IDs, or save a checked batch of clip edits as a new project version.'),
+    'resume-export': ('resume_export.py', 'Export H.264 or AV1 with verified restartable video segments and a continuous audio mix.'),
+    'stabilize': ('stabilize.py', 'Two-pass local vid.stab camera stabilization with optional audio retained.'),
+    'caption-review': ('caption_review.py', 'Locate a native caption or graphic text layer in the active sequence, optionally revise it in a new project, and render its composited frame.'),
     'practice-compare': ('practice_compare.py', 'Render bounded side-by-side comparison video from two local ranges.'),
     'music-fit': ('music_fit.py', 'Self-review a cut against its own music without a reference video: beat hits vs chance, cut density vs music energy, drops and ending.'),
     'mesh-avatar': ('mesh_avatar.py', 'Probe status and build/pack/render true 2D layered mesh Live2D transparent character animation (blink, hair spring physics, breathing, 2.5D head turn) via Mesh Avatar Studio.'),
@@ -140,6 +145,12 @@ def _list_param(flag, item_type='string', *, required=False, repeat=False, lengt
 
 
 OPERATION_SCHEMAS = {
+    'voiceover': {'params': {
+        'text': _str_param('--text', required=True, description='Narration text, up to 4000 characters'),
+        'model': _str_param('--model', description='Local Piper voice .onnx with adjacent .onnx.json; defaults to OPENEDIT_PIPER_MODEL'),
+        'out': _str_param('--out', required=True, description='New WAV path in an existing directory'),
+        'timeout': _num_param('--timeout', description='Synthesis timeout in seconds, 1..3600 (default 300)'),
+    }},
     'doctor': {'params': {}},
     'capabilities': {'params': {
         'query': _str_param('--query', description='Filter live FilmCraft commands and EffectCraft effects'),
@@ -190,6 +201,34 @@ OPERATION_SCHEMAS = {
         'export_fcpxml': _str_param('--export-fcpxml', description='Optional FCPXML output path'),
         'no_overlay_cache': _bool_param('--no-overlay-cache', 'Disable content-addressed EffectCraft overlay cache'),
     }},
+    'timeline': {'params': {
+        'project': _str_param('--project', required=True),
+        'edits': _str_param('--edits', description='JSON array of edits or a local JSON file; omit for read-only timeline'),
+        'revision': _str_param('--revision', description='Source project SHA-256 from timeline read; required for edits'),
+        'out': _str_param('--out', description='New version directory; required for edits'),
+        'undo': _bool_param('--undo', 'Open the verified parent of this timeline revision'),
+        'redo': _str_param('--redo', description='Open a verified child revision by its directory'),
+    }},
+    'resume-export': {'params': {
+        'project': _str_param('--project', required=True),
+        'work': _str_param('--work', required=True, description='Dedicated checkpoint directory; retry with this same directory'),
+        'segment_frames': _num_param('--segment-frames', 'integer', description='Video frames per checkpoint (default 300)'),
+        'codec': _str_param('--codec', choices=('h264', 'av1')),
+        'bit_depth': _num_param('--bit-depth', 'integer', choices=(8, 10)),
+    }},
+    'stabilize': {'params': {
+        'input': _str_param('--input', required=True),
+        'out': _str_param('--out', required=True, description='New H.264 MP4 output file'),
+        'smoothing': _num_param('--smoothing', 'integer', description='Radius in frames, 1..100 (default 15)'),
+    }},
+    'caption-review': {'params': {
+        'project': _str_param('--project', required=True),
+        'text': _str_param('--text', required=True, description='Exact caption text'),
+        'out': _str_param('--out', required=True, description='New directory for preview and optional revised project'),
+        'occurrence': _num_param('--occurrence', 'integer', description='1-based chronological occurrence for repeated text'),
+        'replacement': _str_param('--replacement', description='Replace just the matched text and save a new project'),
+        'position': _list_param('--position', 'number', length=2, description='Graphic layer position in pixels at the sampled frame'),
+    }},
     'preview': {'params': {
         'project': _str_param('--project', required=True, description='Path to .fcproj file'),
         'out': _str_param('--out', required=True, description='New preview directory'),
@@ -223,11 +262,15 @@ OPERATION_SCHEMAS = {
         'skip_e2e': _bool_param('--skip-e2e', 'Only verify MCP tool/command contracts and skip micro E2E render'),
     }},
     'upstream-check': {'params': {
+        'review_dir': _str_param('--review-dir', description='Persist release notes, per-change assessments and review progress here'),
+        'verify_pair': _bool_param('--verify-pair', 'Test installed and candidate Craft pair in isolated directories, saving receipts to review_dir'),
         'state': _str_param('--state', description='Optional JSON path storing previously seen upstream release tags'),
         'save_state': _bool_param('--save-state', 'Persist updated upstream tags to --state on successful fetch'),
         'timeout': _num_param('--timeout', 'integer', description='HTTP timeout in seconds (default 15)'),
     }},
     'upstream-upgrade': {'params': {
+        'review_dir': _str_param('--review-dir', description='Review ledger for verified atomic upgrades of the installed Craft pair'),
+        'rollback': _bool_param('--rollback', 'Restore previous verified pair and hold the reverted tags'),
         'state': _str_param('--state', description='Optional JSON path tracking verified and blocked upstream releases'),
         'tools_dir': _str_param('--tools-dir', description='Override OpenEditTools directory (default %LOCALAPPDATA%\\OpenEditTools)'),
         'min_age_hours': _num_param('--min-age-hours', 'integer', description='Cooldown hours since release publish before auto-upgrade'),
@@ -602,6 +645,9 @@ OPERATION_SCHEMAS = {
                 'preset': _str_param('--preset', choices=(
                     'directionalwarp', 'crosszoom', 'glitch_memories', 'swirl', 'radial',
                     'zoom_in_circles', 'wind', 'dreamy_zoom', 'burn', 'chromatic_split',
+                    'whip_pan', 'flash_white', 'pixelize', 'ripple', 'noise_dissolve',
+                    'doorway', 'slice_shift', 'circle_iris', 'venetian_blinds',
+                    'luma_highlight', 'luma_shadow', 'organic_diagonal_wipe', 'crystal_prism_dissolve',
                 )),
                 'shader': _str_param('--shader', description='Optional custom GL-Transitions .glsl shader file'),
                 'duration': _num_param('--duration'),
@@ -615,12 +661,13 @@ OPERATION_SCHEMAS = {
                 'input': _str_param('--input', required=True, description='Local video or image file'),
                 'out': _str_param('--out', required=True, description='New output directory for effect.mp4 or effect.mov'),
                 'preset': _str_param('--preset', choices=(
-                    'halation_bloom', 'prism_chromatic', 'film_grain_vignette',
-                    'glitch_scanline', 'radial_zoom_blur',
-                    'duotone_grade', 'color_pop', 'neon_strobe',
-                    'dot_grid_backdrop', 'echo_chromatic_snap',
-                    'shutter_motion_blur', 'deep_glow',
-                    'layer_motion_blur', 'light_wrap',
+                    'halation_bloom', 'light_leak', 'impact_shake', 'handheld_shake', 'twitch',
+                    'datamosh', 'prism_chromatic', 'film_grain_vignette', 'glitch_scanline',
+                    'radial_zoom_blur', 'duotone_grade', 'color_pop', 'neon_strobe',
+                    'dot_grid_backdrop', 'halftone_print', 'mirror_tile', 'echo_chromatic_snap',
+                    'shutter_motion_blur', 'deep_glow', 'layer_motion_blur', 'light_wrap',
+                    'light_sweep', 'lens_flare', 'chroma_key', 'roughen_edges',
+                    'mesh_warp', 'turbulent_displace', 'polar_warp',
                 )),
                 'shader': _str_param('--shader', description='Optional custom ISF .fs shader file'),
                 'duration': _num_param('--duration'),
@@ -946,8 +993,8 @@ _KNOWLEDGE_SYNONYMS = (
     (('补帧', '升格', '慢动作', 'rife', 'interpolate', 'deband'), ('interpolate', 'rife', 'vulkan', 'deband', 'slow_factor')),
     (('景深', '深度', '视差', 'depth', 'video depth anything', 'bokeh', 'parallax'), ('depth', 'depth_map', 'parallax', 'bokeh', 'effectcraft')),
     (('搜镜', '找画面', 'siglip', 'shot-search', '语义检索'), ('shot-search', 'siglip2', 'pyscenedetect', '镜头')),
-    (('shader', 'glsl', 'isf', 'moderngl', 'gl-transitions', 'halation', 'shader-fx', 'light_wrap', 'layer_motion_blur', '边缘包裹', '方向模糊'),
-     ('shader-fx', 'gl-transitions', 'isf', 'moderngl', 'halation', 'light_wrap', 'layer_motion_blur')),
+    (('shader', 'glsl', 'isf', 'moderngl', 'gl-transitions', 'halation', 'shader-fx', 'light_wrap', 'layer_motion_blur', '边缘包裹', '方向模糊', '亮度蒙版', '不规则转场', '抒情', 'luma_highlight', 'luma_shadow', 'organic_diagonal_wipe', 'crystal_prism_dissolve'),
+     ('shader-fx', 'gl-transitions', 'isf', 'moderngl', 'halation', 'light_wrap', 'layer_motion_blur', 'luma_highlight', 'luma_shadow', 'organic_diagonal_wipe', 'crystal_prism_dissolve')),
     (('mesh-avatar', 'mesh_avatar', 'live2d', '立绘动起来', '眨眼', '发丝', '头发飘动', '呼吸', '骨骼', '网格立绘', '虚拟形象', '角色绑定', 'mavatar'),
      ('mesh-avatar', 'live2d', 'mavatar', '眨眼', '发丝', '头发', '弹簧', '呼吸', 'mesh', 'rig')),
     (('opencolorio', 'agx', 'aces', 'neuflow', 'lut'), ('motion-analyze', 'agx', 'aces', 'opencolorio', 'neuflow', 'cube', 'lut')),
@@ -998,7 +1045,7 @@ _CAPABILITY_TOPIC_ANCHORS = (
     ('interpolate', ('interpolate', 'rife', '补帧', '慢动作', 'deband', '光流补帧')),
     ('depth-parallax', ('depth', 'video depth anything', 'depth anything', '景深', '深度', '视差', 'bokeh', 'parallax')),
     ('shot-search', ('shot-search', 'siglip', 'siglip2', '以文搜镜', '搜镜', '语义搜镜')),
-    ('shader-fx', ('shader-fx', 'gl-transitions', 'isf', 'moderngl', 'shader', 'glsl', 'halation', '滤镜', '转场', 'light_wrap', 'layer_motion_blur', '边缘包裹')),
+    ('shader-fx', ('shader-fx', 'gl-transitions', 'isf', 'moderngl', 'shader', 'glsl', 'halation', '滤镜', '转场', 'light_wrap', 'layer_motion_blur', '边缘包裹', '亮度蒙版', '不规则转场', 'luma_highlight', 'luma_shadow', 'organic_diagonal_wipe', 'crystal_prism_dissolve')),
     ('mesh-avatar', ('mesh-avatar', 'mesh_avatar', 'live2d', '立绘动起来', '眨眼', '发丝', '头发飘动', '呼吸', '骨骼', '网格立绘', '虚拟形象', 'mavatar')),
     ('project-audit', ('audit', '质检', '联系表', 'source_overlaps', '去重审计')),
 )

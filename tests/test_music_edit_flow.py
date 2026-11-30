@@ -32,7 +32,7 @@ class MusicEditFlow(unittest.IsolatedAsyncioTestCase):
             environment['PYTHONIOENCODING'] = 'utf-8'
             parameters = StdioServerParameters(
                 command=sys.executable,
-                args=['-m', 'openedit_engine.mcp_server', '--state-dir', str(root / 'jobs')],
+                args=['-m', 'openedit_engine.mcp_server', '--no-release-check', '--state-dir', str(root / 'jobs')],
                 env=environment,
             )
             async with Client(parameters) as client:

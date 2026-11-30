@@ -81,6 +81,30 @@ vec4 transition(vec2 uv) {
     assert c2 == 0 and r2['status'] == 'passed' and r2['preset'] == 'crosszoom', r2
     checks.append(f'transition crosszoom preset rendered {r2["frames"]} frames on {r2["renderer"]}')
 
+    # Lyrical/cinematic GL-Transitions presets: strict decode & A->B endpoint convergence
+    for ly_preset in ('luma_highlight', 'luma_shadow', 'organic_diagonal_wipe', 'crystal_prism_dissolve'):
+        cl, rl = _run_main([
+            'transition', '--from', clip_a, '--to', clip_b, '--out', root / f'tr-{ly_preset}',
+            '--preset', ly_preset, '--duration', '0.4', '--fps', '30', '--easing', 'linear',
+        ])
+        assert cl == 0 and rl['status'] == 'passed' and rl['strict_decode'] == 'passed', rl
+        cap_l = cv2.VideoCapture(rl['output'])
+        try:
+            frames_l = []
+            while True:
+                ok_f, fr_f = cap_l.read()
+                if not ok_f:
+                    break
+                frames_l.append(fr_f)
+        finally:
+            cap_l.release()
+        assert len(frames_l) == 12, len(frames_l)
+        f0_top, f0_bot = frames_l[0][8, 128, ::-1], frames_l[0][-8, 128, ::-1]
+        fl_top, fl_bot = frames_l[-1][8, 128, ::-1], frames_l[-1][-8, 128, ::-1]
+        assert f0_top[0] > 170 and f0_bot[2] > 170, f'{ly_preset} start failed to hold A: {f0_top} / {f0_bot}'
+        assert fl_top[1] > 160 and fl_bot[0] > 170 and fl_bot[1] > 160, f'{ly_preset} end failed to converge B: {fl_top} / {fl_bot}'
+    checks.append('All 4 lyrical transitions (luma_highlight/luma_shadow/organic_diagonal_wipe/crystal_prism_dissolve) passed endpoint convergence & strict_decode')
+
     # 2. Built-in ISF effect + vertical orientation check on still image -> mp4
     still = root / 'split.png'
     arr = np.zeros((128, 192, 3), dtype=np.uint8)
@@ -102,6 +126,8 @@ vec4 transition(vec2 uv) {
         ('color_pop', still, ['--duration', '0.2', '--fps', '30']),
         ('neon_strobe', still, ['--duration', '0.2', '--fps', '30', '--params', '{"staticMode": 1.0}']),
         ('dot_grid_backdrop', still, ['--duration', '0.2', '--fps', '30']),
+        ('halftone_print', still, ['--duration', '0.2', '--fps', '30']),
+        ('mirror_tile', still, ['--duration', '0.2', '--fps', '30']),
         ('echo_chromatic_snap', clip_a, []),
         ('deep_glow', still, ['--duration', '0.2', '--fps', '30']),
         ('deep_glow', still, ['--duration', '0.2', '--fps', '30', '--alpha']),
@@ -113,6 +139,39 @@ vec4 transition(vec2 uv) {
         if '--alpha' in extra:
             assert rp['pix_fmt'] == 'yuva444p12le', rp
     checks.append('All 7 new technical & optical ISF presets (incl. 5-level Mipmap deep_glow + shutter_motion_blur) passed GPU & strict_decode')
+
+    # Reference-derived shake presets: handheld_shake (continuous life) and twitch (random jumps, decaying)
+    def _frames(path):
+        cap = cv2.VideoCapture(str(path))
+        out = []
+        try:
+            while True:
+                ok, fr = cap.read()
+                if not ok:
+                    break
+                out.append(fr.astype(np.float32))
+        finally:
+            cap.release()
+        return out
+
+    src_frames = _frames(clip_a)
+    cs_, rs_ = _run_main(['effect', '--input', clip_a, '--out', root / 'fx-twitch', '--preset', 'twitch',
+                          '--params', json.dumps({'chance': 1.0, 'shift': 200.0, 'zoomKick': 0.3, 'flash': 1.0,
+                                                  'rgbSplit': 40.0, 'decay': 0.2})])
+    assert cs_ == 0 and rs_['status'] == 'passed' and rs_['strict_decode'] == 'passed', rs_
+    tw = _frames(rs_['output'])
+    assert len(tw) == len(src_frames) == 12, (len(tw), len(src_frames))
+    early = float(np.abs(tw[1] - src_frames[1]).mean())
+    late = float(np.abs(tw[11] - src_frames[11]).mean())
+    assert early > 6.0 and late < 3.0, (early, late)
+    ch_, rh_ = _run_main(['effect', '--input', clip_a, '--out', root / 'fx-handheld', '--preset', 'handheld_shake',
+                          '--params', json.dumps({'amplitude': 80.0, 'rotation': 3.0})])
+    assert ch_ == 0 and rh_['status'] == 'passed' and rh_['strict_decode'] == 'passed', rh_
+    hh = _frames(rh_['output'])
+    diffs = [float(np.abs(hh[i] - src_frames[i]).mean()) for i in (3, 7, 11)]
+    assert min(diffs) > 1.5, diffs
+    checks.append('twitch jumps hard right after start and returns to the untouched frame once decayed; '
+                  'handheld_shake keeps moving the frame for the whole clip')
 
     # 3. Custom ISF .fs with ProRes 4444 alpha (.mov yuva444p12le) + orientation check
     custom_isf = root / 'half_alpha.fs'

@@ -23,6 +23,8 @@ import upstream_guard
 
 
 class _FakeHttpResponse:
+    headers = {}
+
     def __init__(self, payload):
         self._body = json.dumps(payload).encode('utf-8')
 

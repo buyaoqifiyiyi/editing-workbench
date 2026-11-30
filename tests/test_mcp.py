@@ -14,7 +14,7 @@ from openedit_engine.mcp_server import create_server
 class StdioTest(unittest.IsolatedAsyncioTestCase):
     async def test_sdk_lifespan_reaps_active_job(self):
         with tempfile.TemporaryDirectory(prefix='openedit-engine-lifespan-test-') as state:
-            server = create_server(state)
+            server = create_server(state, check_releases=False)
             async with Client(server) as client:
                 with patch('openedit_engine.jobs.command_for',
                            return_value=[sys.executable, '-c', 'import time;time.sleep(60)']):
@@ -32,7 +32,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                                ('PATH', 'SYSTEMROOT', 'LOCALAPPDATA', 'USERPROFILE', 'TEMP', 'TMP') if name in os.environ}
                 environment['PYTHONPATH'] = str(Path(__file__).resolve().parents[1] / 'src')
                 parameters = StdioServerParameters(command=sys.executable,
-                                                  args=['-m', module_name, '--state-dir', state],
+                                                  args=['-m', module_name, '--no-release-check', '--state-dir', state],
                                                   env=environment)
                 async with Client(parameters) as client:
                     self.assertIsNotNone(client.server_info)
@@ -40,7 +40,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                     tools = await client.list_tools()
                     self.assertEqual({t.name for t in tools.tools},
                                      {'describe_operations', 'read_guide', 'search_knowledge',
-                                      'start_job', 'job_status', 'read_job_output', 'cancel_job'})
+                                      'start_job', 'job_status', 'read_job_output', 'cancel_job', 'preview_frame', 'caption_review'})
                     discovered = await client.call_tool('describe_operations', {})
                     self.assertFalse(discovered.is_error)
                     for op in ('doctor', 'validate', 'build', 'render-overlay', 'filmcraft-exec', 'effectcraft-exec'):
@@ -92,12 +92,12 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_structured_params_and_schema_discovery(self):
         with tempfile.TemporaryDirectory(prefix='openedit-params-test-') as state:
-            async with Client(create_server(state)) as client:
+            async with Client(create_server(state, check_releases=False)) as client:
                 tools = await client.list_tools()
                 self.assertEqual(
                     {t.name for t in tools.tools},
                     {'describe_operations', 'read_guide', 'search_knowledge',
-                     'start_job', 'job_status', 'read_job_output', 'cancel_job'},
+                     'start_job', 'job_status', 'read_job_output', 'cancel_job', 'preview_frame', 'caption_review'},
                 )
                 described = (await client.call_tool('describe_operations', {})).structured_content
                 self.assertIn('validate', described['operation_schemas'])

@@ -1,4 +1,4 @@
-# OpenEdit Engine（纯开源 Agent 剪辑引擎 v1.1.0）
+# OpenEdit Engine（纯开源 Agent 剪辑引擎 v1.3.0）
 
 **OpenEdit Engine** 是一个面向 AI Agent（Codex、Antigravity、DSH、OpenCode 等）与命令行的**纯开源视频剪辑、动效合成与媒体处理引擎**，由 **ArtCraft FilmCraft**、**ArtCraft EffectCraft**、**FFmpeg / FFprobe** 以及可插拔本地开源 AI 音频/视觉工具组成。
 
@@ -10,9 +10,9 @@
 |---|---|---|---|
 | **ArtCraft FilmCraft** (`filmcraft-cli`) | MIT OR Apache-2.0 | 多轨 V/A 时间轴、硬切/转场、变速倒放、Lumetri 曲线/色轮/HSL/LUT 调色、26 种混合模式、CJK 图形文字/多色重点词高亮、Subtitle 字幕轨、OTIO/FCPXML 互操作与成片导出 | 明文 `.fcproj`、`.otio`、`.fcpxml`、PNG 预览帧、H.264/HEVC/ProRes/NVENC 成片 |
 | **ArtCraft EffectCraft** (`effectcraft-cli`) | MIT OR Apache-2.0 | 308 种特效、9 种图层样式、形状/纯色/文字/素材层、文字动画器、蒙版、表达式、3D 相机/灯光、时间重映射/运动模糊、AE 风格 JSX 脚本 | 明文 `.ecproj`、RGBA 预览 PNG、锁定 **`ProRes 4444 RGBA (.mov)`** 透明叠层 |
-| **HyperFrames**（可选数据动画叠层） | Apache-2.0 | 纯离线无头 HTML/CSS/SVG/GSAP 数据动画（4 套商业广告配方 `kpi_bar_chart`/`kpi_counter_banner`/`comparison_table`/`milestone_progress` + 自定义离线 HTML）与布局/WCAG 对比度质检 | 透明 RGBA 预览 PNG、锁定 **`ProRes 4444 RGBA (.mov)`** 直通 FilmCraft 叠层 |
+| **HyperFrames**（可选数据动画叠层） | HyperFrames 为 Apache-2.0，GSAP 采用其 Standard License | 纯离线无头 HTML/CSS/SVG/GSAP 数据动画（4 套商业广告配方 `kpi_bar_chart`/`kpi_counter_banner`/`comparison_table`/`milestone_progress` + 自定义离线 HTML）与布局/WCAG 对比度质检 | 透明 RGBA 预览 PNG、锁定 **`ProRes 4444 RGBA (.mov)`** 直通 FilmCraft 叠层 |
 | **FFmpeg / FFprobe** | LGPL / GPL | 媒体流探测、手机 VFR 可变帧率转码标准化（`normalize-media`）、参考抽帧与导出后严格全解码核验 | 标准 CFR 中间件、严格全解码回执（`ffmpeg -v error -xerror`） |
-| **离线开源 AI 工具** | MIT / Apache-2.0 / BSD | 节拍乐段结构（`music-structure`，Beat This! ONNX + allin1 CUDA）、本地零样本音效搜素（`sfx-search`，CLAP ONNX + Freesound CC0）、Vulkan 补帧慢放（`interpolate`，`rife-ncnn-vulkan`）、时域深度景深与 2.5D 视差（`depth`，Video Depth Anything / Depth Anything V2）、双语自然语言搜镜（`shot-search`，SigLIP 2 ONNX）、无头 GPU Shader 转场/特效（`shader-fx`，ModernGL GL-Transitions & ISF）、竖屏跟拍（`auto-reframe`）、一键粗剪（`rough-cut`）、EBU R128 母带 + `afir` 混响/侧链（`audio-master`）、非绿幕抠像（`matting`）、程序化音效（`sfx`）、NeuFlow v2 光流 & OpenColorIO 2.6 AgX/ACES 3D LUT（`motion-analyze`）、`auto-cut`、`faster-whisper`、Demucs ONNX、`librosa`、CSRT 跟踪 | `edit-plan.json` 增补轨迹/关键帧/字幕、`ProRes 4444` 透明通道、深度视差层、3D LUT 及母带音频 |
+| **可选离线 AI 工具与模型** | 按组件和权重分别授权，见[兼容记录](docs/component-compatibility.md) | 节拍乐段结构（`music-structure`，Beat This! ONNX + allin1 CUDA）、本地零样本音效搜素（`sfx-search`，CLAP ONNX + Freesound CC0）、Vulkan 补帧慢放（`interpolate`，`rife-ncnn-vulkan`）、时域深度景深与 2.5D 视差（`depth`，Video Depth Anything / Depth Anything V2）、双语自然语言搜镜（`shot-search`，SigLIP 2 ONNX）、无头 GPU Shader 转场/特效（`shader-fx`，ModernGL GL-Transitions & ISF）、竖屏跟拍（`auto-reframe`）、一键粗剪（`rough-cut`）、EBU R128 母带 + `afir` 混响/侧链（`audio-master`）、非绿幕抠像（`matting`）、程序化音效（`sfx`）、NeuFlow v2 光流 & OpenColorIO 2.6 AgX/ACES 3D LUT（`motion-analyze`）、`auto-cut`、`faster-whisper`、Demucs ONNX、`librosa`、CSRT 跟踪 | `edit-plan.json` 增补轨迹/关键帧/字幕、`ProRes 4444` 透明通道、深度视差层、3D LUT 及母带音频 |
 | **创作知识库与全模态选配** | — | BM25 节级知识检索引擎（`search_knowledge`）；可选调用用户自配 OpenAI 兼容或 Gemini 原生多模态服务的 `music-edit` | 创作方法引用、`analysis.json` / `review.json` |
 
 ### 已解除的商业边界锁
@@ -22,18 +22,22 @@
 
 ## 安装与常用命令
 
-建议使用 Windows 与 64 位 Python 3.12（`>=3.12,<3.13`），系统 `PATH` 可用 `ffmpeg`/`ffprobe`：
-
 ### 一键安装（换新机 / 全新环境）
 
-克隆仓库后运行分级初始化脚本（默认 `ai` 档，安装纯开源 Python 依赖、FilmCraft/EffectCraft、RIFE 补帧、PySceneDetect 与常用离线 AI 权重）：
+正式版及更新说明见 [GitHub Releases](https://github.com/buyaoqifiyiyi/editing-workbench/releases)。下载所选正式版的源码 ZIP 可获得安装脚本和 Agent Skill 模板；Python wheel 用于已有 Python 3.12 环境的用户。
+
+在联网的 Windows x64 电脑上，下载并解压项目 ZIP，双击根目录的 **`Install.cmd`**。看到 `OpenEdit setup completed.` 即表示安装完成。首次安装会通过 WinGet 补齐 Python 3.12、FFmpeg 和 FFprobe，安装 FilmCraft、EffectCraft 和 MCP 支持，并在尚未安装剪辑 Skill 时复制模板。如果系统缺少 WinGet，请在 Microsoft Store 安装或更新「应用安装程序」后重新双击。
+
+双击入口使用基础档，安装完成后即可移走解压目录。重新打开 Agent 客户端以加载 Skill。需手动添加本地 MCP 服务的客户端，启动程序填 `%LOCALAPPDATA%\OpenEditEngine\venv\Scripts\openedit-mcp.exe` 展开后的完整路径，无需参数。
+
+需要转写、抠像等离线 AI 功能时，从解压目录运行进阶安装（PowerShell 脚本默认 `ai` 档）：
 
 ```powershell
 # 查看将要安装的工具、模型清单与磁盘预估（零下载、零修改）
 .\scripts\setup.ps1 -Tier ai -DryRun
 
 # 常用安装：ai 档 + CUDA GPU 推理 + 国内 HuggingFace 镜像 + 同步 Agent Skill
-.\scripts\setup.ps1 -Tier ai -Gpu -HfMirror -SyncSkill
+.\scripts\setup.ps1 -Tier ai -InstallCopy -Gpu -HfMirror -SyncSkill
 ```
 
 也可以在激活虚拟环境后单独调用内置 `openedit bootstrap` 分级安装器（`core` / `ai` / `full` / `gpu-heavy`）：
@@ -53,8 +57,8 @@ $enginePython = Join-Path $engineVenv 'Scripts\python.exe'
 |---|---|---|
 | `core` | ~550 MB | **FilmCraft** + **EffectCraft** 便携版 + 系统 `ffmpeg`/`ffprobe` 检测（MIT / Apache-2.0 / LGPL） |
 | `ai`（推荐默认） | ~2.7 GB | `core` + **RIFE** Vulkan 补帧、PySceneDetect（无冲突独立挂载）、Demucs、faster-whisper-base、Silero VAD、YuNet、BiRefNet（MIT）、RVM（GPL-3.0）、Beat This!、CLAP、NeuFlow v2、Depth Anything V2、SigLIP 2 |
-| `full` | ~2.9 GB | `ai` + **HyperFrames** 数据动画（需本机 Node.js >=22 + Chrome/Edge，Apache-2.0） |
-| `gpu-heavy` | ~8.2 GB | `full` + 独立 CUDA PyTorch 工作环境、**MatAnyone 2**（NTU S-Lab License 1.0，默认仅非商用；商用需另获作者授权或改用 BiRefNet/RVM）、**Video Depth Anything** 与 **allin1**（MIT） |
+| `full` | ~2.9 GB | `ai` + **HyperFrames** 数据动画（需本机 Node.js >=22.19 + Chrome/Edge，Apache-2.0） |
+| `gpu-heavy` | ~8.2 GB | `full` + 独立 CUDA PyTorch 工作环境、**MatAnyone 2**（NTU S-Lab License 1.0，默认仅非商用；商用需另获作者授权或改用 BiRefNet/RVM）、**Video Depth Anything**（Apache-2.0）与 **allin1**（MIT） |
 
 ### 日常诊断与剪辑指令（也可直接调用安装后的 `openedit`）：
 
@@ -72,10 +76,20 @@ $enginePython = Join-Path $engineVenv 'Scripts\python.exe'
 
 ## Agent 与 MCP 集成
 
+本次发行验证了 FilmCraft 0.21.0 和 EffectCraft 0.26.0。可查阅[两个剪辑后端的兼容记录](docs/craft-compatibility.md)和[其他组件的适配记录](docs/component-compatibility.md)，了解具体改动、验证结果及使用限制。
+
+维护 FilmCraft 和 EffectCraft 时，运行 `openedit upstream-check --review-dir D:/OpenEditReview --verify-pair` 即可生成逐版变更台账，并用隔离的候选版本验证现有工程。打开台账目录里的 `review.md` 查看影响、待验项和实际回执。[上游维护指南](src/openedit_engine/runtime/guides/maintenance.md)
+
+用户连接 MCP 时，工作台自动检查[工作台的 GitHub Releases](https://github.com/buyaoqifiyiyi/editing-workbench/releases)。Agent 可通过 `describe_operations` 的 `workbench_release` 查看本机版本、最新正式版和发布页。开发者负责适配后端并随工作台发布已经验收的版本组合。[维护与发布流程](src/openedit_engine/runtime/guides/maintenance.md#工作台发布)
+
+配置可选的本地 Piper 后，Agent 可用 `voiceover` 把中文旁白生成 WAV，再用 `timeline` 将它放到指定音轨和起始帧。[配音与入轨示例](src/openedit_engine/runtime/guides/editing.md)
+
+已有工程的局部改稿用 `timeline`。先读取轨道、片段 ID 和工程版本，再成组提交剪切、换素材、音量调整或音轨插入；支持按版本回退与重做。手持素材可以先用 `stabilize` 两遍稳像。长片用 `resume-export` 保存视频分段检查点，中断后用原参数继续，并可选择 AV1 和 10-bit 输出。Agent 可通过 `start_job` 使用这些操作，参数由 `describe_operations` 提供。[用法和示例](src/openedit_engine/runtime/guides/editing.md)
+
 - **Agent 技能模板**：位于 [adapters/skills/editing-workbench](adapters/skills/editing-workbench)，提供统一的 `editing-workbench` Skill 入口（含 `openedit`、`planning`、`maintenance` 子模块）。
-- **本机 MCP Server**：见 [docs/mcp.md](docs/mcp.md) 与 [docs/agents.md](docs/agents.md)，提供官方 `mcp==2.3.0` stdio 服务（`openedit_engine.mcp_server`），对外暴露 7 个只读/受控工具：`describe_operations`、`read_guide`、`search_knowledge`、`start_job`、`job_status`、`read_job_output`、`cancel_job`。
+- **本机 MCP Server**：见 [docs/mcp.md](docs/mcp.md) 与 [docs/agents.md](docs/agents.md)，提供官方 `mcp==2.3.0` stdio 服务（`openedit_engine.mcp_server`），对外暴露 9 个只读/受控工具：`describe_operations`、`read_guide`、`search_knowledge`、`start_job`、`job_status`、`read_job_output`、`cancel_job`、`preview_frame`、`caption_review`。
 
 ## 许可证与回溯
 
-- 本仓库 Python/JS 代码及捆绑文案遵循仓库许可证及开源下游组件各自的 MIT / Apache-2.0 / LGPL / BSD 协议。
+- 工作台自有代码和文档采用 [MIT 许可证](LICENSE)。第三方代码、程序、模型和媒体按各自随附的许可证及署名要求使用。
 - 商业宿主适配与桌面端工作台历史代码完整冻结在 Git annotated tag `archive/commercial-v0.6.3`；所有运行生成数据、素材、模型与私人密钥均严禁放入源码或包内。

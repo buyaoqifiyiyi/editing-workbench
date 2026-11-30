@@ -9,8 +9,8 @@ import subprocess
 from .api import RUNTIME
 
 VERIFIED_BASELINES = {
-    'filmcraft': {'baseline': '0.20.1', 'min_version': '0.20.0', 'max_minor_exclusive': '0.21.0'},
-    'effectcraft': {'baseline': '0.24.1', 'min_version': '0.24.0', 'max_minor_exclusive': '0.25.0'},
+    'filmcraft': {'baseline': '0.21.0', 'min_version': '0.20.0', 'max_minor_exclusive': '0.21.0'},
+    'effectcraft': {'baseline': '0.26.0', 'min_version': '0.24.0', 'max_minor_exclusive': '0.25.0'},
 }
 _SEMVER_RE = re.compile(r'^\s*v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?\s*$')
 _PATH_SEMVER_RE = re.compile(r'(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)')
@@ -36,28 +36,58 @@ def _path_semver_key(path):
     return (0, (0, 0, 0, 0, ''), str(path))
 
 
-def _runtime_verified_version(app_id):
-    state_path = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'OpenEditTools' / 'upstream-state.json'
-    if not state_path.is_file():
+def _runtime_verified_version(app_id, cli_path=None, state=None):
+    if state is None:
+        try:
+            state = _read_upstream_state()
+        except ValueError:
+            return None
+    if not isinstance(state, dict):
         return None
-    try:
-        data = json.loads(state_path.read_text(encoding='utf-8-sig'))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    entry = (data.get('verified_versions') or {}).get(app_id)
-    ver = entry.get('version') if isinstance(entry, dict) else None
+    if cli_path is not None and 'active_pair' in state:
+        try:
+            if resolve_active_pair(_upstream_state_path().parent, state['active_pair'])[app_id] != cli_path:
+                return None
+        except ValueError:
+            return None
+    verified = state.get('verified_versions')
+    entry = verified.get(app_id) if isinstance(verified, dict) else None
+    ver = entry.get('version') if isinstance(entry, dict) and entry.get('release_verified') is not False else None
     return ver if isinstance(ver, str) and ver.strip() else None
 
 
-def check_version_baseline(app_id, version, *, check_runtime_state=True):
+def _upstream_state_path():
+    override = os.environ.get('OPENEDIT_CRAFT_TOOLS_DIR')
+    tools_root = _path(override) if override else None
+    if tools_root is None:
+        tools_root = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'OpenEditTools'
+    return tools_root / 'upstream-state.json'
+
+
+def _read_upstream_state(state_path=None):
+    state_path = _upstream_state_path() if state_path is None else state_path
+    try:
+        data = json.loads(state_path.read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise ValueError(f'upstream-state.json 无法读取有效 JSON，拒绝改选其他版本: {exc}')
+    if not isinstance(data, dict):
+        raise ValueError('upstream-state.json 不是 JSON 对象，拒绝改选其他版本')
+    return data
+
+
+def _verified_range(spec):
+    return f">={spec['min_version']},<{spec['max_minor_exclusive']} || =={spec['baseline']}"
+
+
+def check_version_baseline(app_id, version, *, check_runtime_state=True, cli_path=None, state=None):
     """Compare detected or upstream Craft version against verified engine baselines."""
     spec = VERIFIED_BASELINES.get(app_id)
     if spec is None:
         return {'verified_baseline': None, 'verified_range': None, 'version_status': 'unknown', 'warning': None}
     baseline = spec['baseline']
-    v_range = f">={spec['min_version']},<{spec['max_minor_exclusive']}"
+    v_range = _verified_range(spec)
     parsed = parse_semver(version)
     min_v = parse_semver(spec['min_version'])
     max_excl = parse_semver(spec['max_minor_exclusive'])
@@ -77,9 +107,9 @@ def check_version_baseline(app_id, version, *, check_runtime_state=True):
             'version_status': 'older_than_baseline',
             'warning': f'{title} 当前版本 {version} 低于已验证基线 {baseline}（要求 {v_range}），部分命令或参数可能缺失；建议升级到基线版本并运行 openedit contract-check。',
         }
-    if core_ver >= max_excl[:3]:
+    if parsed != parse_semver(baseline) and (core_ver >= max_excl[:3] or not parsed[3]):
         if check_runtime_state:
-            runtime_ver = _runtime_verified_version(app_id)
+            runtime_ver = _runtime_verified_version(app_id, cli_path, state)
             runtime_parsed = parse_semver(runtime_ver)
             if runtime_parsed is not None and runtime_parsed == parsed:
                 return {
@@ -93,7 +123,7 @@ def check_version_baseline(app_id, version, *, check_runtime_state=True):
             'verified_baseline': baseline,
             'verified_range': v_range,
             'version_status': 'unverified_newer',
-            'warning': f'{title} 当前版本 {version} 高于已验证基线范围 {v_range}（基线 {baseline}），上游 MCP/CLI 契约可能存在破坏性变更；建议先用 openedit contract-check 进行实机契约验收。',
+            'warning': f'{title} 当前版本 {version} 位于已验证范围 {v_range} 之外，建议运行 openedit contract-check 复验契约。',
         }
     return {
         'verified_baseline': baseline,
@@ -126,7 +156,56 @@ def _exe_suffix():
     return '.exe' if os.name == 'nt' else ''
 
 
-def _craft_candidates(app_id):
+def _resolve_pair_cli(tools_root, app_id, value):
+    if app_id not in ('filmcraft', 'effectcraft'):
+        raise ValueError(f'Unsupported Craft backend: {app_id}')
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f'{app_id} 固定 CLI 路径缺失或为空')
+    relative = Path(value)
+    if relative.is_absolute() or relative.drive or '..' in relative.parts:
+        raise ValueError(f'{app_id} 固定 CLI 路径必须是 tools_root 内的安全相对路径: {value!r}')
+    root = Path(tools_root).resolve()
+    target = (root / relative).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError(f'{app_id} 固定 CLI 路径越出 tools_root: {value!r}')
+    real_relative = target.relative_to(root)
+    if len(real_relative.parts) < 2 or not real_relative.parts[0].startswith(f'{app_id}-'):
+        raise ValueError(f'{app_id} 固定 CLI 的真实目标必须位于 {app_id}-* 版本目录内: {target}')
+    if target.name != f'{app_id}-cli{_exe_suffix()}':
+        raise ValueError(f'{app_id} 固定 CLI 文件名必须是 {app_id}-cli{_exe_suffix()}: {value!r}')
+    if not target.is_file():
+        raise ValueError(f'{app_id} 固定 CLI 不存在: {target}')
+    return target
+
+
+def resolve_active_pair(tools_root, pair):
+    """Validate a pinned {'filmcraft': rel, 'effectcraft': rel} pair against tools_root.
+
+    Returns {app_id: resolved Path}. Each entry must be a safe relative path
+    inside the component's own version directory with the exact CLI name, and
+    the file must exist. Raises ValueError on any invalid entry.
+    """
+    if not isinstance(pair, dict):
+        raise ValueError(f'固定版本对必须是对象: {pair!r}')
+    return {
+        app_id: _resolve_pair_cli(tools_root, app_id, pair.get(app_id))
+        for app_id in ('filmcraft', 'effectcraft')
+    }
+
+
+def _workbench_craft_dir(tools_root, app_id):
+    return tools_root / f'{app_id}-workbench'
+
+
+def _legacy_craft_candidates(tools_root, app_id):
+    cli_name = f'{app_id}-cli{_exe_suffix()}'
+    workbench = _workbench_craft_dir(tools_root, app_id)
+    matches = (path for folder in tools_root.glob(f'{app_id}-*') if folder != workbench
+               for path in folder.rglob(cli_name))
+    yield from sorted(matches, key=lambda path: _path_semver_key(path.relative_to(tools_root)), reverse=True)
+
+
+def _craft_candidates(app_id, state=None):
     cli_name = f'{app_id}-cli{_exe_suffix()}'
     env_key = f'OPENEDIT_{app_id.upper()}_CLI'
     explicit = os.environ.get(env_key)
@@ -142,16 +221,33 @@ def _craft_candidates(app_id):
         if root:
             yield root / cli_name
 
+    tools_root = _upstream_state_path().parent
+    if state is None:
+        try:
+            state = _read_upstream_state(tools_root / 'upstream-state.json')
+        except ValueError as exc:
+            state = exc
+    if isinstance(state, ValueError):
+        raise state
+
+    # The release installer claims the default selection. Legacy developer
+    # state retains its existing PATH precedence.
+    if state.get('workbench_release') is True:
+        yield resolve_active_pair(tools_root, state.get('active_pair'))[app_id]
+        return
+
     located = shutil.which(cli_name)
     if located:
         yield Path(located)
 
+    if 'active_pair' in state:
+        resolved = resolve_active_pair(tools_root, state['active_pair'])
+        yield resolved[app_id]
+        return
+
     local = Path(os.environ.get('LOCALAPPDATA', Path.home()))
     title = 'FilmCraft' if app_id == 'filmcraft' else 'EffectCraft'
-    for base in (local / 'OpenEditTools',):
-        if base.is_dir():
-            for match in sorted(base.glob(f'{app_id}-*/**/{cli_name}'), key=_path_semver_key, reverse=True):
-                yield match
+    yield from _legacy_craft_candidates(tools_root, app_id)
     for program_dir in (
         local / 'Programs' / 'ArtCraft' / title / cli_name,
         Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'ArtCraft' / title / cli_name,
@@ -199,30 +295,48 @@ def find_craft_cli(app_id):
     raise ValueError(f'{app_id}-cli not found; install ArtCraft {title} or set {env_key}')
 
 
-def _detect_craft(app_id):
+def _detect_craft(app_id, state=None):
     title = 'FilmCraft' if app_id == 'filmcraft' else 'EffectCraft'
     gui_name = f'{app_id}{_exe_suffix()}'
     spec = VERIFIED_BASELINES[app_id]
-    verified_range = f">={spec['min_version']},<{spec['max_minor_exclusive']}"
-    for candidate in _craft_candidates(app_id):
-        if candidate and candidate.is_file():
-            resolved = candidate.resolve()
-            gui = resolved.with_name(gui_name)
-            version = _query_cli_version(resolved)
-            baseline_info = check_version_baseline(app_id, version)
-            return {
-                'id': app_id,
-                'installed': True,
-                'compatible': True,
-                'selectable': True,
-                'state': 'available',
-                'label': '可用',
-                'reason': f'已检测到开源 {title} ({version})，CLI/MCP 与明文工程就绪。',
-                'version': version,
-                'path': str(resolved),
-                'gui_path': str(gui) if gui.is_file() else None,
-                **baseline_info,
-            }
+    verified_range = _verified_range(spec)
+    try:
+        for candidate in _craft_candidates(app_id, state):
+            if candidate and candidate.is_file():
+                resolved = candidate.resolve()
+                gui = resolved.with_name(gui_name)
+                version = _query_cli_version(resolved)
+                baseline_info = check_version_baseline(app_id, version, cli_path=resolved, state=state)
+                return {
+                    'id': app_id,
+                    'installed': True,
+                    'compatible': True,
+                    'selectable': True,
+                    'state': 'available',
+                    'label': '可用',
+                    'reason': f'已检测到开源 {title} ({version})，CLI/MCP 与明文工程就绪。',
+                    'version': version,
+                    'path': str(resolved),
+                    'gui_path': str(gui) if gui.is_file() else None,
+                    **baseline_info,
+                }
+    except ValueError as exc:
+        return {
+            'id': app_id,
+            'installed': False,
+            'compatible': False,
+            'selectable': False,
+            'state': 'invalid_active_pair',
+            'label': '固定版本无效',
+            'reason': f'{title} 固定版本对解析失败，已拒绝改选其他版本：{exc}',
+            'version': None,
+            'path': None,
+            'gui_path': None,
+            'verified_baseline': spec['baseline'],
+            'verified_range': verified_range,
+            'version_status': 'invalid_active_pair',
+            'warning': str(exc),
+        }
     return {
         'id': app_id,
         'installed': False,
@@ -300,8 +414,12 @@ def detect_gpu():
 
 def detect_backends():
     """Read-only availability inventory of open-source backends on this machine."""
+    try:
+        state = _read_upstream_state()
+    except ValueError as exc:
+        state = exc
     return {
-        'filmcraft': _detect_craft('filmcraft'),
-        'effectcraft': _detect_craft('effectcraft'),
+        'filmcraft': _detect_craft('filmcraft', state),
+        'effectcraft': _detect_craft('effectcraft', state),
         'ffmpeg': _detect_ffmpeg(),
     }

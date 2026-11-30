@@ -38,7 +38,7 @@
 1. 在项目独立目录下编制 `edit-plan.json`（规范见 [计划格式](../references/plan-format.md) 与 [开源工作流](../references/openedit.md)）：
    - 支持自由画布尺寸（`64..7680` × `64..4320`、`1..120fps`），无商业分辨率/时长锁。
    - 主剪辑、转场、Lumetri 调色、运动与不透明度关键帧、26 种混合模式、`highlights` 多色高亮文字与烧录字幕轨写入 `clips`/`audio`/`captions`（有双语歌词或对白时在 `layer_order` 将字幕轨置于常规特效叠层上方；切点与时长按整微秒边界计算防重叠）。
-   - **动效层（所有片型默认必做）**：按 [动效层默认考虑](planning.md#动效层默认考虑) 为每个段落设计 EffectCraft 动效，声明到 `overlays[]`（16 套 EffectCraft 内置声明式与 Hero 配方，另有 10 套 HyperFrames 配方，见 [配方与映射](../references/recipes.md)；也可用 `layers` / `script` 调用 308 种特效、图层样式、形状、3D 视差与表达式）。编译时自动由 EffectCraft 无头渲染为 **`ProRes 4444 RGBA (.mov)`** 透明叠加层并挂入 FilmCraft 上层轨道；多个短促叠层用 `track: "auto:<前缀>"` 自动分轨。不加动效的段落在 `notes` 或 `剪辑交付.md` 写明理由。
+   - **动效层（所有片型默认必做）**：按 [动效层默认考虑](planning.md#动效层默认考虑) 为每个段落设计 EffectCraft 动效，声明到 `overlays[]`（18 套 EffectCraft 内置声明式与 Hero 配方，另有 10 套 HyperFrames 配方，见 [配方与映射](../references/recipes.md)；也可用 `layers` / `script` 调用 308 种特效、图层样式、形状、3D 视差与表达式）。编译时自动由 EffectCraft 无头渲染为 **`ProRes 4444 RGBA (.mov)`** 透明叠加层并挂入 FilmCraft 上层轨道；多个短促叠层用 `track: "auto:<前缀>"` 自动分轨。不加动效的段落在 `notes` 或 `剪辑交付.md` 写明理由。
    - 所有联网/第三方授权素材均应附带通过校验的 `.provenance.json` sidecar。
 2. 执行严格结构与媒体探测校验：`openedit validate --plan <edit-plan.json>`。
 3. **可选人工可编辑轨道整理**：多轨显式 `layer_order` 计划在正式编译前，可按 [安全轨道复用](../references/plan-format.md#安全轨道复用) 运行 `openedit layout-tracks --plan <计划> --out <新计划.json>` 合并不同时段的普通视频叠层，审阅映射报告与画面后再决定是否采用。
@@ -53,3 +53,42 @@ openedit build --plan '<项目>\edit-plan.json' --out '<项目>\build-v1' --prev
 1. **视觉抽帧与端到端质检**：对 `previews/frame-*.png` 逐帧检查文字位置、抗锯齿、透明叠层边界、遮挡层级与构图重心，并运行 `openedit audit --plan '<项目>\edit-plan.json' --build-dir '<项目>\build-v1' --export '<项目>\build-v1\final.mp4' --contact-sheet --out '<项目>\audit-v1'` 检查源区间重叠、全资产严格解码、响度削波、节拍对齐误差与 `qc_contact_sheet.jpg` 联系表拼图。
 2. **导出与严格解码**：`build --export` 或 `openedit export` 会自动执行 `ffprobe` 流检查及 `ffmpeg -v error -xerror -i <导出文件> -f null -` 严格全流无错解码验证。
 3. **两类验收分离交付**：交付项目目录内的明文 `<name>.fcproj`、`overlays/`（如有）、`build-report.json`、`audit-report.json`（如已运行）、`剪辑交付.md` 与 `素材来源.md` / `素材来源.json`。向用户汇报时须严格按照 [交付与两类验收分离](planning.md#交付与两类验收分离) 分开列出内容/视听表达取舍与技术验证层级，并提醒使用者按需打开 `.fcproj` 在 GUI 中做主观精修与完整连续视听验收。
+
+## 剪完后逐句看字幕
+
+使用 MCP 工具 `caption_review` 或 CLI `openedit caption-review --project 工程.fcproj --text 原文 --out 新目录`，在当前活动序列按完整原文匹配，取显示区间的中间帧。相同文字可传 occurrence；可用 replacement 改字，图形文字还可传 position（画布像素）。继续改稿用返回的 revised_project，回退本次改动用 source。图层四角坐标只描述图形层，遮挡及可读性查看最终合成帧。
+
+## 在已确认的工程上继续改稿
+
+用 `openedit timeline --project 原版.fcproj` 获取当前序列、轨道和片段 ID、帧率、原生字幕时间及工程的 `revision`。活动片段的开始帧包含在区间内，结束帧在区间外。把一次改稿的操作放进一个 JSON 数组，然后执行：
+
+```powershell
+openedit timeline --project 原版.fcproj --revision <刚读到的revision> --edits 修改.json --out 第一轮改稿
+```
+
+例如删除第 25 至 49 帧，并对明确选中的音频片段设置增益。例中 14 要替换为刚读到的音频片段 ID。
+
+```json
+[
+  {"id":"sequence.cutRange","params":{"start_frame":25,"end_frame":50}},
+  {"id":"clip.audioGain","params":{"clips":[14],"mode":"set","db":-4}}
+]
+```
+
+范围剪除使用 FilmCraft 的序列提取，遵循工程的轨道目标和锁定设置。修改按顺序执行，某一步找不到目标会整批放弃。支持 `timeline.trim`、`timeline.razor`、`timeline.move`、`timeline.delete`、`clip.replaceFromBin`、`clip.speedDuration` 等片段命令。原生命令的参数可用 `capabilities --live --query 命令名` 查看。将本地旁白插入现有音轨用 `{"id":"audio.placeFile","params":{"path":"D:/media/voice.wav","track":4,"frame":0}}`，目标位置采用覆盖放置，保留后续片段的起点。
+
+继续编辑使用返回的新版工程路径。用 `timeline --project 第一轮改稿/revised.fcproj --undo` 取得上一版，再用 `timeline --project 原版.fcproj --redo 第一轮改稿` 选择这一版。两个命令会核对父子工程的文件哈希。任一版本被另行编辑后，重新读取时间线，再基于当前版本开始一轮改稿。直接改工程后，用该版继续导出；原始计划文件保持原样。
+
+## 生成本地旁白
+
+本地旁白可用 `openedit voiceover --text "欢迎来到海边。" --model D:/voices/zh_CN-huayan-medium.onnx --out D:/cuts/旁白.wav` 生成。输出目录须已存在。生成后用上一节的 `audio.placeFile` 将 WAV 放入选定的音轨。
+
+首次使用配音时，在工作台 Python 环境运行 `python -m pip install piper-tts==1.8.0`，或把 `OPENEDIT_PIPER` 设置为独立环境的 piper.exe 完整路径。将所选声音的 .onnx 和同名 .onnx.json 放在一起。Piper 引擎使用 GPL-3.0-or-later，各声音的授权请查看对应模型卡。中文验证使用的 huayan-medium 模型卡将训练集许可列为 Unknown，安装包未收录该声音。[Piper 引擎](https://github.com/OHF-Voice/piper1-gpl) · [huayan-medium 模型与模型卡](https://huggingface.co/rhasspy/piper-voices/tree/main/zh/zh_CN/huayan/medium)
+
+## 长片分段导出与稳像
+
+- `openedit resume-export --project 工程.fcproj --work 检查点目录` 按整帧区间渲染只含画面的 ProRes 视频段，把完整时间线一次混音为 WAV，最后合成 H.264/AAC MP4。可指定 `--codec av1 --bit-depth 10`。默认每 300 帧保存一个检查点，可用 `--segment-frames` 调整。MP4 和检查点在同一目录，预留中间媒体空间；最终成片确认后可归档或移走该目录。
+- 中断后用相同工程、参数、工作目录重试。工作台核对工程、引用文件、渲染器和已完成段的哈希；损坏的中间段会重做。最后一次 MP4 编码中断时，重新编码已验证的中间媒体。更改素材、工程或导出设置时使用新目录。普通导出继续用 `export`。
+- `openedit stabilize --input 手持镜头.mp4 --out 稳定镜头.mp4` 先估计相机运动，再平滑画面，输出可重新入轨的 H.264 素材。平滑半径用 `--smoothing` 以帧设置；算法会为防止露出黑边适当放大画面。需要带 `vidstabdetect` 和 `vidstabtransform` 的 FFmpeg。
+
+校对整段字幕时，先读取 `timeline` 的 `captions`。列表包含字幕轨和图形文字，按时间列出原文、轨道、起止秒与同文序号。把 `text` 和 `occurrence` 传给 `caption_review`，可直接查看该处合成画面并改稿。

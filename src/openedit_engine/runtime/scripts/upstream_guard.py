@@ -1,7 +1,9 @@
 """Upstream release tracking, real-binary MCP/CLI contract checks, and gated auto-upgrades."""
 import contextlib
 from datetime import datetime, timezone
+import gzip
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -20,6 +22,7 @@ import effectcraft_backend
 import file_hash
 import filmcraft_backend
 import runtime_common
+from runtime_common import write_json_atomic as _write_json_atomic
 import runtime_core as core
 import runtime_paths
 from openedit_engine import software_detection
@@ -245,6 +248,7 @@ def _run_micro_e2e(work_dir, *, output_kept):
         export_path=mp4_path,
         export_otio=otio_path,
         export_fcpxml=fcpxml_path,
+        use_overlay_cache=False,
     )
 
     previews = report.get('previews') or []
@@ -255,7 +259,7 @@ def _run_micro_e2e(work_dir, *, output_kept):
     interchange_ok = otio_path.is_file() and otio_path.stat().st_size > 0 and fcpxml_path.is_file() and fcpxml_path.stat().st_size > 0
     project_ok = Path(report.get('project', '')).is_file()
     decode_ok = export_info.get('strict_decode') == 'passed' and mp4_path.is_file()
-    alpha_ok = bool(overlays) and bool((overlays[0].get('overlay_video') or {}).get('strict_decode') == 'passed')
+    alpha_ok = overlay_pix_fmt == 'yuva444p12le' and overlays[0]['overlay_video'].get('strict_decode') == 'passed'
     passed = bool(report.get('status') == 'passed' and project_ok and preview_ok and interchange_ok and decode_ok and alpha_ok)
 
     return {
@@ -393,18 +397,31 @@ def _resolve_github_token():
     return None
 
 
-def _fetch_github_latest_release(repo, *, timeout=15):
-    url = f'https://api.github.com/repos/{repo}/releases/latest'
+def _github_json(repo, endpoint, *, timeout):
+    url = f'https://api.github.com/repos/{repo}/{endpoint}'
     headers = {
         'User-Agent': 'openedit-engine-upstream-check/1.0',
         'Accept': 'application/vnd.github+json',
+        'Accept-Encoding': 'gzip',
     }
     token = _resolve_github_token()
     if token:
         headers['Authorization'] = f'Bearer {token}'
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=int(timeout)) as resp:
-        data = json.loads(resp.read().decode('utf-8'))
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=int(timeout)) as resp:
+                payload = resp.read()
+                if resp.headers.get('Content-Encoding') == 'gzip':
+                    payload = gzip.decompress(payload)
+            return json.loads(payload.decode('utf-8'))
+        except (IncompleteRead, EOFError) as exc:
+            if attempt:
+                raise OSError(f'Incomplete GitHub response for {repo}/{endpoint}') from exc
+
+
+def _fetch_github_latest_release(repo, *, timeout=15):
+    data = _github_json(repo, 'releases/latest', timeout=timeout)
     raw_body = (data.get('body') or '').strip()
     if len(raw_body) > 1500:
         raw_body = raw_body[:1500].rstrip() + '...'
@@ -458,20 +475,6 @@ def _read_state_file(path):
         return {}, f'读取状态文件失败 ({path}): {exc}'
 
 
-def _write_json_atomic(path, payload):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
-    try:
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
-        os.replace(tmp, path)
-    finally:
-        if tmp.exists():
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
-
-
 def upstream_check(*, state_path=None, save_state=False, timeout=15):
     """Read-only check of upstream GitHub Releases for FilmCraft and EffectCraft."""
     checked_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
@@ -501,6 +504,7 @@ def upstream_check(*, state_path=None, save_state=False, timeout=15):
             'local_installed': bool(local_info.get('installed')),
             'local_baseline': {
                 'verified_baseline': local_info.get('verified_baseline'),
+                'runtime_verified_version': local_info.get('runtime_verified_version'),
                 'verified_range': local_info.get('verified_range'),
                 'version_status': local_info.get('version_status'),
             },
@@ -555,14 +559,17 @@ def upstream_check(*, state_path=None, save_state=False, timeout=15):
 
     state_saved = False
     if resolved_state is not None and save_state and succeeded > 0:
-        _write_json_atomic(resolved_state, {
-            'schema_version': 1,
-            'checked_at': checked_at,
-            'last_seen_tags': next_tags,
-            'verified_versions': prev_state.get('verified_versions', {}),
-            'failed_versions': prev_state.get('failed_versions', {}),
-            'repos': next_repos,
-        })
+        with runtime_common.file_lock(resolved_state.parent / '.upstream-upgrade.lock', busy_message='Upgrade in progress'):
+            current, warning = _read_state_file(resolved_state)
+            if warning:
+                raise ValueError(warning)
+            ok = {a for a in apps if apps[a]['fetch_ok']}
+            _write_json_atomic(resolved_state, {
+                **current, 'schema_version': 1, 'checked_at': checked_at,
+                'last_seen_tags': {**current.get('last_seen_tags', {}), **{a: next_tags[a] for a in ok if a in next_tags}},
+                'verified_versions': current.get('verified_versions', {}), 'failed_versions': current.get('failed_versions', {}),
+                'repos': {**current.get('repos', {}), **{a: next_repos[a] for a in ok}},
+            })
         state_saved = True
 
     any_update = any(bool(item.get('update_available')) for item in apps.values())
@@ -732,7 +739,8 @@ def _release_age_hours(published_at, now_utc):
 def _list_installed_dirs(tools_root, app_id):
     if not tools_root.is_dir():
         return []
-    dirs = [p for p in tools_root.glob(f'{app_id}-*') if p.is_dir()]
+    dirs = [p for p in tools_root.glob(f'{app_id}-*') if p.is_dir() and not p.is_symlink() and not p.is_junction()
+            and software_detection.parse_semver(p.name[len(app_id) + 1:]) is not None]
     return sorted(dirs, key=software_detection._path_semver_key, reverse=True)
 
 
@@ -832,7 +840,7 @@ def _find_owning_dir(tools_root, path_str):
 
 
 def upstream_upgrade(*, state_path=None, tools_dir=None, min_age_hours=0, keep_versions=2,
-                     dry_run=False, retry_failed=False, timeout=30):
+                     dry_run=False, retry_failed=False, timeout=30, review_dir=None, rollback=False):
     """Check upstream releases, verify SHA-256 + real sandbox contract-check, and promote passing builds."""
     if int(min_age_hours) < 0:
         raise ValueError('min_age_hours must be >= 0')
@@ -853,29 +861,35 @@ def upstream_upgrade(*, state_path=None, tools_dir=None, min_age_hours=0, keep_v
         else (tools_root / 'upstream-state.json')
     )
 
-    if dry_run:
+    lock = contextlib.nullcontext() if dry_run else runtime_common.file_lock(
+        tools_root / '.upstream-upgrade.lock', busy_message='已有另一场 OpenEdit 上游升级正在执行')
+    with lock:
+        canonical = tools_root / 'upstream-state.json'
+        state, warning = _read_state_file(canonical)
+        if warning:
+            raise ValueError(warning)
+        ledger = review_dir or state.get('review_dir')
+        if not ledger and not custom_tools and resolved_state == canonical:
+            ledger = tools_root.parent / 'OpenEditEngine' / 'upstream-review'
+        if rollback or ledger or 'active_pair' in state:
+            import reviewed_upgrade
+            if resolved_state != canonical:
+                raise ValueError('Reviewed pair activation uses upstream-state.json in the tools directory')
+            if rollback and dry_run:
+                raise ValueError('Choose --rollback or --dry-run')
+            result = reviewed_upgrade.run(tools_root, state, ledger, custom_tools=custom_tools, rollback=rollback,
+                                          min_age_hours=min_age_hours, keep_versions=keep_versions, dry_run=dry_run,
+                                          retry_failed=retry_failed, timeout=timeout)
+            if ledger:
+                result['review_dir'] = str(Path(ledger).expanduser().resolve())
+            return result
         return _run_upstream_upgrade(
             tools_root=tools_root,
             custom_tools=custom_tools,
             resolved_state=resolved_state,
             min_age_hours=int(min_age_hours),
             keep_versions=int(keep_versions),
-            dry_run=True,
-            retry_failed=bool(retry_failed),
-            timeout=int(timeout),
-        )
-
-    lock_path = tools_root / '.upstream-upgrade.lock'
-    with runtime_common.file_lock(
-        lock_path, blocking=False, pad_empty=False, busy_message='已有另一场 OpenEdit 上游升级正在执行'
-    ):
-        return _run_upstream_upgrade(
-            tools_root=tools_root,
-            custom_tools=custom_tools,
-            resolved_state=resolved_state,
-            min_age_hours=int(min_age_hours),
-            keep_versions=int(keep_versions),
-            dry_run=False,
+            dry_run=bool(dry_run),
             retry_failed=bool(retry_failed),
             timeout=int(timeout),
         )

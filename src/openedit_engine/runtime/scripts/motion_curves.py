@@ -7,6 +7,12 @@ CURVE_PRESETS = {
     'snap_out': (0.06, 0.96, 0.22, 1.0),
     'snap_in': (0.78, 0.0, 0.94, 0.04),
     'cubic_io': (0.65, 0.0, 0.35, 1.0),
+    # 以下 5 条来自 4 个参考 AE 工程的关键帧速度+影响力度换算（共 653 段贝塞尔，含位移），2026-11-28 复核一致，按出现频次排序；整体比 expo/snap 系列更顺滑，冲击感靠加大 intensity、缩短 settle_ratio
+    'punch_out': (0.0, -0.1, 0.05, 0.95),   # 丝滑出势：起步不急、全程匀顺减速（比 expo_out 柔），参考工程卡点运镜最常用
+    'slam_in': (0.85, 0.10, 0.85, 1.0),     # 渐进加速落位（比 expo_in 更早发力、更顺）
+    'smooth_io': (0.35, 0.0, 0.65, 1.0),    # 柔和对称缓入缓出，叙事段运镜
+    'hard_out': (0.0, 0.05, 0.0, 1.0),      # 快起长尾：起步快、尾段顺滑拉长（比 snap_out 柔）
+    'hard_in': (1.0, 0.0, 1.0, 1.0),        # 极端缓入：前段几乎不动，末尾快速到位
     'overshoot': None,
 }
 
@@ -131,8 +137,8 @@ def sample_curve_values(t0, t1, v0, v1, *, curve='expo_out', steps=8, overshoot=
     if span <= 1e-6:
         return [(round(float(t0), 6), round(float(v1), round_digits))]
     out = []
-    out_bias = curve in ('expo_out', 'snap_out', 'overshoot')
-    in_bias = curve in ('expo_in', 'snap_in')
+    out_bias = curve in ('expo_out', 'snap_out', 'overshoot', 'punch_out', 'hard_out')
+    in_bias = curve in ('expo_in', 'snap_in', 'slam_in', 'hard_in')
     for idx in range(n + 1):
         lin = idx / n
         if out_bias:
@@ -250,8 +256,10 @@ def validate_camera_motion(spec, duration, label='clip', existing_keyframes=None
 def _matching_out_curve(in_curve):
     if in_curve == 'snap_out':
         return 'snap_in'
-    if in_curve == 'cubic_io':
-        return 'cubic_io'
+    if in_curve in ('cubic_io', 'smooth_io'):
+        return in_curve
+    if in_curve in ('punch_out', 'hard_out'):
+        return 'slam_in'
     return 'expo_in'
 
 

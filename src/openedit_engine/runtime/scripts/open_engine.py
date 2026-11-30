@@ -107,7 +107,7 @@ def doctor():
         'optional_ai_packages': optional,
         'instructions': instructions,
         'warnings': warnings,
-        'license_profile': 'open_source_only (MIT/Apache-2.0/BSD/LGPL)',
+        'license_profile': 'open_source_only (core); optional tools and weights use their respective licenses',
     }
 
 
@@ -144,7 +144,7 @@ def capabilities(query=None, live=False):
             'supports_custom_html': True,
             'supports_live_video_containers': True,
             'alpha_overlay_export': 'ProRes 4444 RGBA (.mov, yuva444p12le) -> direct composite onto FilmCraft V2+',
-            'caveat': 'Offline HTML/CSS/SVG/GSAP data-motion & live-video UI card engine (set backend="hyperframes" in overlays[] or render-overlay spec); requires Node.js >=22 + local Chromium/Chrome.',
+            'caveat': 'Offline HTML/CSS/SVG/GSAP data-motion & live-video UI card engine (set backend="hyperframes" in overlays[] or render-overlay spec); requires Node.js >=22.19 + local Chromium/Chrome.',
         },
         'mesh_avatar': (lambda ma: {
             'license': 'MIT (Mesh Avatar Studio runtime)',
@@ -162,7 +162,7 @@ def capabilities(query=None, live=False):
             'interpolate (rife-ncnn-vulkan Vulkan slow-mo/interpolation & FFmpeg minterpolate + deband)',
             'depth (Video Depth Anything CUDA / Depth Anything V2 ONNX: depth maps, DoF bokeh, ProRes 4444 parallax layers)',
             'shot-search (Google SigLIP 2 ONNX / histogram: offline bilingual CN/EN natural-language video shot search)',
-            'shader-fx (headless ModernGL OpenGL 3.3: 10 GL-Transitions MIT & 14 ISF shaders incl. light_wrap/layer_motion_blur/deep_glow/shutter_motion_blur/duotone_grade/color_pop/neon_strobe/dot_grid_backdrop/echo_chromatic_snap -> MP4 or ProRes 4444 .mov)',
+            'shader-fx (headless ModernGL OpenGL 3.3: 23 GL-Transitions MIT & 28 ISF shaders incl. luma_highlight/luma_shadow/organic_diagonal_wipe/crystal_prism_dissolve/halftone_print/mirror_tile/light_wrap/layer_motion_blur/deep_glow/shutter_motion_blur/duotone_grade/color_pop/neon_strobe/dot_grid_backdrop/echo_chromatic_snap -> MP4 or ProRes 4444 .mov)',
             'auto-reframe (PySceneDetect + OpenCV YuNet face / saliency smooth pan -> editable 9:16 plan)',
             'rough-cut (one-command auto-cut -> faster-whisper -> clip-clamped/karaoke captions)',
             'audio-master (two-pass FFmpeg EBU R128 loudnorm + afir convolution reverb + sidechaincompress + clipping QC)',
@@ -190,6 +190,9 @@ def capabilities(query=None, live=False):
                     caps['live_probe']['filmcraft_commands'] = fc.call_tool('command_list', {'filter': query})
                 with craft_rpc.CraftMcpClient([ec_cli, 'mcp']) as ec:
                     caps['live_probe']['effectcraft_effects'] = ec.call_tool('list_effects', {'filter': query, 'compact': True})
+            else:
+                report = upstream_guard.contract_check(skip_e2e=True)
+                caps['live_probe']['contracts'] = {name: report[name] for name in ('filmcraft', 'effectcraft')}
         except (ValueError, RuntimeError) as exc:
             caps['live_probe_error'] = str(exc)
     return caps
@@ -336,11 +339,15 @@ def main(argv=None):
     c_cc.add_argument('--skip-e2e', action='store_true', help='Skip micro E2E render and check MCP contracts only')
 
     c_uc = sub.add_parser('upstream-check', help='Read-only check of upstream FilmCraft/EffectCraft releases')
+    c_uc.add_argument('--review-dir', help='Directory for persistent change assessments and validation receipts')
+    c_uc.add_argument('--verify-pair', action='store_true', help='Stage official candidates and compare real renders in review directory')
     c_uc.add_argument('--state', help='Optional JSON state file for previously seen upstream tags')
     c_uc.add_argument('--save-state', action='store_true', help='Persist fetched upstream tags into --state')
     c_uc.add_argument('--timeout', type=int, default=15, help='HTTP timeout seconds (default 15)')
 
     c_uu = sub.add_parser('upstream-upgrade', help='Safely stage, verify, and promote passing upstream Craft releases')
+    c_uu.add_argument('--review-dir', help='Use release review, old-project playback and decoded media comparison before activation')
+    c_uu.add_argument('--rollback', action='store_true', help='Restore the previous verified pair and hold the reverted releases')
     c_uu.add_argument('--state', help='Optional JSON state file tracking verified/blocked releases')
     c_uu.add_argument('--tools-dir', help='Override OpenEditTools destination directory')
     c_uu.add_argument('--min-age-hours', type=int, default=0, help='Minimum release age in hours before upgrading')
@@ -426,11 +433,17 @@ def main(argv=None):
             if result.get('status') != 'passed':
                 exit_code = 1
         elif args.action == 'upstream-check':
+            if args.verify_pair and not args.review_dir:
+                raise ValueError('--verify-pair requires --review-dir')
             result = upstream_guard.upstream_check(state_path=args.state, save_state=args.save_state, timeout=args.timeout)
-            if result.get('status') == 'failed':
+            if args.review_dir:
+                import craft_review
+                result['review'] = craft_review.review(result, args.review_dir, verify=args.verify_pair, timeout=args.timeout)
+            if result.get('status') == 'failed' or (args.review_dir and result['review']['status'] != 'passed'):
                 exit_code = 1
         else:
             result = upstream_guard.upstream_upgrade(
+                review_dir=args.review_dir, rollback=args.rollback,
                 state_path=args.state,
                 tools_dir=args.tools_dir,
                 min_age_hours=args.min_age_hours,
@@ -439,7 +452,7 @@ def main(argv=None):
                 retry_failed=args.retry_failed,
                 timeout=args.timeout,
             )
-            if result.get('status') in ('failed', 'blocked'):
+            if result.get('status') in ('failed', 'blocked', 'needs-review'):
                 exit_code = 1
         core.emit(result)
         return exit_code

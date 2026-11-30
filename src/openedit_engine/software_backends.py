@@ -17,7 +17,7 @@ _CATALOG = [
         'repository': 'https://github.com/storytold/filmcraft',
         'roles': ['editing', 'color', 'audio'], 'admitted_roles': ['editing', 'color', 'audio'],
         'status': 'ready', 'status_label': '开源主剪辑内核',
-        'summary': '纯 Rust 开源非线性剪辑与调色混音内核；明文 .fcproj 工程、无分辨率/轨数锁、MCP + 718 条命令、OTIO/FCPXML/H.264/ProRes/NVENC 导出。',
+        'summary': '纯 Rust 开源非线性剪辑与调色混音内核；明文 .fcproj 工程、无分辨率/轨数锁、原生 MCP 与命令列表、OTIO/FCPXML/H.264/ProRes/NVENC 导出。',
         'limitations': [
             '纯 Rust 解码器对手机 VFR 或异形封装建议先经 media-prep/ffmpeg 标准化；导出前需严格解码验收。',
             '无头导出已实测验证，人工 GUI 打开 .fcproj 微调与完整视听审片由使用者按需执行。',

@@ -3,6 +3,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import time
 
 import craft_rpc
@@ -11,6 +12,8 @@ import file_hash
 import hyperframes_backend
 import motion_curves
 import runtime_core as core
+import speed_ramp
+import sticker
 
 TICKS_PER_SEC = core.TICKS_PER_SEC
 
@@ -663,6 +666,156 @@ def _write_delivery_docs(out, plan, records):
     (out / '剪辑交付.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
 
+def _export_interchange_file(client, target, command):
+    target = Path(target)
+    # Resolve the directory only. An existing file or symlink at the requested name is a collision.
+    path = target.parent.resolve() / target.name
+    with path.open('xb'):
+        pass
+    try:
+        client.call_tool('command_run', {'id': command, 'params': {'path': str(path)}})
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def _caption_srt_tracks(client, sequence):
+    # caption_review imports this adapter for its CLI entry point. Look up its index only at export time.
+    from caption_review import caption_index
+    from transcribe import srt_text
+
+    tracks = {}
+    for hit in caption_index(client, sequence):
+        text = hit['text'].strip()
+        if not text or hit['end'] <= hit['start']:
+            continue
+        key = (hit['kind'], hit['track'])
+        track = tracks.setdefault(key, dict(kind=hit['kind'], track_id=hit['track'],
+                                            track_name=hit['track_name'], cues=[]))
+        # SubRip uses blank lines as cue delimiters. Keep an interior visual blank line inside its cue.
+        text = '\n'.join(line if line.strip() else '\u00a0' for line in text.splitlines())
+        track['cues'].append(dict(text=text, start=hit['start'] / TICKS_PER_SEC, end=hit['end'] / TICKS_PER_SEC))
+    return [(dict(kind=t['kind'], track_id=t['track_id'], track_name=t['track_name'], cue_count=len(t['cues'])),
+             srt_text(t['cues']) + '\n') for t in tracks.values()]
+
+
+def _write_interchange_subtitles(exports, tracks):
+    def safe_name(label, fallback):
+        return re.sub(r'[^\w-]+', '_', label)[:24].strip('_-') or fallback
+
+    written = {}
+    for fmt, output in exports.items():
+        base = output.with_suffix('')
+        if base not in written:
+            rows = written[base] = []
+            occupied = {p.name.casefold() for p in base.parent.iterdir()} if tracks else set()
+            for track, content in tracks:
+                name = safe_name(track['track_name'], 'track')
+                prefix = f"captions-{safe_name(base.name, 'exchange')}-{track['kind']}-{name}"
+                number = 1
+                while True:
+                    suffix = '' if number == 1 else f'-{number}'
+                    path = base.parent / f'{prefix}{suffix}.srt'
+                    number += 1
+                    if path.name.casefold() in occupied:
+                        continue
+                    try:
+                        with path.open('x', encoding='utf-8', newline='\n') as stream:
+                            stream.write(content)
+                    except FileExistsError:
+                        continue
+                    occupied.add(path.name.casefold())
+                    rows.append({**track, 'path': str(path)})
+                    break
+    return {fmt: written[output.with_suffix('')] for fmt, output in exports.items()}
+
+
+# Presets that need an alpha foreground or a separate background plate; not usable on a plain clip.
+SHADER_CLIP_UNSUPPORTED = frozenset({'light_wrap', 'layer_motion_blur'})
+SHADER_CLIP_MAX_FRAMES = 900
+
+
+def _prerender_clip_shaders(plan, out, probe_map):
+    """Bake clip-level `shader_fx` (GPU ISF presets/custom .fs) into new media before timeline placement.
+
+    The used source range is cut first, each shader pass is chained, and the clip is repointed at the
+    baked file with source_in=0 so FilmCraft speed/transform/grading still apply on top.
+    """
+    jobs = [(i, c) for i, c in enumerate(plan['clips']) if c.get('shader_fx')]
+    if not jobs:
+        return plan, []
+    import shader_fx  # lazy: requires moderngl + opencv only when a plan uses shaders
+    from types import SimpleNamespace
+    canvas_fps = float(plan['canvas']['fps'])
+    root = out / 'shader_fx'
+    root.mkdir()
+    ffmpeg = core.tool('ffmpeg')
+    clips = [dict(c) for c in plan['clips']]
+    reports = []
+    for idx, _ in jobs:
+        clip = clips[idx]
+        src = str(Path(clip['path']).resolve())
+        info = probe_map.get(src) or core.probe(src)
+        work = root / f'clip{idx:03d}'
+        work.mkdir()
+        speed = float(clip.get('speed', 1.0))
+        span = float(clip['duration']) * speed
+        if info.get('kind') == 'video':
+            src_fps = float(info.get('fps') or canvas_fps)
+            need = int(math.ceil(span * src_fps)) + 1
+            if need > SHADER_CLIP_MAX_FRAMES:
+                raise ValueError(
+                    f'clips[{idx}].shader_fx: used range needs ~{need} frames (> {SHADER_CLIP_MAX_FRAMES}); '
+                    'split the clip so each shader segment stays short'
+                )
+            current = work / 'source.mp4'
+            core.run([
+                ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-n',
+                '-ss', f'{float(clip.get("source_in", 0.0)):.6f}', '-i', src, '-t', f'{span:.6f}',
+                '-map', '0:v:0', '-map', '0:a:0?', '-c:v', 'libx264', '-preset', 'medium', '-crf', '12',
+                '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '320k', str(current),
+            ], timeout=900)
+            render_dur = span
+        else:
+            current = Path(src)
+            render_dur = span
+            if render_dur > 30 or math.ceil(render_dur * canvas_fps) > SHADER_CLIP_MAX_FRAMES:
+                raise ValueError(f'clips[{idx}].shader_fx: split still-image effects into segments of at most '
+                                 f'30 seconds and {SHADER_CLIP_MAX_FRAMES} frames')
+        passes = []
+        for n, entry in enumerate(clip['shader_fx']):
+            preset = entry.get('preset')
+            if preset is not None:
+                if preset not in shader_fx.ISF_PRESETS:
+                    raise ValueError(f'clips[{idx}].shader_fx[{n}]: unknown preset {preset!r}; '
+                                     f'available: {sorted(set(shader_fx.ISF_PRESETS) - SHADER_CLIP_UNSUPPORTED)}')
+                if preset in SHADER_CLIP_UNSUPPORTED:
+                    raise ValueError(f'clips[{idx}].shader_fx[{n}]: {preset} needs an alpha foreground/background plate; '
+                                     'run shader-fx effect separately')
+            rep = shader_fx.run_effect(SimpleNamespace(
+                input=str(current),
+                out=str(work / f'pass{n:02d}'),
+                preset=preset or 'halation_bloom',
+                shader=entry.get('shader'),
+                duration=max(0.1, min(render_dur, 30.0)),
+                fps=canvas_fps,
+                max_frames=SHADER_CLIP_MAX_FRAMES,
+                params=json.dumps(entry['params']) if entry.get('params') else None,
+                bg=None,
+                alpha=False,
+            ))
+            current = Path(rep['output'])
+            passes.append({'preset': rep['preset'], 'output': rep['output'], 'frames': rep['frames']})
+        baked = str(current.resolve())
+        probe_map[baked] = core.probe(baked)
+        clip['path'] = baked
+        clip['source_in'] = 0.0
+        reports.append({'clip': idx, 'source': src, 'baked': baked, 'passes': passes,
+                        'sha256': file_hash.sha256(baked)})
+    return {**plan, 'clips': clips}, reports
+
+
 def build_project(
     plan,
     out_dir,
@@ -703,6 +856,12 @@ def build_project(
     core.write_json(out / 'edit-plan.json', plan)
     _write_delivery_docs(out, plan, records)
     canvas = plan['canvas']
+    # Step 0: bake clip-level GPU shader effects into new media (original plan already saved above).
+    # Step 0a: bake clip-level speed_curve time remaps (shader_fx below then runs on the ramped media).
+    plan, speed_reports = speed_ramp.prerender(plan, out, probe_map, core, file_hash)
+    # Step 0b: bake sticker outline/shadow onto alpha cutouts (stays ProRes 4444 with alpha).
+    plan, sticker_reports = sticker.prerender(plan, out, probe_map, core, file_hash)
+    plan, shader_reports = _prerender_clip_shaders(plan, out, probe_map)
 
     # Step 1: Compile transparent overlays (EffectCraft or optional HyperFrames).
     compiled_overlays = []
@@ -740,6 +899,7 @@ def build_project(
     previews_written = []
     export_receipt = None
     interchange_files = {}
+    interchange_subtitles = {}
 
     with craft_rpc.CraftMcpClient([cli, 'mcp']) as client:
         client.call_tool('command_run', {'id': 'file.newProject', 'params': {'name': plan['name']}})
@@ -947,20 +1107,23 @@ def build_project(
                 }})
 
         # Place captions & native graphic titles (including multi-color highlights & keyframes).
-        subtitle_tracks_created = set()
+        subtitle_tracks = {}
         for cap in plan.get('captions', []):
             kind = cap.get('kind', 'graphic')
             if kind == 'subtitle':
                 t_name = cap.get('track', 'C1')
-                if t_name not in subtitle_tracks_created:
-                    client.call_tool('command_run', {'id': 'captions.newTrack', 'params': {'format': 'Subtitle', 'name': t_name, 'language': 'zh-CN'}})
-                    style_params = {'track': t_name, 'font': cap.get('font') or 'Noto Sans SC',
+                if t_name not in subtitle_tracks:
+                    created = client.call_tool('command_run', {'id': 'captions.newTrack', 'params': {
+                        'format': 'Subtitle', 'name': t_name, 'language': 'zh-CN',
+                    }})
+                    subtitle_tracks[t_name] = created['track']
+                    style_params = {'track': subtitle_tracks[t_name], 'font': cap.get('font') or 'Noto Sans SC',
                                     'size': float(cap.get('size', 48)), 'color': cap.get('color', '#FFFFFF'),
                                     'background': bool(cap.get('background', True)), 'outline': float(cap.get('stroke_width', 3.0))}
                     client.call_tool('command_run', {'id': 'captions.setStyle', 'params': style_params})
-                    subtitle_tracks_created.add(t_name)
                 client.call_tool('command_run', {'id': 'captions.add', 'params': {
-                    'track': t_name, 'text': cap['text'], 'seconds': float(cap['start']), 'durationSeconds': float(cap['duration'])
+                    'track': subtitle_tracks[t_name], 'text': cap['text'], 'seconds': float(cap['start']),
+                    'durationSeconds': float(cap['duration']),
                 }})
             else:
                 cap_track_name = cap.get('track', 'captions')
@@ -1042,13 +1205,11 @@ def build_project(
         final_seq = client.call_tool('sequence_inspect')
 
         if export_otio:
-            otio_path = Path(export_otio).resolve()
-            client.call_tool('command_run', {'id': 'file.exportOtio', 'params': {'path': str(otio_path)}})
-            interchange_files['otio'] = str(otio_path)
+            interchange_files['otio'] = _export_interchange_file(client, export_otio, 'file.exportOtio')
         if export_fcpxml:
-            xml_path = Path(export_fcpxml).resolve()
-            client.call_tool('command_run', {'id': 'file.exportFcpxml', 'params': {'path': str(xml_path)}})
-            interchange_files['fcpxml'] = str(xml_path)
+            interchange_files['fcpxml'] = _export_interchange_file(client, export_fcpxml, 'file.exportFcpxml')
+        if interchange_files:
+            interchange_subtitles = _write_interchange_subtitles(interchange_files, _caption_srt_tracks(client, final_seq))
 
         if preview_times:
             p_dir = out / 'previews'
@@ -1108,7 +1269,11 @@ def build_project(
         'video_tracks': len(final_seq.get('video', [])),
         'audio_tracks': len(final_seq.get('audio', [])),
         'overlays': [o['report'] for o in compiled_overlays],
-        'interchange': interchange_files,
+        'shader_fx': shader_reports,
+        'speed_curve': speed_reports,
+        'sticker': sticker_reports,
+        'interchange': {fmt: str(path) for fmt, path in interchange_files.items()},
+        **({'interchange_subtitles': interchange_subtitles} if interchange_files else {}),
         'previews': previews_written,
         'export': export_receipt,
         'elapsed_seconds': round(time.monotonic() - t0, 3),

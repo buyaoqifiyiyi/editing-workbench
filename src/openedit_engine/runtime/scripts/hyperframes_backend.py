@@ -97,7 +97,7 @@ def find_cli():
 def _node_executable():
     node = shutil.which('node')
     if not node:
-        raise ValueError('Node.js (>=22) is required to run HyperFrames; install Node.js and ensure node is on PATH')
+        raise ValueError('Node.js (>=22.19) is required to run HyperFrames; install Node.js and ensure node is on PATH')
     return node
 
 
@@ -1683,6 +1683,9 @@ def _render_filmstrip_reel_card(p, *, lw, lh, portrait, duration, asset_urls):
     frames = p['frames']
     n_frames = len(frames)
     track_w = n_frames * frame_w + (n_frames + 1) * gap
+    if n_frames > 0 and track_w < w:
+        frame_w = max(frame_w, (w - (n_frames + 1) * gap) // n_frames)
+        track_w = n_frames * frame_w + (n_frames + 1) * gap
     shift_x = max(0, track_w - w + 40)
 
     sp_step = 44
@@ -1808,7 +1811,7 @@ def _render_filmstrip_reel_card(p, *, lw, lh, portrait, duration, asset_urls):
       tl.to(st, {{
         p: 1, duration: {scroll_dur}, ease: "none",
         onUpdate: () => {{
-          const cur = Math.min(nFrames, Math.max(1, Math.floor(st.p * n_frames) + 1));
+          const cur = Math.min(nFrames, Math.max(1, Math.floor(st.p * nFrames) + 1));
           idxEl.textContent = `${{cur}} / ${{nFrames}}`;
         }},
       }}, 0.12);

@@ -211,6 +211,31 @@ def _map_interp(value):
     }.get(value, 'easyEase')
 
 
+# Range-selector fields of declarative `text_animators[].selector` -> EffectCraft property sub-paths.
+TEXT_SELECTOR_PATHS = {
+    'start': 'start', 'end': 'end', 'offset': 'offset',
+    'shape': 'advanced/shape', 'based_on': 'advanced/basedOn', 'randomize': 'advanced/randomize',
+    'random_seed': 'advanced/randomSeed', 'ease_high': 'advanced/easeHigh', 'ease_low': 'advanced/easeLow',
+    'amount': 'advanced/amount', 'smoothness': 'advanced/smoothness',
+}
+
+
+def _apply_text_animators(client, comp_name, layer_id, animators):
+    """Add AE-style text animators (properties + one range selector each) as text/animators/#1..#n."""
+    for ai, anim in enumerate(animators, start=1):
+        props = anim.get('properties') or {}
+        client.call_tool('execute_command', {'command': 'layer.addTextAnimator', 'params': {
+            'layer': layer_id, 'properties': list(props), 'name': str(anim.get('name') or f'animator{ai}')}})
+        base = f'text/animators/#{ai}'
+        for pk, pv in props.items():
+            client.call_tool('set_property', {'comp': comp_name, 'layer': layer_id, 'path': f'{base}/properties/{pk}', 'value': pv})
+        for sk, sv in (anim.get('selector') or {}).items():
+            sub = TEXT_SELECTOR_PATHS.get(sk)
+            if sub is None:
+                raise ValueError(f'text_animators selector field {sk!r} unsupported; use {sorted(TEXT_SELECTOR_PATHS)}')
+            client.call_tool('set_property', {'comp': comp_name, 'layer': layer_id, 'path': f'{base}/selectors/#1/{sub}', 'value': sv})
+
+
 def _add_declarative_layer(client, comp_name, layer, width, height, default_font):
     del width, height
     ltype = layer.get('type', 'text')
@@ -233,10 +258,23 @@ def _add_declarative_layer(client, comp_name, layer, width, height, default_font
             'stroke', 'strokeType', 'strokeBlend', 'strokeOpacity', 'strokeWidth', 'position',
         )
         shape_params = {k: layer[k] for k in shape_keys if k in layer}
+        if layer.get('path_vertices'):
+            # Free-drawn open/closed path (comp space): empty shape layer + shape.newPath carrying the stroke.
+            shape_params = {'kind': 'none', **({'name': name} if name else {})}
         if 'size' in shape_params and 'kind' not in shape_params:
             shape_params['kind'] = 'rounded'
         res = client.call_tool('execute_command', {'command': 'layer.newShape', 'params': shape_params})
         layer_id = res['layer']
+        if layer.get('path_vertices'):
+            path_params = {'layer': layer_id, 'vertices': layer['path_vertices'], 'closed': bool(layer.get('path_closed', False)),
+                           'fill': layer.get('path_fill', False), 'space': 'comp'}
+            for pk in ('stroke', 'strokeWidth', 'strokeOpacity'):
+                if pk in layer:
+                    path_params[pk] = layer[pk]
+            client.call_tool('execute_command', {'command': 'shape.newPath', 'params': path_params})
+        if layer.get('trim'):
+            # Trim Paths operator -> animate contents/trim/start|end|offset (0..100) for line-draw reveals.
+            client.call_tool('execute_command', {'command': 'layer.addShapeItem', 'params': {'layer': layer_id, 'kind': 'trim'}})
     elif ltype == 'camera':
         cam_params = {'name': name or 'Camera'}
         if 'camera_type' in layer:
@@ -316,6 +354,9 @@ def _add_declarative_layer(client, comp_name, layer, width, height, default_font
                 set_params['stroke'] = str(span['stroke'])[:7]
             client.call_tool('execute_command', {'command': 'layer.setText', 'params': set_params})
 
+        if layer.get('text_animators'):
+            # Declared animators come first so they are text/animators/#1..#n for keyframe paths.
+            _apply_text_animators(client, comp_name, layer_id, layer['text_animators'])
         if layer.get('text_preset'):
             client.call_tool('execute_command', {
                 'command': 'layer.applyTextPreset',

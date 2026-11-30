@@ -168,7 +168,8 @@ class OverlayCacheTests(unittest.TestCase):
         import overlay_recipes
         import runtime_core as core
 
-        self.assertEqual(len(overlay_recipes.list_recipes()), 16)
+        self.assertTrue({'whip_transition', 'velocity_cut', 'impact_punch', 'parallax_3d_scene',
+                         'hero_ring_cutout', 'editorial_card'} <= overlay_recipes.list_recipes().keys())
         with tempfile.TemporaryDirectory(prefix='oe-hero-recipes-') as tmp:
             root = Path(tmp)
             a = root / 'a.png'
@@ -432,6 +433,36 @@ class HyperFramesOverlayTests(unittest.TestCase):
             )
             self.assertEqual(ka, kb)
             self.assertNotEqual(ka, kd)
+
+            # Filmstrip_reel regression: 4 frames on 1920x1080 must stretch to fill width (no right black void)
+            # and JS counter must reference nFrames (not undefined n_frames).
+            validated_reel = hyperframes_backend.validate_overlay_spec({
+                'name': 'reel4', 'duration': 3.34, 'backend': 'hyperframes', 'recipe': 'filmstrip_reel',
+                'params': {
+                    'theme': 'cinema_clean',
+                    'top_code': 'REEL',
+                    'bottom_code': 'TEST',
+                    'height_ratio': 0.34,
+                    'position_y': 0.48,
+                    'pulse_beats': 2,
+                    'frames': [{'label': 'A'}, {'label': 'B'}, {'label': 'C'}, {'label': 'D'}],
+                },
+            })
+            reel_4 = hyperframes_backend._build_recipe_files(
+                'filmstrip_reel',
+                validated_reel['params'],
+                width=1920,
+                height=1080,
+                fps=30,
+                duration=3.34,
+            )
+            card_html = reel_4['compositions/card.html']
+            import re as _re
+            widths = [int(w) for w in _re.findall(r'class="film-cell"\s+style="width:(\d+)px;', card_html)]
+            self.assertEqual(len(widths), 4)
+            self.assertGreaterEqual(sum(widths) + 5 * 18, 1900)
+            self.assertIn('st.p * nFrames', card_html)
+            self.assertNotIn('n_frames', card_html)
 
     def test_real_hyperframes_overlay_cache_and_filmcraft_build(self):
         import numpy as np

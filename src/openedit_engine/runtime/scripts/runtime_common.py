@@ -2,6 +2,7 @@
 import contextlib
 import ctypes
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -24,6 +25,20 @@ def runtime_source_identity(runtime_dir):
         with path.open('rb') as stream:
             result[path.relative_to(runtime).as_posix()] = hashlib.file_digest(stream, 'sha256').hexdigest()
     return result
+
+
+def write_json_atomic(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
 
 def acquire_file_lock(path, *, blocking=False, pad_empty=False, pad_byte=b'\0'):

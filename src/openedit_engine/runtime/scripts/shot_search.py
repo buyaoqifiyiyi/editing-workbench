@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+import media_prep
 import runtime_common
 import runtime_core as core
 import runtime_paths
@@ -52,7 +53,7 @@ def _detect_shots(video_path, *, detector='auto', stride=1.0):
     shots = []
     if detector in ('auto', 'pyscenedetect'):
         try:
-            from scenedetect import ContentDetector, SceneManager, open_video
+            _, open_video, SceneManager, ContentDetector = media_prep._load_pyscenedetect()
 
             vid = open_video(str(video_path))
             try:

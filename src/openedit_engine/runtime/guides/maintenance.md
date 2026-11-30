@@ -29,6 +29,32 @@
 
 ## 上游版本追踪与升级复验
 
+### FilmCraft 和 EffectCraft 的逐版记录
+
+首次运行 `openedit upstream-check --review-dir D:/OpenEditReview --verify-pair`。Agent 可通过 `start_job` 用相同操作名和参数 `review_dir`、`verify_pair` 调用。只收集变更时省略 `--verify-pair`。复用同一个台账目录，打开 `review.md` 查看可读报告。表中的待核对提示供选择测试使用，逐项决定及证据由维护者填写。
+
+1. `review.json` 从仓库已验证的起点开始保存中间正式发布、完整说明和各项变更。若发布说明引用了别的比较起点，或只有简介，检查器会分页读取相邻标签之间的实际提交。每次运行重新核对修订；保持原文相同的已填评估，发生变更时重新列为待评估。
+2. 在 `components → 组件 → releases → 版本 → changes` 中填写每项的 `impact`（影响哪项工作台能力）、`decision` 和 `evidence`（具体用例、产物路径、源码依据或暂缓原因）。决定取 `verified`、`unaffected`、`needs-adaptation` 或 `deferred`。无结论保留 `pending`。在扫描结束后编辑，下一次扫描会重算进度。流程分别展示已发现版本、连续评估完成的版本和本机使用版本。
+3. 验证时对本机组合和候选组合各运行后端 MCP 契约、中文字幕与透明叠层工程、交换格式和完整解码。记录视频与音频的解码摘要、合成预览图像素差异，并用候选组合重新打开旧工程导出。每次回执保存在 `runs/<运行编号>/result.json`。成片有变化时保留证据，结果为 `needs-review`；需要逐项看它是否符合此次升级预期。
+4. 对实际修复或新能力补充针对性样例，写入对应条目的证据。工程回归通过只能证明这份工程兼容。时间线操作、字幕随动与中断续导另有实机测试 `test_timeline_delivery.py`，可分别指定两个后端 CLI 运行。正式采用沿用 `upstream-upgrade` 和原有回退机制。
+
+隔离验证会从官方 Release 下载并核验发生变更的 Windows 便携包，缓存按 SHA-256 存放在台账的 `archives`。运行目录会保留小工程、候选版本的校验值和导出文件供复查。该操作不会切换日常剪辑所用版本。
+
+### 自动升级与回退
+
+复用已经维护的台账目录执行 `openedit upstream-upgrade --review-dir D:/OpenEditReview --keep-versions 3`。用 `--dry-run` 只查看候选。MCP 通过 `start_job` 调用同名操作，使用 `review_dir`、`keep_versions` 参数。开始用这套流程管理正式版本后，普通 `upstream-upgrade` 会沿用已经登记的台账。组件没有新版时只刷新记录。
+
+升级会对日常组合和候选组合重新验收，比较完整视频、音频和旧工程的导出结果。程序核对当前版本至候选版本间每一项的影响与依据，对已标记 `needs-adaptation` 或人工结论依据不全的条目阻断切换，新发现的待评估条目可记录通用工程实测回执，专项结论保持待评估。对照通过、记录齐全且候选 CLI 的 SHA-256 与实测文件一致后，一起切换两个后端的活动版本。通用工程通过时，逐项台账里已说明理由的待评估和暂缓结论仍然保留。已知问题会破坏日常流程时，应将该项记为 `needs-adaptation` 并填写依据。管理模式至少保留当前及上一版。
+
+每次成功切换会在对应的 `runs` 验收目录写入 `activation.json`。执行 `openedit upstream-upgrade --rollback` 可恢复上一组版本。回退后，自动检查会暂缓再次采用刚撤回的标签；修复适配后可显式使用 `--retry-failed` 重新验收。版本选择记录在工具目录的 `upstream-state.json`，设置了独立 CLI 路径的开发环境继续遵循显式设置。
+
 - **只读检查上游**：运行 `openedit upstream-check [--state <路径> --save-state]` 对比本机版本、已验证基线与 GitHub Releases 最新版本；只读不下载，绝不覆盖 `OpenEditTools` 现有目录。
 - **沙箱复验新版**：将上游便携包解压到临时目录后，在新终端设置 `$env:OPENEDIT_FILMCRAFT_CLI` / `$env:OPENEDIT_EFFECTCRAFT_CLI` 指向新版二进制，运行 `openedit contract-check` 执行真实 MCP 契约与微型全特性 E2E 严格解码回归；全部通过后再移入 `OpenEditTools` 并保留上一个稳定版以便回滚。
 - **门禁式自动升级**：运行 `openedit upstream-upgrade [--min-age-hours 24 --keep-versions 2]` 自动校验官方 SHA-256、在隔离沙箱跑通真机 `contract-check` 后再原子切换进 `OpenEditTools`（同时保留旧版用于回滚，失败版本自动拦截并记录状态）。
+
+
+### 工作台发布
+
+1. 开发者在维护环境收集 FilmCraft 和 EffectCraft 变更，根据受影响的工作台能力适配并验证。保留逐版台账、组合回执和仍待专项验证的项目。
+2. 发版前，在 `bootstrap_tools.py` 的核心组件清单固定两个后端的版本及各架构便携包的 SHA-256。同步修改 `pyproject.toml`、`openedit_engine.__version__` 和更新日志。在对应源码提交上创建 `vX.Y.Z` 正式 Release。发布说明写清用户可见变化、验证平台和已知限制。GitHub 自动生成的标签源码包对应这次发布。
+3. 用户通过工作台仓库的 Releases 接收更新，也可在仓库 Watch 设置中只订阅 Releases。Agent 连接时自动查询该仓库的最新正式版，使用 `describe_operations` 查看版本及发布链接。后端的上游扫描、候选验证与切换由开发者按需运行。

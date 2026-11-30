@@ -237,6 +237,11 @@ class JobManager:
     async def status(self, job_id):
         return await asyncio.to_thread(self._snapshot, self._get(job_id))
 
+    async def wait(self, job_id):
+        job = self._get(job_id)
+        await asyncio.shield(job.task)
+        return await asyncio.to_thread(self._snapshot, job)
+
     async def read_output(self, job_id, stream='stdout', offset=0, limit=32768):
         if stream not in ('stdout', 'stderr'):
             raise ValueError('stream must be stdout or stderr')

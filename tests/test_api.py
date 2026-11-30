@@ -52,10 +52,10 @@ class EngineInterfaceTests(unittest.TestCase):
                      'auto-reframe', 'rough-cut', 'audio-master', 'sfx', 'sfx-search',
                      'music-structure', 'motion-analyze', 'interpolate', 'depth',
                      'shot-search', 'shader-fx', 'stock', 'mesh-avatar', 'audit', 'bootstrap',
-                     'music-fit'):
+                     'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover'):
             self.assertIn(name, schemas)
         self.assertEqual(set(schemas), set(api.operations()))
-        self.assertEqual(len(schemas), 48)
+        self.assertEqual(len(schemas), 53)
         self.assertEqual(api.operation_schemas('validate'), schemas['validate'])
         with self.assertRaises(ValueError):
             api.operation_schemas('nonexistent-op')
@@ -179,6 +179,12 @@ class EngineInterfaceTests(unittest.TestCase):
              ['--out', 'lut3_out', '--make-lut', 'match_reference', '--match-reference', 'ref.png', '--match-strength', '0.8']),
             ('audit', {'plan': 'p.json', 'out': 'au2_out', 'export': 'final.mp4', 'visual_qc': True, 'motion_review': True, 'font_check': 'simhei.ttf'},
              ['--plan', 'p.json', '--out', 'au2_out', '--export', 'final.mp4', '--visual-qc', '--motion-review', '--font-check', 'simhei.ttf']),
+            ('shader-fx', {'subcommand': 'transition', 'from': 'a.mp4', 'to': 'b.mp4', 'out': 'tr_lh', 'preset': 'luma_highlight', 'duration': 0.8},
+             ['transition', '--from', 'a.mp4', '--to', 'b.mp4', '--out', 'tr_lh', '--preset', 'luma_highlight', '--duration', '0.8']),
+            ('shader-fx', {'subcommand': 'transition', 'from': 'a.mp4', 'to': 'b.mp4', 'out': 'tr_cpd', 'preset': 'crystal_prism_dissolve', 'duration': 0.9},
+             ['transition', '--from', 'a.mp4', '--to', 'b.mp4', '--out', 'tr_cpd', '--preset', 'crystal_prism_dissolve', '--duration', '0.9']),
+            ('shader-fx', {'subcommand': 'transition', 'from': 'a.mp4', 'to': 'b.mp4', 'out': 'tr_vb', 'preset': 'venetian_blinds', 'duration': 0.6},
+             ['transition', '--from', 'a.mp4', '--to', 'b.mp4', '--out', 'tr_vb', '--preset', 'venetian_blinds', '--duration', '0.6']),
         ]
         for op, params, expected_tokens in valid_cases:
             with self.subTest(op=op):

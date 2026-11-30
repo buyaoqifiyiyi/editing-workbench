@@ -298,6 +298,7 @@ class OpenEngineTests(unittest.TestCase):
         normalized, probes, _ = core.validate_plan(plan_path)
         calls = []
         with patch('filmcraft_backend.find_cli', return_value='filmcraft-cli'), \
+                patch('caption_review.caption_index', return_value=[]), \
                 patch('craft_rpc.CraftMcpClient', side_effect=lambda *a, **k: _FakeFilmCraft(calls, duplicate_mode=True)):
             report = filmcraft_backend.build_project(
                 normalized,
@@ -514,7 +515,7 @@ class OpenEngineTests(unittest.TestCase):
                 'cinematic_bars', 'progress_banner', 'chapter_opener',
                 'pip_card', 'split_screen_frame', 'wipe_transition',
                 'whip_transition', 'velocity_cut', 'impact_punch', 'parallax_3d_scene',
-                'hero_ring_cutout', 'editorial_card',
+                'hero_ring_cutout', 'editorial_card', 'kinetic_text', 'line_draw',
             },
         )
         sample_specs = [
@@ -562,6 +563,18 @@ class OpenEngineTests(unittest.TestCase):
                 'name': 'r_ed', 'duration': 1.5, 'recipe': 'editorial_card',
                 'params': {'theme': 'editorial_scrapbook', 'panels': 3, 'labels': ['01', '02', '03'], 'header': '档案'},
             }),
+            ('kinetic_text', (1920, 1080), {
+                'name': 'r_kt', 'duration': 1.5, 'recipe': 'kinetic_text',
+                'params': {'text': '逐字弹出', 'style': 'pop_bounce'},
+            }),
+            ('kinetic_text', (1080, 1920), {
+                'name': 'r_kt_wave', 'duration': 2.0, 'recipe': 'kinetic_text',
+                'params': {'text': 'BEAT WAVE', 'style': 'beat_wave', 'beats': [0.2, 0.8, 1.4]},
+            }),
+            ('line_draw', (1920, 1080), {
+                'name': 'r_line', 'duration': 1.2, 'recipe': 'line_draw',
+                'params': {'points': [[0.1, 0.8], [0.5, 0.7], [0.9, 0.8]], 'erase': 0.3},
+            }),
             ('velocity_cut', (1920, 1080), {
                 'name': 'r_vel', 'duration': 1.2, 'recipe': 'velocity_cut',
                 'params': {'clip_a': str(self.v2), 'clip_b': str(self.v1), 'mode': 'zoom_in', 'velocity_curve': 'expo'},
@@ -595,6 +608,25 @@ class OpenEngineTests(unittest.TestCase):
         self.assertTrue(any(c == 'layer.applyTextPreset' and p.get('preset') == 'fadeUpCharacters' for c, p in exec_cmds))
         self.assertTrue(any(c == 'layer.style.dropShadow' for c, _ in exec_cmds))
         self.assertTrue(any(c == 'layer.setBlendMode' and p.get('mode') == 'Screen' for c, p in exec_cmds))
+        # kinetic_text: declared animators are added, pop_bounce stacks 2, beat_wave sweeps offset once per beat
+        anim_cmds = [p for c, p in exec_cmds if c == 'layer.addTextAnimator']
+        self.assertTrue(any(set(p.get('properties', [])) == {'scale', 'opacity'} for p in anim_cmds))
+        self.assertTrue(any('fillColor' in p.get('properties', []) for p in anim_cmds))
+        kf_calls = [pr for tn, pr in all_calls if tn == 'add_keyframe']
+        wave = [pr for pr in kf_calls if pr.get('path') == 'text/animators/#1/selectors/#1/offset' and len(pr.get('keys', [])) >= 6]
+        self.assertTrue(wave, 'beat_wave should sweep the selector offset on each of its 3 beats')
+        self.assertTrue(any(pr.get('path') == 'text/animators/#2/selectors/#1/offset' for pr in kf_calls))
+        # line_draw: drawn path + trim operator, trim end grows 0 -> 100 and trim start erases
+        self.assertTrue(any(c == 'shape.newPath' and len(p.get('vertices', [])) == 3 and p.get('closed') is False for c, p in exec_cmds))
+        self.assertTrue(any(c == 'layer.addShapeItem' and p.get('kind') == 'trim' for c, p in exec_cmds))
+        trim_end = [pr for pr in kf_calls if pr.get('path') == 'contents/trim/end']
+        self.assertTrue(trim_end and [k['value'] for k in trim_end[0]['keys']] == [0.0, 100.0])
+        self.assertTrue(any(pr.get('path') == 'contents/trim/start' for pr in kf_calls))
+        for bad in ({'text': 'x', 'style': 'nope'}, {'style': 'pop_bounce'}, {'text': 'x', 'beats': [0.5, 0.3]}):
+            with self.assertRaises(ValueError):
+                overlay_recipes.validate_recipe_spec({'recipe': 'kinetic_text', 'duration': 1.0, 'params': bad})
+        with self.assertRaises(ValueError):
+            overlay_recipes.validate_recipe_spec({'recipe': 'line_draw', 'duration': 1.0, 'params': {'points': [[0.5, 0.5]]}})
 
         # Validate plan accepts overlays[].recipe and rejects invalid recipe payloads
         valid_plan = {

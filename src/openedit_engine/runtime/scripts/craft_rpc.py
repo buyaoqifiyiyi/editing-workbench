@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+from openedit_engine import __version__
 
 
 class CraftMcpClient:
@@ -42,7 +43,7 @@ class CraftMcpClient:
             {
                 'protocolVersion': '2025-03-26',
                 'capabilities': {},
-                'clientInfo': {'name': 'openedit-engine', 'version': '1.1.0'},
+                'clientInfo': {'name': 'openedit-engine', 'version': __version__},
             },
         )
         self.notify('notifications/initialized')

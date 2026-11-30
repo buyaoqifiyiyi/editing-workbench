@@ -15,6 +15,8 @@ import motion_curves
 import overlay_recipes
 import runtime_common
 import runtime_paths
+import speed_ramp
+import sticker
 
 IMAGE_EXT = {'.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tif', '.tiff'}
 AUDIO_EXT = {'.wav', '.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus', '.aiff'}
@@ -95,14 +97,14 @@ def tool(name):
     return found
 
 
-def run(args, timeout=120):
+def run(args, timeout=120, *, cwd=None):
     result = subprocess.run(
         [str(x) for x in args],
         capture_output=True,
         text=True,
         encoding='utf-8',
         errors='replace',
-        timeout=timeout,
+        timeout=timeout, cwd=cwd,
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
     )
     if result.returncode:
@@ -696,6 +698,40 @@ def _validate_effect_entries(entries, label):
             raise ValueError(f'{label}[{idx}] must be an effect name or object')
 
 
+def _validate_shader_fx(entries, base_dir, label):
+    """Clip-level GPU shader passes: [{preset|shader, params?}], baked before timeline placement."""
+    if not isinstance(entries, list) or not entries or len(entries) > 4:
+        raise ValueError(f'{label} must be a non-empty array of at most 4 shader passes')
+    for idx, entry in enumerate(entries):
+        elabel = f'{label}[{idx}]'
+        if not isinstance(entry, dict):
+            raise ValueError(f'{elabel} must be an object with preset or shader')
+        fields(entry, {'preset', 'shader', 'params'}, elabel)
+        if ('preset' in entry) == ('shader' in entry):
+            raise ValueError(f'{elabel} needs exactly one of preset or shader')
+        if 'preset' in entry:
+            check_text(entry['preset'], f'{elabel}.preset', 64)
+        else:
+            entry['shader'] = local_media_path(entry['shader'], base_dir, f'{elabel}.shader')
+            if Path(entry['shader']).suffix.lower() != '.fs':
+                raise ValueError(f'{elabel}.shader must be an ISF .fs file')
+        if 'params' in entry:
+            params = entry['params']
+            if not isinstance(params, dict):
+                raise ValueError(f'{elabel}.params must be an object')
+            for pk, pv in params.items():
+                check_text(pk, f'{elabel}.params key', 64)
+                if isinstance(pv, bool):
+                    continue
+                if isinstance(pv, (int, float)):
+                    number(pv, f'{elabel}.params.{pk}', -1e6, 1e6)
+                elif isinstance(pv, list) and 2 <= len(pv) <= 4:
+                    for j, v in enumerate(pv):
+                        number(v, f'{elabel}.params.{pk}[{j}]', -1e6, 1e6)
+                else:
+                    raise ValueError(f'{elabel}.params.{pk} must be a number, boolean, or 2-4 number vector')
+
+
 def _validate_composites(composites, track_types, canvas):
     if not isinstance(composites, list):
         raise ValueError('composites must be an array')
@@ -1091,7 +1127,7 @@ def validate_plan(plan_path, user_data=None):
         'path', 'start', 'duration', 'source_in', 'speed', 'reverse', 'volume', 'track', 'fit',
         'transform', 'keyframes', 'motion_easing', 'camera_motion', 'mix_mode', 'blend_mode', 'transition',
         'grading', 'effects', 'filters', 'mask', 'background', 'animations', 'reason', 'notes',
-        'loudness', 'denoise', 'chroma',
+        'loudness', 'denoise', 'chroma', 'shader_fx', 'speed_curve', 'sticker',
     }
     for index, clip in enumerate(clips):
         label = f'clips[{index}]'
@@ -1120,8 +1156,21 @@ def validate_plan(plan_path, user_data=None):
         _register_track(clip['track'], 'video', clip, label, tracks, track_types)
         if clip.setdefault('fit', 'contain') not in ('contain', 'cover', 'fill'):
             raise ValueError(f'{label}.fit must be contain, cover, or fill')
+        if 'sticker' in clip:
+            if not info.get('has_alpha'):
+                raise ValueError(f'{label}.sticker needs a source with an alpha channel (run matting first; use its ProRes 4444 matte.mov)')
+            if 'speed_curve' in clip:
+                raise ValueError(f'{label}.sticker cannot be combined with speed_curve yet (the ramp bake drops alpha)')
+            clip['sticker'] = sticker.validate_sticker(clip['sticker'], label=label)
+        ramp_source = None
+        if 'speed_curve' in clip:
+            if info['kind'] != 'video':
+                raise ValueError(f'{label}.speed_curve requires a video source')
+            if abs(speed - 1.0) > 1e-9 or clip.get('reverse'):
+                raise ValueError(f'{label}.speed_curve cannot be combined with speed != 1 or reverse')
+            ramp_source = speed_ramp.validate_speed_curve(clip['speed_curve'], duration, label=label)['max_source']
         if info['kind'] == 'video':
-            source_out = source_in + duration * speed
+            source_out = source_in + (ramp_source if ramp_source is not None else duration * speed)
             if source_out > info['duration'] + 0.05:
                 raise ValueError(f'{label}: source range [{source_in:.3f}, {source_out:.3f}] exceeds media duration {info["duration"]:.3f}s')
         clip.setdefault('transform', {})
@@ -1144,6 +1193,8 @@ def validate_plan(plan_path, user_data=None):
             _validate_effect_entries(clip['effects'], f'{label}.effects')
         if 'filters' in clip:
             _validate_effect_entries(clip['filters'], f'{label}.filters')
+        if 'shader_fx' in clip:
+            _validate_shader_fx(clip['shader_fx'], base_dir, f'{label}.shader_fx')
         if 'loudness' in clip:
             _validate_loudness(clip['loudness'], label)
             if not (info.get('has_audio') and float(clip.get('volume', 0)) > 0):

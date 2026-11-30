@@ -50,6 +50,8 @@ CHECKS = {
     'depth_map': ('depth_map_self_check.py', 'out'),
     'shot_search': ('shot_search_self_check.py', 'out'),
     'shader_fx': ('shader_fx_self_check.py', 'out'),
+    'speed_ramp': ('speed_ramp_self_check.py', 'out'),
+    'sticker': ('sticker_self_check.py', 'out'),
     'hyperframes': ('hyperframes_self_check.py', 'out'),
     'audit_project': ('audit_project_self_check.py', 'out'),
 }
@@ -152,7 +154,7 @@ def skip_reason(name, spec, options):
             return 'moderngl, opencv (cv2), and numpy are required for shader_fx check'
     if name == 'hyperframes':
         if not shutil.which('node'):
-            return 'Node.js (>=22) is required for hyperframes check'
+            return 'Node.js (>=22.19) is required for hyperframes check'
         cli = runtime_paths.discover_hyperframes_cli()
         if cli is None:
             return 'HyperFrames CLI not found under OpenEditTools or OPENEDIT_HYPERFRAMES_CLI'
@@ -190,7 +192,7 @@ def main(argv=None):
     parser.add_argument('--vad-model', type=Path, default=None, help='Optional Silero VAD ONNX weights for auto-cut check')
     parser.add_argument('--matting-model', type=Path, default=None, help='Matting ONNX weights for matting check')
     parser.add_argument('--face-model', type=Path, default=None, help='Optional YuNet ONNX weights for auto-reframe check')
-    parser.add_argument('--no-auto-models', action='store_true', help='Disable local model auto-discovery in %LOCALAPPDATA%\\OpenEditTools\\models')
+    parser.add_argument('--no-auto-models', action='store_true', help='Disable local model auto-discovery in %%LOCALAPPDATA%%\\OpenEditTools\\models')
     options = parser.parse_args(argv)
 
     for dest in ('demucs_model', 'whisper_model', 'vad_model', 'matting_model', 'face_model'):

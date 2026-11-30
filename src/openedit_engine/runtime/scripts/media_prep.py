@@ -387,7 +387,7 @@ def inspect_media(input_path, out_dir, frames=3, max_files=200, *, contact_sheet
 
 
 def _load_pyscenedetect():
-    """Load optional PySceneDetect 0.7.2 lazily using existing cv2."""
+    """Load optional PySceneDetect lazily using existing cv2."""
     explicit = os.environ.get('OPENEDIT_PYSCENEDETECT_DIR')
     if explicit:
         explicit_dir = Path(os.path.expandvars(explicit)).expanduser()
@@ -396,9 +396,9 @@ def _load_pyscenedetect():
         candidates = [explicit_dir]
     else:
         local = Path(os.environ.get('LOCALAPPDATA') or Path.home())
-        candidates = [
-            local / 'OpenEditEngine' / 'optional' / 'pyscenedetect-0.7.2',
-        ]
+        optional_root = local / 'OpenEditEngine' / 'optional'
+        candidates = [optional_root / 'pyscenedetect-0.7.3']
+        candidates += sorted(optional_root.glob('pyscenedetect-*'), reverse=True)
     for cand in candidates:
         if cand.is_dir():
             resolved = str(cand.resolve())
@@ -411,7 +411,7 @@ def _load_pyscenedetect():
         from scenedetect import ContentDetector, SceneManager, open_video
     except ImportError as exc:
         raise ValueError(
-            '--detector pyscenedetect requires optional PySceneDetect 0.7.2 and cv2; '
+            '--detector pyscenedetect requires optional PySceneDetect and cv2; '
             f'default --detector ffmpeg remains unaffected ({exc})'
         ) from None
     return scenedetect, open_video, SceneManager, ContentDetector
@@ -475,7 +475,7 @@ def _extract_reference_pyscenedetect(target, info, frames_dir, *, start, span, c
 
     return {
         'detector': 'pyscenedetect',
-        'detector_version': getattr(scenedetect, '__version__', '0.7.2'),
+        'detector_version': getattr(scenedetect, '__version__', 'unknown'),
         'detector_params': {'content_threshold': content_threshold, 'min_scene_seconds': min_scene_seconds},
         'scenes': scenes,
         'cuts': cuts,

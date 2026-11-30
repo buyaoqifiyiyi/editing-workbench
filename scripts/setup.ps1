@@ -12,6 +12,7 @@ param(
     [switch]$HfMirror,
     [switch]$DryRun,
     [switch]$SyncSkill,
+    [switch]$InstallCopy,
     [string]$VenvDir = (Join-Path $env:LOCALAPPDATA 'OpenEditEngine\venv'),
     [string]$ToolsDir = (Join-Path $env:LOCALAPPDATA 'OpenEditTools'),
     [string]$EngineDir = (Join-Path $env:LOCALAPPDATA 'OpenEditEngine')
@@ -21,66 +22,121 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 function Find-Python312 {
-    if (Get-Command py -ErrorAction SilentlyContinue) {
+    $candidates = @('py.exe', (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'), 'python.exe')
+    foreach ($name in $candidates) {
+        $cmd = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $cmd -or $cmd.Source -like '*\Microsoft\WindowsApps\python.exe') { continue }
+        $selector = @()
+        if ($name -eq 'py.exe') { $selector = @('-3.12') }
         try {
-            $ver = & py -3.12 -c "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')" 2>$null
-            if ($LASTEXITCODE -eq 0 -and $ver.Trim() -eq '3.12') {
-                return @('py', '-3.12')
-            }
-        } catch {}
+            $exe = & $cmd.Source @selector -I -c "import sys; print(sys.executable) if sys.version_info[:2] == (3,12) and sys.maxsize > 2**32 else sys.exit(1)" 2>$null
+            if ($LASTEXITCODE -eq 0 -and $exe) { return $exe }
+        } catch { continue }
     }
-    $pyCmd = Get-Command python -ErrorAction SilentlyContinue
-    if ($pyCmd) {
-        $ver = & $pyCmd.Source -c "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')" 2>$null
-        if ($LASTEXITCODE -eq 0 -and $ver.Trim() -eq '3.12') {
-            return @($pyCmd.Source)
-        }
-    }
-    throw 'Python 3.12 is required (openedit-engine requires >=3.12,<3.13). Install Python 3.12 first.'
 }
 
-$basePy = Find-Python312
+function Install-Prerequisite([string]$PackageId) {
+    if ($DryRun) { Write-Host "[DryRun] Would install $PackageId with WinGet"; return }
+    if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) {
+        throw "Install or update Microsoft App Installer to enable WinGet, then rerun setup (missing $PackageId)."
+    }
+    & winget.exe install --id $PackageId --exact --source winget --scope user --accept-package-agreements --accept-source-agreements
+    if ($LASTEXITCODE -ne 0) { throw "WinGet could not install $PackageId (exit $LASTEXITCODE)." }
+    $env:Path = (@($env:Path, [Environment]::GetEnvironmentVariable('Path','User'), [Environment]::GetEnvironmentVariable('Path','Machine')) | Where-Object { $_ }) -join ';'
+}
+
 $venvPy = Join-Path $VenvDir 'Scripts\python.exe'
-$extras = if ($Gpu) { '.[all,gpu]' } else { '.[all]' }
+$extras = if ($Gpu) { '.[all,gpu]' } elseif ($Tier -eq 'core') { '.[mcp]' } else { '.[all]' }
 
 Write-Host "[OpenEdit Setup] Repo: $RepoRoot | Tier: $Tier | Venv: $VenvDir | Tools: $ToolsDir"
 
 if (-not (Test-Path -LiteralPath $venvPy)) {
+    $basePy = Find-Python312
+    if (-not $basePy) {
+        Install-Prerequisite 'Python.Python.3.12'
+        if (-not $DryRun) {
+            $basePy = Find-Python312
+            if (-not $basePy) { throw '64-bit Python 3.12 could not be located after installation.' }
+        }
+    }
     if ($DryRun) {
-        Write-Host "[DryRun] Would create venv: $($basePy -join ' ') -m venv `"$VenvDir`""
+        Write-Host "[DryRun] Would create Python 3.12 venv at $VenvDir"
     } else {
         New-Item -ItemType Directory -Force -Path (Split-Path $VenvDir -Parent) | Out-Null
-        if ($basePy.Count -gt 1) {
-            & $basePy[0] $basePy[1] -m venv $VenvDir
-        } else {
-            & $basePy[0] -m venv $VenvDir
-        }
+        & $basePy -m venv $VenvDir
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 }
 
-if ($DryRun) {
-    Write-Host "[DryRun] Would install package: `"$venvPy`" -m pip install -e `"$extras`""
-} else {
-    Push-Location $RepoRoot
-    try {
-        & $venvPy -m pip install --upgrade pip
-        & $venvPy -m pip install -e $extras
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    } finally {
-        Pop-Location
+foreach ($toolName in @('ffmpeg', 'ffprobe')) {
+    $override = [Environment]::GetEnvironmentVariable("OPENEDIT_$($toolName.ToUpperInvariant())")
+    if ($override -and (Test-Path -LiteralPath ([Environment]::ExpandEnvironmentVariables($override)) -PathType Leaf)) { continue }
+    if (-not (Get-Command "$toolName.exe" -CommandType Application -ErrorAction SilentlyContinue)) {
+        Install-Prerequisite 'Gyan.FFmpeg'
+        break
     }
 }
 
-$bootArgs = @('-m', 'openedit_engine', 'bootstrap', '--tier', $Tier, '--tools-dir', $ToolsDir, '--engine-dir', $EngineDir)
+$installMode = if ($InstallCopy) { 'copy' } else { 'editable' }
+$bootArgs = @('--tier', $Tier, '--tools-dir', $ToolsDir, '--engine-dir', $EngineDir)
 if ($HfMirror) { $bootArgs += @('--hf-endpoint', 'https://hf-mirror.com') }
-if ($DryRun) { $bootArgs += '--dry-run' }
+if ($DryRun) {
+    $pipFlags = if ($InstallCopy) { '' } else { '-e ' }
+    Write-Host "[DryRun] Would install package: `"$venvPy`" -m pip install $pipFlags$extras"
+    $bootArgs += '--dry-run'
+}
 
-if (Test-Path -LiteralPath $venvPy) {
-    & $venvPy @bootArgs
+$bootstrapPy = if (Test-Path -LiteralPath $venvPy) { $venvPy } else { $basePy }
+if ($bootstrapPy) {
+    $bootstrapEntry = @'
+import importlib.util
+from pathlib import Path
+import subprocess
+import sys
+
+src = Path(sys.argv[1])
+extras, mode = sys.argv[2:4]
+args = sys.argv[4:]
+sys.path[:0] = [str(src / 'openedit_engine/runtime/scripts'), str(src)]
+import bootstrap_tools
+
+def install_engine():
+    pip = [sys.executable, '-I', '-m', 'pip', 'install']
+    subprocess.run([*pip, '--upgrade', 'pip'], cwd=src.parent)
+    editable = ['-e'] if mode == 'editable' else []
+    subprocess.run([*pip, *editable, extras], cwd=src.parent, check=True)
+
+before_switch = None
+if '--dry-run' not in args:
+    # A fresh venv needs Pillow before Craft extraction can load its helpers.
+    # Existing installs can finish tool preparation before replacing the engine.
+    if importlib.util.find_spec('PIL') is None:
+        install_engine()
+    else:
+        before_switch = install_engine
+sys.exit(bootstrap_tools.main(args, _before_switch=before_switch))
+'@
+    & $bootstrapPy -I -B -c $bootstrapEntry (Join-Path $RepoRoot 'src') $extras $installMode @bootArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } else {
-    Write-Host "[DryRun] Would run bootstrap: openedit $($bootArgs[2..($bootArgs.Count-1)] -join ' ')"
+    Write-Host "[DryRun] Would run bootstrap: openedit bootstrap $($bootArgs -join ' ')"
+}
+
+if (-not $DryRun) {
+    Write-Host '[OpenEdit Setup] Running openedit doctor...'
+    $previousToolsDir = $env:OPENEDIT_CRAFT_TOOLS_DIR
+    try {
+        $env:OPENEDIT_CRAFT_TOOLS_DIR = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+            [Environment]::ExpandEnvironmentVariables($ToolsDir))
+        $report = & $venvPy -I -m openedit_engine doctor
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } finally {
+        $env:OPENEDIT_CRAFT_TOOLS_DIR = $previousToolsDir
+    }
+    $report | Write-Output
+    if (($report -join [Environment]::NewLine | ConvertFrom-Json).status -ne 'ready') {
+        throw 'OpenEdit core is not ready. See the doctor report above.'
+    }
 }
 
 if ($SyncSkill) {
@@ -102,10 +158,4 @@ if ($SyncSkill) {
         }
         Write-Host "[OpenEdit Setup] Synced Skill template to $dstSkill"
     }
-}
-
-if (-not $DryRun -and (Test-Path -LiteralPath $venvPy)) {
-    Write-Host '[OpenEdit Setup] Running openedit doctor...'
-    & $venvPy -m openedit_engine doctor
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }

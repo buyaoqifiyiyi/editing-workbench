@@ -83,16 +83,38 @@
 
 文字改善而整体观感仍不足时，重审主体、图形与镜头状态变化；不要继续只给文字加效果。
 
+### 抒情 MV 与影视原生转场审美纪律
+
+剪《Departures》一类慢速抒情歌或角色羁绊向 MV 时，不能把燃向战斗 MAD 或平面 MG 容器规则硬套上去，遵循以下五条实战纪律：
+
+1. **曲风与歌词优先，严禁错配战斗库**：开剪前先确认歌曲情绪与完整歌词对齐（带演唱人声可配合分离人声/人声带能量包络 + 段级 `transcribe` 定气口；纯歌词对齐后按每一句的画面意象手工选镜）。若曲风是柔和、伤感或怀念向，**即使原作是热血战斗番，也必须剔除一切拔剑、机甲、爆炸、火焰与凶狠对峙画面，也不要叠加 Drop 重音爆炸音效**；高潮泪点长镜头给足 5～7 秒情绪停留，不为了凑“后 1/4 切镜变密”的机械指标硬切碎怀抱/落泪画面。
+2. **克制而惊艳的原生转场因果表（“80% 柔叠化打底 + 20% 记忆点原生转场”）**：不每刀乱炫，也不全片千篇一律 `Cross Dissolve` 到发平；只在 8～12 个跨幕/时空跳转/核心歌词句落点按画面光影与歌词因果选型：
+
+| 歌词/画面因果 | 推荐原生转场 / 特效 | 参数要点与视觉效果 |
+|---|---|---|
+| 睁眼瞳光 / 天空 / 舞台追光溶入下一幕 | `shader-fx transition --preset luma_highlight` | 亮部优先柔溶（`smoothness ~0.30`, `edge_glow ~0.06`），极轻暖光边，无额外图形盒 |
+| 夜色收束 / 回忆退场沉入花海尾奏 | `shader-fx transition --preset luma_shadow` | 暗部先柔和漫入（`smoothness ~0.32`），无亮闪、安静收敛 |
+| 「空中飘荡」「温度消逝」风散意象 | `shader-fx transition --preset wind` | 横向丝缕吹散，`size ~0.35–0.38`，柔顺不撕裂 |
+| 落泪 / 回忆轻漾入相拥 | `shader-fx transition --preset ripple` | 极低幅水波（`amplitude ~24–28`, `speed ~14`, `strength ~0.014–0.016`），避免过猛像故障 |
+| 结晶意象 / 诀别消融 | `shader-fx transition --preset crystal_prism_dissolve` | 菱形晶体噪点颗粒柔溶并带微弱冰蓝光晕（`edge ~0.24`, `glow ~0.18`） |
+| 冷暖跨幕自然擦除过渡 | `shader-fx transition --preset burn` 或 `organic_diagonal_wipe` | `burn` 控制低色偏暖漏光（`[0.40,0.23,0.12]`）；`organic_diagonal_wipe` 用水雾扰动斜边柔和擦开 |
+| 从局部细节/怀中自然扩开下一全屏 | FilmCraft 原生 `clips[].mask` 关键帧（`polygon` 斜切 / `ellipse` 光晕） | 置于上轨 `video_mask_tr`，配 `feather: 140–170px` 大羽化；底轨延长 `1.05s` 托底，主轨紧接续播且 `source_in` 顺推避免 0 源重叠 |
+| 高光回忆微笑 / 花田相拥 | `shader-fx effect --preset halation_bloom` | 极克制参数（`intensity ~0.28–0.30, threshold ~0.78, radius 7.0`），柔化高光同时保住皮肤与五官质感 |
+
+3. **抒情 MV 禁用 UI 包装盒**：全片清零 `filmstrip_reel`、带玻璃边框卡片的 `title_card`、英文档案标语，以及强压暗背景的生硬抠像贴纸；开篇片名用无框纯净字体轻淡浮现即可，用 `cinematic_bars` 随主副歌呼吸开合区分“冷感现实”与“全画幅回忆”。
+4. **GPU 转场跨接无缝与色温统一**：每一段提前烘焙的 `transition.mp4` 居中跨接在 `[t_cut - D/2, t_cut + D/2]`，前置片段减半、后置片段顺推起点及 `source_in`（按实际播放倍速精确换算，保持帧连续）；中间转场片段同步配给前后片段的均值 Lumetri 调色，防止切入转场瞬间色温突跳。
+5. **实操构图与 Windows 避坑**：FilmCraft 中 `transform.transform_y` 正值为向下移动、负值为向上移动；近景拥抱/脸部偏下时不要盲目放大裁切人物，优先把该句 `captions[]` 临时置于上方净空天际（`y: 0.715..0.81`）；用 OpenCV 向包含中文的 Windows 路径写联系表时，务必用 `cv2.imencode(".jpg", img)[1].tofile(path)` 绕开 `cv2.imwrite` 中文路径静默写空坑。
+
 ## 动效层推荐组合
 
-按 [动效层默认考虑](../../guides/planning.md#动效层默认考虑) 逐段设计，混剪与 MV 的动效跟着音乐结构走（参数见 [动效配方库](../recipes.md)，平面 MG 审美纪律见上文）：
+按 [动效层克制选型](../../guides/planning.md#动效层与原生视觉语法按片型克制选型) 区分“高节奏/平面 MG 混剪”与“抒情/剧情 MV”两组路线（参数见 [动效配方库](../recipes.md)）：
 
-- **切点与重拍**：重拍用 `beat_flash`，Drop 与高潮用 `impact_punch`（可加 `time_remap_keys` 变速）；相邻动势镜头用 `velocity_cut` / `whip_transition` 接力。
-- **文字与歌词**：歌词、标语与角色名用 `keyword_callout` 或 `text_matte_dissolve`；开场与段落标题用 `kinetic_ui_title` / `title_card`。
-- **空间与容器**：有透明前景时用 `parallax_3d_scene` / `hero_ring_cutout`；平面 MG 流用 `editorial_card`、`polaroid_grid`、`filmstrip_reel`、`ui_flow_stage`，全片统一一个 `theme`。
-- **画幅**：情绪段可用 `cinematic_bars` 收窄画幅，高潮段放开形成对比。
-
-强动效集中在 Drop 和高潮，主歌与情绪停留处减弱，给画面呼吸。
+- **燃向卡点 / 平面 MG 混剪**：
+  - **切点与重拍**：重拍用 `beat_flash`，Drop 与高潮用 `impact_punch`（可加 `time_remap_keys` 变速）；相邻动势镜头用 `velocity_cut` / `whip_transition` 接力。
+  - **文字与容器**：歌词与标语用 `keyword_callout` / `text_matte_dissolve`，标题用 `kinetic_ui_title` / `title_card`；透明前景用 `parallax_3d_scene` / `hero_ring_cutout`；MG 流用 `editorial_card`、`polaroid_grid`、`filmstrip_reel`、`ui_flow_stage`，全片统一 `theme`。
+- **抒情 MV / 角色情感向**：
+  - **转场与画面融入**：`Cross Dissolve` / `blur_dissolve` 打底，重点乐段转折使用上表 `shader-fx transition`（`luma_highlight`、`luma_shadow`、`organic_diagonal_wipe`、`crystal_prism_dissolve`、低幅 `wind` / `ripple` / `burn`）与 FilmCraft 大羽化 `polygon`/`ellipse` 蒙版，克制避让强闪白与 `sfx` 轰炸；高光回忆配低强度 `halation_bloom`。
+  - **画幅与文字**：`cinematic_bars` 随情绪段落开合，无框片名与带细深描边的双语歌词避开人物五官安全放置。
 
 ## 转场与冲击
 
