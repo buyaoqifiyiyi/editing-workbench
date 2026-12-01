@@ -14,7 +14,11 @@ import karaoke
 
 def read_srt(path):
     """Strict UTF-8 SubRip subset: numbered cues, comma milliseconds, plain text."""
-    text = Path(path).read_text(encoding='utf-8-sig').strip('\n')
+    return parse_srt(Path(path).read_text(encoding='utf-8-sig'))
+
+
+def parse_srt(text, *, allow_styling=False):
+    text = text.strip('\n')
     if not text:
         raise ValueError('SRT contains no cues')
     stamp = r'([0-9]{2,}):([0-5][0-9]):([0-5][0-9]),([0-9]{3})'
@@ -37,7 +41,7 @@ def read_srt(path):
         content = '\n'.join(lines[2:])
         if any(re.fullmatch(stamp + r' --> ' + stamp, line) for line in lines[2:]):
             raise ValueError('SRT cues require a blank line separator')
-        if re.search(r'<[^>]+>|\{\\[^}]*\}', content):
+        if not allow_styling and re.search(r'<[^>]+>|\{\\[^}]*\}', content):
             raise ValueError('SRT styling/position markup is unsupported; supply plain text')
         segments.append({'start': seconds(values[:4]), 'end': seconds(values[4:]), 'text': content})
     return segments

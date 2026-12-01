@@ -91,6 +91,8 @@ def activate(root, state, scan, receipt, staged, ledger, *, custom, keep_version
         verified[app] = dict(tag=archive['tag'], version=tested['version'], zip_sha256=archive['sha256'],
                              verified_at=now, cli_sha256=tested['cli_sha256'], cli_version_output=tested['version'],
                              adapter_fingerprint=guard._adapter_fingerprint())
+        if 'command_change_verification' in tested:
+            verified[app]['command_change_verification'] = tested['command_change_verification']
     result = dict(status='upgraded', upgraded=list(candidates), active_pair=pair, previous_pair=old_pair,
                   receipt=str(Path(receipt['directory']) / 'result.json'), checked_at=now)
     accepted = dict(pinned, schema_version=1, checked_at=now, previous_pair=old_pair,

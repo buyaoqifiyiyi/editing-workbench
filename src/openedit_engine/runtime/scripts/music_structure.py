@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import wave
 
 import numpy as np
@@ -21,7 +22,7 @@ _NO_WIN = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
 _WORKER = Path(__file__).resolve().with_name('music_structure_worker.py')
 
 
-def _decode_mono_wav(src_path, wav_out, start, duration):
+def _extract_wav(src_path, wav_out, start, duration, *, channels, sample_rate):
     cmd = [
         core.tool('ffmpeg'), '-hide_banner', '-loglevel', 'error', '-nostdin', '-n',
         '-protocol_whitelist', 'file,pipe', '-i', str(src_path),
@@ -31,9 +32,13 @@ def _decode_mono_wav(src_path, wav_out, start, duration):
         cmd.extend(['-t', f'{duration:.6f}'])
     cmd.extend([
         '-map', '0:a:0', '-vn', '-sn', '-dn',
-        '-ac', '1', '-ar', str(SR), '-c:a', 'pcm_s16le', str(wav_out),
+        '-ac', str(channels), '-ar', str(sample_rate), '-c:a', 'pcm_s16le', str(wav_out),
     ])
     core.run(cmd, timeout=600)
+
+
+def _decode_mono_wav(src_path, wav_out, start, duration):
+    _extract_wav(src_path, wav_out, start, duration, channels=1, sample_rate=SR)
     with wave.open(str(wav_out), 'rb') as handle:
         n = handle.getnframes()
         if n < SR:
@@ -232,19 +237,31 @@ def _run_beat_this(y, dur, *, gpu=False):
     }
 
 
-def _run_allin1(wav_path, y, dur, *, gpu=False):
+def _run_allin1(src, wav_path, y, dur, start, *, gpu=False):
+    from bootstrap_tools import _ALLIN1_FOLDS, _ALLIN1_REV
+    import separate
+
     py = runtime_paths.discover_torch_worker_python()
     if py is None:
         raise ValueError('Isolated CUDA PyTorch worker python not found for allin1 backend')
     models_dir = runtime_paths.models_root()
-    cache_dir = str((models_dir / 'allin1') if models_dir else (Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'OpenEditTools' / 'models' / 'allin1'))
+    snapshot = (models_dir / 'allin1' / 'hub' / 'models--taejunkim--allinone' / 'snapshots' / _ALLIN1_REV
+                if models_dir else None)
+    if snapshot is None or not all((snapshot / fold).is_file() for fold in _ALLIN1_FOLDS):
+        raise ValueError('allin1 requires the local Harmonix checkpoints from the gpu-heavy installation')
+    stereo = wav_path.with_name('stereo_44k.wav')
+    _extract_wav(src, stereo, start, dur, channels=separate.CHANNELS, sample_rate=separate.RATE)
+    stems_dir = wav_path.with_name('stems')
+    stem_report = separate.run_separation(SimpleNamespace(
+        input=str(stereo), out=str(stems_dir), model=None, stems='all', overlap=0.25, verbose=False,
+    ))
     out_json = Path(wav_path).with_name('allin1_out.json')
     cmd = [
         str(py), str(_WORKER),
-        '--input', str(wav_path),
+        '--stems-dir', str(stems_dir),
         '--out-json', str(out_json),
         '--device', 'cuda' if gpu else 'cpu',
-        '--cache-dir', cache_dir,
+        '--snapshot', str(snapshot),
     ]
     proc = subprocess.run(
         cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
@@ -276,6 +293,8 @@ def _run_allin1(wav_path, y, dur, *, gpu=False):
         'backend': 'allin1_infer',
         'provider': f'torch_{data.get("device", "cpu")}',
         'model': data.get('model', 'harmonix-all'),
+        'separation': {'backend': 'demucs_onnx', 'providers': stem_report['providers'],
+                       'model_sha256': stem_report['model']['sha256']},
         'bpm': round(float(data.get('bpm') or _estimate_bpm(beats)), 3),
         'beats': beats,
         'downbeats': downbeats,
@@ -358,7 +377,7 @@ def run_music_structure(args):
         if backend == 'beat-this':
             res = _run_beat_this(y, actual_dur, gpu=bool(args.gpu))
         elif backend == 'allin1':
-            res = _run_allin1(wav_path, y, actual_dur, gpu=bool(args.gpu))
+            res = _run_allin1(src, wav_path, y, actual_dur, start, gpu=bool(args.gpu))
         else:
             res = _run_spectral(y, actual_dur)
 
@@ -370,6 +389,7 @@ def run_music_structure(args):
         'backend': res['backend'],
         'provider': res['provider'],
         'model': res['model'],
+        **({'separation': res['separation']} if 'separation' in res else {}),
         'source': {
             'path': str(src),
             'sha256': file_hash.sha256(src),

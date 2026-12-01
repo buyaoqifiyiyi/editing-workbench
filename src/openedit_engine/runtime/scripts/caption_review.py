@@ -9,7 +9,7 @@ import filmcraft_backend as film
 import runtime_core as core
 
 
-def command(client, name, **params):
+def command(client, name, /, **params):
     return client.call_tool('command_run', {'id': name, 'params': params})
 
 
@@ -56,9 +56,29 @@ def review(args):
         if not 1 <= which <= len(hits):
             raise ValueError(f'Occurrence must be in 1..{len(hits)}')
         cue = hits[which - 1]
-        editing = args.replacement is not None or args.position is not None
+        retiming = args.start_frame is not None or args.end_frame is not None
+        editing = retiming or args.replacement is not None or args.position is not None
         if editing and cue['locked']:
             raise ValueError('The selected caption track is locked')
+        rate = sequence['settings']['frame_rate']
+        frame_ticks = film.TICKS_PER_SEC * rate['den']
+        if retiming:
+            if cue['kind'] != 'subtitle':
+                raise ValueError('Frame range edits require a native subtitle')
+            params = {}
+            expected = {edge: cue[edge] for edge in ('start', 'end')}
+            for edge, value in (('start', args.start_frame), ('end', args.end_frame)):
+                if value is not None:
+                    if value < 0:
+                        raise ValueError(f'{edge}_frame must be nonnegative')
+                    expected[edge] = (value * frame_ticks + rate['num'] // 2) // rate['num']
+                    params[edge + 'Frame'] = value
+            if expected['end'] <= expected['start']:
+                raise ValueError('The subtitle end must follow its start')
+            actual = command(client, 'captions.setTimes', caption=cue['id'], **params)
+            if any(abs(actual[edge] - ticks) > 1 for edge, ticks in expected.items()):
+                raise ValueError('FilmCraft could not apply the requested subtitle range exactly')
+            cue.update(start=actual['start'], end=actual['end'])
         if args.position is not None:
             if cue['kind'] != 'graphic':
                 raise ValueError('Native caption position is track-wide; individual positioning requires graphic text')
@@ -69,8 +89,6 @@ def review(args):
                 command(client, 'captions.setText', caption=cue['id'], text=args.replacement)
             else:
                 command(client, 'graphics.setText', clip=cue['id'], layer=cue['layer'], text=args.replacement)
-        rate = sequence['settings']['frame_rate']
-        frame_ticks = film.TICKS_PER_SEC * rate['den']
         first = -(-cue['start'] * rate['num'] // frame_ticks)
         last = (cue['end'] * rate['num'] - 1) // frame_ticks
         if last < first:
@@ -114,6 +132,8 @@ def main():
     parser.add_argument('--out', required=True)
     parser.add_argument('--occurrence', type=int)
     parser.add_argument('--replacement')
+    parser.add_argument('--start-frame', type=int, help='First visible sequence frame of a native subtitle')
+    parser.add_argument('--end-frame', type=int, help='Exclusive end frame of a native subtitle')
     parser.add_argument('--position', type=float, nargs=2, metavar=('X', 'Y'))
     try:
         core.emit(review(parser.parse_args()))

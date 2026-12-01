@@ -2680,6 +2680,7 @@ def _overlay_cache_key(
     generated_files,
     font_file,
     gsap_file,
+    check_effective=None,
 ):
     cli_file = Path(cli_path)
     if not cli_file.is_file():
@@ -2724,7 +2725,7 @@ def _overlay_cache_key(
         'recipe': spec.get('recipe'),
         'params': spec.get('params'),
         'variables': spec.get('variables'),
-        'check': bool(spec.get('check', False)),
+        'check': bool(spec.get('check')) if check_effective is None else bool(check_effective),
         'generated_files': generated_files,
         'asset_hashes': asset_hashes,
     }
@@ -2790,6 +2791,8 @@ def _try_restore_cache(entry_dir, out, comp_name, *, render_video, width, height
         'duration': duration,
         'quality': quality,
         'overlay_video': overlay_video,
+        'lint': meta.get('lint'),
+        'check': meta.get('check'),
         'cache': {'hit': True, 'key': cache_key, 'cache_dir': str(cache_root)},
     }
     if 'recipe' in spec:
@@ -2823,6 +2826,8 @@ def _store_cache(entry_dir, entry_html, preview_png, result, *, render_video):
             'index_html_sha256': file_hash.sha256(entry_html),
             'preview_png_sha256': file_hash.sha256(preview_png),
             'overlay_video': ov_meta,
+            'lint': result.get('lint'),
+            'check': result.get('check'),
         }
         core.write_json(stage / 'cache-meta.json', meta)
         try:
@@ -2955,6 +2960,52 @@ def _run_hf(args, *, env, timeout=180, check=True):
     return result
 
 
+_CHECK_PASSES = ('lint', 'runtime', 'layout', 'motion', 'contrast', 'craft', 'audio', 'hdr')
+
+
+def _summarize_check(payload):
+    """Collapse hyperframes check JSON into an actionable headless QC summary."""
+    if not isinstance(payload, dict):
+        return {'ok': False, 'strict': False, 'errors': 0, 'warnings': 0, 'infos': 0,
+                'passes': {}, 'layout_samples': 0, 'transition_samples': 0, 'findings': []}
+    passes = {}
+    findings = []
+    errors = warnings = infos = 0
+    for name in _CHECK_PASSES:
+        section = payload.get(name)
+        if not isinstance(section, dict):
+            continue
+        err = int(section.get('errorCount', 0) or 0)
+        warn = int(section.get('warningCount', 0) or 0)
+        info = int(section.get('infoCount', 0) or 0)
+        errors += err
+        warnings += warn
+        infos += info
+        passes[name] = {'ok': bool(section.get('ok', True)), 'errors': err, 'warnings': warn, 'infos': info}
+        for item in section.get('findings') or []:
+            if isinstance(item, dict):
+                findings.append({
+                    'pass': name,
+                    'code': item.get('code'),
+                    'severity': item.get('severity'),
+                    'message': item.get('message'),
+                    'selector': item.get('selector'),
+                    'time': item.get('time'),
+                })
+    layout = payload.get('layout') if isinstance(payload.get('layout'), dict) else {}
+    return {
+        'ok': bool(payload.get('ok', False)),
+        'strict': bool(payload.get('strict', False)),
+        'errors': errors,
+        'warnings': warnings,
+        'infos': infos,
+        'passes': passes,
+        'layout_samples': len(layout.get('samples') or []),
+        'transition_samples': len(layout.get('transitionSamples') or []),
+        'findings': findings,
+    }
+
+
 def build_overlay(
     spec,
     out_dir,
@@ -3014,6 +3065,7 @@ def build_overlay(
             cli, spec, width=w, height=h, fps=rate, duration=duration,
             render_video=render_video, preview_time=pt, gpu=gpu_flag, quality=hf_quality,
             generated_files=generated_files, font_file=font_file, gsap_file=gsap_file,
+            check_effective=bool(spec.get('check', False)) and not draft,
         )
         if cache_key is not None:
             cache_root = effectcraft_backend.overlay_cache_dir(cache_dir)
@@ -3048,10 +3100,21 @@ def build_overlay(
 
     check_summary = None
     if spec.get('check') and not draft:
-        chk_done = _run_hf([*cli_prefix, 'check', '--json', str(proj_dir)], env=env, timeout=180, check=False)
-        check_summary = _parse_json_output(chk_done.stdout, 'hyperframes check')
-        if chk_done.returncode != 0:
-            raise RuntimeError(f'HyperFrames check failed: {(chk_done.stdout + chk_done.stderr)[-1200:]}')
+        chk_done = _run_hf([*cli_prefix, 'check', '--json', '--at-transitions', str(proj_dir)], env=env, timeout=180, check=False)
+        check_summary = _summarize_check(_parse_json_output(chk_done.stdout, 'hyperframes check'))
+        if chk_done.returncode != 0 or not check_summary['ok']:
+            first_errors = [f for f in check_summary['findings'] if f.get('severity') == 'error'][:5]
+            detail = '; '.join(f"{f['pass']}/{f.get('code')}: {f.get('message')}" for f in first_errors)
+            raise RuntimeError(
+                f'HyperFrames check failed ({check_summary["errors"]} errors): '
+                f'{detail or (chk_done.stdout + chk_done.stderr)[-800:]}'
+            )
+        if spec.get('variables'):
+            check_summary['variables_applied'] = False
+            check_summary['variables_note'] = (
+                'Upstream check has no --variables support; this gate validated the authored '
+                'default-variable page, not the rendered variant.'
+            )
 
     variables_arg = []
     if spec.get('variables'):
@@ -3081,9 +3144,13 @@ def build_overlay(
         if not info.get('has_alpha'):
             raise RuntimeError(f'HyperFrames exported MOV lacks alpha channel (pix_fmt={info.get("pix_fmt")})')
         core.run([core.tool('ffmpeg'), '-v', 'error', '-xerror', '-i', str(mov_path), '-f', 'null', '-'], timeout=300)
+        # Input seeking selects the first frame at or after the seek time. Seek between
+        # the preceding frame and the desired one, including inside the final frame.
+        preview_index = math.floor(pt * rate + 1e-9)
+        seek = max(0.0, (preview_index - 0.5) / rate)
         core.run([
             core.tool('ffmpeg'), '-y', '-v', 'error',
-            '-ss', f'{pt:.3f}', '-i', str(mov_path),
+            '-ss', f'{seek:.9f}', '-i', str(mov_path),
             '-frames:v', '1', '-pix_fmt', 'rgba', str(preview_png),
         ], timeout=120)
         overlay_video = {

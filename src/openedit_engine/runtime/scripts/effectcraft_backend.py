@@ -1,4 +1,5 @@
 """Headless EffectCraft backend: .ecproj, RGBA previews, and ProRes 4444 alpha overlays."""
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ import time
 
 from PIL import Image
 
+import craft_adaptation
 import craft_rpc
 import file_hash
 import overlay_recipes
@@ -87,6 +89,21 @@ def _overlay_cache_key(
         'layers': layers,
         'footage_hashes': footage_hashes,
     }
+    if any('motion_track' in layer for layer in layers):
+        # Older compilers ignored motion_track on the same layer JSON.
+        payload['motion_track_version'] = 1
+    if any('parent' in layer for layer in layers):
+        payload['parent_version'] = 1
+    if any('focus_target' in layer for layer in layers):
+        payload['focus_target_version'] = 1
+    if any('vertices' in mask for layer in layers for mask in layer.get('masks', [])):
+        payload['vertex_mask_version'] = 1
+    if any({'opacity', 'feather', 'expansion', 'featherFalloff'}.intersection(mask)
+           for layer in layers for mask in layer.get('masks', [])):
+        payload['mask_edge_version'] = 1
+    if any('ease' in key or 'spatial_tangents' in key for layer in layers
+           for group in layer.get('keyframes', []) for key in group['keys']):
+        payload['key_curve_version'] = 1
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, allow_nan=False).encode('utf-8')
     return hashlib.sha256(encoded).hexdigest()
 
@@ -121,6 +138,9 @@ def _try_restore_overlay_cache(entry_dir, out, comp_name, *, render_video, width
         return None
     if render_video:
         if not cached_mov.is_file() or not isinstance(meta.get('overlay_video'), dict):
+            return None
+        if (meta['overlay_video'].get('codec') != 'prores'
+                or meta['overlay_video'].get('pix_fmt') != 'yuva444p12le'):
             return None
         if file_hash.sha256(cached_mov) != meta['overlay_video'].get('sha256'):
             return None
@@ -236,6 +256,38 @@ def _apply_text_animators(client, comp_name, layer_id, animators):
             client.call_tool('set_property', {'comp': comp_name, 'layer': layer_id, 'path': f'{base}/selectors/#1/{sub}', 'value': sv})
 
 
+def _key_curve_options(key):
+    if 'spatial_tangents' in key:
+        tangents = key['spatial_tangents']
+        core.fields(tangents, {'in', 'out', 'break'}, 'key.spatial_tangents')
+        if not {'in', 'out'}.intersection(tangents):
+            raise ValueError('key.spatial_tangents requires an in or out vector')
+        for side in ('in', 'out'):
+            if side in tangents:
+                vector = tangents[side]
+                if not isinstance(vector, list) or len(vector) not in (2, 3):
+                    raise ValueError(f'key.spatial_tangents.{side} requires a 2D or 3D offset')
+                for value in vector:
+                    core.number(value, 'spatial tangent offset', float('-inf'))
+        if 'break' in tangents and type(tangents['break']) is not bool:
+            raise ValueError('key.spatial_tangents.break must be boolean')
+        yield 'keys.setSpatialTangents', tangents
+    if 'ease' in key:
+        if not isinstance(key['ease'], list) or not key['ease']:
+            raise ValueError('key.ease requires an array of easing handles')
+        for handle in key['ease']:
+            core.fields(handle, {'side', 'dim', 'speed', 'influence'}, 'key.ease[]', ('side',))
+            if handle['side'] not in ('in', 'out') or not {'speed', 'influence'}.intersection(handle):
+                raise ValueError('key.ease requires an in or out side and speed or influence')
+            if 'speed' in handle:
+                core.number(handle['speed'], 'key.ease.speed', float('-inf'))
+            if 'influence' in handle:
+                core.number(handle['influence'], 'key.ease.influence', 0.1, 100)
+            if 'dim' in handle and (type(handle['dim']) is not int or handle['dim'] < 0):
+                raise ValueError('key.ease.dim must be a nonnegative dimension index')
+            yield 'keys.setEase', handle
+
+
 def _add_declarative_layer(client, comp_name, layer, width, height, default_font):
     del width, height
     ltype = layer.get('type', 'text')
@@ -252,6 +304,10 @@ def _add_declarative_layer(client, comp_name, layer, width, height, default_font
             client.call_tool('set_property', {'comp': comp_name, 'layer': layer_id, 'path': 'transform/scale', 'value': [sx, sy]})
         elif 'scale' in layer and isinstance(layer['scale'], list):
             client.call_tool('set_property', {'comp': comp_name, 'layer': layer_id, 'path': 'transform/scale', 'value': layer['scale']})
+    elif ltype in ('null', 'adjustment'):
+        params = {'name': name} if name else {}
+        command = 'layer.newNull' if ltype == 'null' else 'layer.newAdjustment'
+        layer_id = client.call_tool('execute_command', {'command': command, 'params': params})['layer']
     elif ltype == 'shape':
         shape_keys = (
             'kind', 'name', 'size', 'fill', 'fillType', 'fillBlend', 'fillOpacity',
@@ -400,14 +456,28 @@ def _add_declarative_layer(client, comp_name, layer, width, height, default_font
 
     for m in layer.get('masks', []):
         mask_params = {'layer': layer_id}
-        for mk in ('shape', 'rect', 'roundness', 'mode'):
+        command = 'mask.new' if 'vertices' in m else 'layer.addMask'
+        fields = (('vertices', 'inTangents', 'outTangents', 'closed', 'mode') if command == 'mask.new'
+                  else ('shape', 'rect', 'roundness', 'mode'))
+        for mk in fields:
             if mk in m:
                 mask_params[mk] = m[mk]
-        m_res = client.call_tool('execute_command', {'command': 'layer.addMask', 'params': mask_params})
+        m_res = client.call_tool('execute_command', {'command': command, 'params': mask_params})
+        if {'inverted', 'feather', 'opacity', 'expansion', 'featherFalloff'}.isdisjoint(m):
+            continue
+        target = {'layer': layer_id, 'mask': m_res['mask']}
         if 'inverted' in m:
-            mask_id = m_res.get('mask', 1) if isinstance(m_res, dict) else 1
             client.call_tool('execute_command', {'command': 'layer.setMask', 'params': {
-                'layer': layer_id, 'mask': mask_id, 'inverted': bool(m['inverted']),
+                **target, 'inverted': bool(m['inverted']),
+            }})
+        for field in ('feather', 'opacity', 'expansion'):
+            if field in m:
+                client.call_tool('execute_command', {'command': 'layer.mask.set', 'params': {
+                    **target, 'field': field, 'value': m[field],
+                }})
+        if 'featherFalloff' in m:
+            client.call_tool('execute_command', {'command': 'layer.mask.featherFalloff', 'params': {
+                **target, 'mode': m['featherFalloff'],
             }})
 
     # Effects must be attached BEFORE keyframes or expressions referencing effects/#N/... are added.
@@ -442,17 +512,84 @@ def _add_declarative_layer(client, comp_name, layer, width, height, default_font
                 'anchor': 'transform/anchor',
                 'zoom': 'cameraOptions/zoom',
             }.get(prop_path, prop_path)
-        client.call_tool('add_keyframe', {
+        property_info = client.call_tool('add_keyframe', {
             'comp': comp_name,
             'layer': layer_id,
             'path': prop_path,
-            'keys': kf_group['keys'],
+            'keys': [{k: v for k, v in key.items() if k not in ('ease', 'spatial_tangents')} for key in kf_group['keys']],
             'interpolation': _map_interp(kf_group.get('interpolation', 'easyEase')),
         })
+        dimensions = None
+        for key in kf_group['keys']:
+            for command, options in _key_curve_options(key):
+                if 'dim' in options:
+                    if dimensions is None:
+                        target = {'layer': layer_id, 'prop': property_info['uid'], 'time': key['time']}
+                        info = client.call_tool('execute_command', {'command': 'keys.info', 'params': {'keys': [target]}})
+                        if not info:
+                            raise ValueError(f'No easing dimensions for {prop_path} at {key["time"]}')
+                        dimensions = info[0]['dims']
+                    if options['dim'] >= dimensions:
+                        raise ValueError(f'{prop_path} has {dimensions} easing dimensions; got dim={options["dim"]}')
+                client.call_tool('execute_command', {'command': command, 'params': {
+                    'layer': layer_id, 'path': prop_path, 'time': key['time'], **options,
+                }})
 
     for prop_path, expr in layer.get('expressions', {}).items():
         client.call_tool('set_property', {'comp': comp_name, 'layer': layer_id, 'path': prop_path, 'expression': expr})
     return layer_id
+
+
+def _compile_layers(client, comp_name, layers, width, height, font, duration, fps):
+    parents = core.effectcraft_parents(layers)
+    focus_targets = core.effectcraft_focus_targets(layers)
+    mattes = core.effectcraft_track_mattes(layers)
+    tracks = core.effectcraft_motion_tracks(layers, duration, fps)
+    layer_ids = [_add_declarative_layer(client, comp_name, layer, width, height, font) for layer in layers]
+    for child, parent, compensate in parents:
+        client.call_tool('execute_command', {'command': 'layer.setParent', 'params': {
+            'layers': [layer_ids[child]], 'parent': layer_ids[parent], 'compensate': compensate,
+        }})
+    for camera, target in focus_targets:
+        client.call_tool('execute_command', {'command': 'camera.linkFocusToLayer', 'params': {
+            'camera': layer_ids[camera], 'layer': layer_ids[target],
+        }})
+    for target, matte, kind in mattes:
+        client.call_tool('execute_command', {
+            'command': 'layer.setTrackMatte',
+            'params': {'layer': layer_ids[target], 'matte': layer_ids[matte], 'kind': kind},
+        })
+    for target, source, point, first, last, direction in tracks:
+        def command(name, **params):
+            return client.call_tool('execute_command', {'command': name, 'params': {'layer': layer_ids[source], **params}})
+
+        tracker = command('track.new', kind='transform', position=True, target=layer_ids[target])['tracker']
+        seed_frame = first if direction == 'forward' else last
+        command('track.setPoint', tracker=tracker, point=1, time=seed_frame / fps, **point)
+        result = command('track.analyze', tracker=tracker, direction=direction, start=first / fps,
+                         end=last / fps, wait=True)
+        if result['running'] or result['frames'] != last - first:
+            raise ValueError(f'Motion tracking did not cover frames {first}..{last}: {result}')
+        command('track.apply', tracker=tracker, dimensions='xy')
+        prop = client.call_tool('get_property', {'comp': comp_name, 'layer': layer_ids[target], 'path': 'transform/position'})
+        times = {round(k['compTime'] * fps) for k in prop.get('keys', [])}
+        if not all(frame in times for frame in range(first, last + 1)):
+            raise ValueError(f'Missing tracked position keys on layer {layer_ids[target]} in frames {first}..{last}')
+
+
+def _preview_point(frame, time, duration, rate):
+    if frame is not None:
+        if time is not None:
+            raise ValueError('overlay.preview_frame and preview_time are mutually exclusive')
+        if frame / rate >= duration:
+            raise ValueError('overlay.preview_frame must be within the overlay, starting at frame 0')
+        return frame / rate
+    if time is None:
+        return duration * 0.5
+    time = core.number(time, 'preview_time', 0, duration)
+    if time >= duration:
+        raise ValueError('preview_time must be before the end of the overlay')
+    return time
 
 
 def build_overlay(
@@ -470,12 +607,21 @@ def build_overlay(
     draft=False,
     use_cache=True,
     cache_dir=None,
+    base_dir=None,
 ):
-    """Compile an EffectCraft motion-graphics spec into .ecproj, RGBA PNG, and verified ProRes 4444 .mov."""
+    """Compile or reopen an EffectCraft composition and deliver its project, PNG and optional alpha MOV."""
     cli = find_cli()
-    w = int(spec.get('width', width or 1920))
-    h = int(spec.get('height', height or 1080))
-    rate = float(spec.get('fps', fps or 30))
+    source = core.resolve_effectcraft_project(spec, base_dir or Path.cwd())
+    if spec.get('script') and any('focus_target' in layer for layer in spec.get('layers', [])):
+        raise ValueError('overlay.layers focus_target cannot be combined with script')
+    if spec.get('script') and any('parent' in layer for layer in spec.get('layers', [])):
+        raise ValueError('overlay.layers parent cannot be combined with script')
+    for i, layer in enumerate(spec.get('layers', [])):
+        core.validate_effectcraft_masks(layer, f'overlay.layers[{i}]')
+    if spec.get('script') and any('track_matte' in layer for layer in spec.get('layers', [])):
+        raise ValueError('overlay.layers track_matte cannot be combined with script')
+    if spec.get('script') and any('motion_track' in layer for layer in spec.get('layers', [])):
+        raise ValueError('overlay.layers motion_track cannot be combined with script')
     if draft:
         if resolution == 'full':
             resolution = 'half'
@@ -485,73 +631,110 @@ def build_overlay(
         raise ValueError(f'Unsupported overlay resolution: {resolution}')
     if quality not in ('best', 'draft'):
         raise ValueError(f'Unsupported overlay quality: {quality}')
-    compiled_spec = overlay_recipes.expand_recipe(spec, width=w, height=h, fps=rate) if 'recipe' in spec else spec
-    comp_name = compiled_spec.get('name', 'Overlay')
-    duration = float(compiled_spec['duration'])
-    pt = round(duration * 0.5, 3) if preview_time is None else float(preview_time)
     gpu_flag = bool(spec.get('gpu', gpu))
-
+    preview_frame = spec.get('preview_frame')
+    source_receipt = {}
     cache_key = None
     cache_root = None
     entry_dir = None
-    if use_cache:
-        cache_key = _overlay_cache_key(
-            cli, compiled_spec, width=w, height=h, fps=rate, duration=duration,
-            render_video=render_video, preview_time=pt, gpu=gpu_flag,
-            resolution=resolution, quality=quality,
-        )
-        if cache_key is not None:
-            cache_root = overlay_cache_dir(cache_dir)
-            entry_dir = cache_root / cache_key[:2] / cache_key
-
-    out = core.new_directory(out_dir)
     t0 = time.monotonic()
-    if entry_dir is not None:
-        cached = _try_restore_overlay_cache(
-            entry_dir, out, comp_name, render_video=render_video,
-            width=w, height=h, fps=rate, duration=duration, spec=spec,
-            cache_key=cache_key, cache_root=cache_root,
-            resolution=resolution, quality=quality,
-        )
-        if cached is not None:
-            cached['resolution'] = resolution
-            cached['quality'] = quality
-            cached['elapsed_seconds'] = round(time.monotonic() - t0, 3)
-            core.write_json(out / 'overlay-report.json', cached)
-            return cached
-
-    ecproj = out / f'{comp_name}.ecproj'
-    preview_png = out / 'preview_rgba.png'
-
-    with craft_rpc.CraftMcpClient([cli, 'mcp']) as client:
-        default_font = _pick_cjk_font(client)
-        if compiled_spec.get('script'):
-            client.call_tool('run_script', {'code': compiled_spec['script'], 'name': comp_name})
-            state = client.call_tool('get_state')
-            active_comp = state.get('activeComp') or comp_name
+    with ExitStack() as stack:
+        if source:
+            selector = spec.get('comp')
+            client = stack.enter_context(craft_rpc.CraftMcpClient([cli, '--project', source, 'mcp']))
+            comp_info = client.call_tool('get_comp', {} if selector is None else {'comp': selector})
+            comp_name = comp_info['name']
+            comp_ref = comp_info['id']
+            w, h, rate = comp_info['width'], comp_info['height'], comp_info['frameRate']
+            source_duration = comp_info['duration']
+            duration = core.number(spec.get('duration', source_duration), 'overlay.duration', 0.000001)
+            if duration > source_duration + 0.000001:
+                raise ValueError('overlay.duration exceeds the source composition duration')
+            duration = min(duration, source_duration)
+            pt = _preview_point(preview_frame, preview_time, duration, rate)
+            # A user's comp name can contain path separators. The editable copy names are fixed.
+            output_name = 'overlay'
+            source_receipt = {
+                'source_project': source, 'source_project_sha256': file_hash.sha256(source),
+                'source_duration': source_duration, 'comp_id': comp_ref, 'preview_time': pt,
+            }
+            if preview_frame is not None:
+                source_receipt['preview_frame'] = preview_frame
         else:
-            client.call_tool('execute_command', {
-                'command': 'comp.new',
-                'params': {'name': comp_name, 'width': w, 'height': h, 'frameRate': rate, 'duration': duration},
-            })
-            if 'motion_blur' in compiled_spec:
-                client.call_tool('execute_command', {
-                    'command': 'comp.setSwitch',
-                    'params': {'switch': 'motionBlur', 'value': bool(compiled_spec['motion_blur'])},
-                })
-            active_comp = comp_name
-            for layer in compiled_spec.get('layers', []):
-                _add_declarative_layer(client, active_comp, layer, w, h, default_font)
+            w = int(spec.get('width', width or 1920))
+            h = int(spec.get('height', height or 1080))
+            rate = float(spec.get('fps', fps or 30))
+            compiled_spec = overlay_recipes.expand_recipe(spec, width=w, height=h, fps=rate) if 'recipe' in spec else spec
+            if base_dir is not None and 'layers' in compiled_spec and not compiled_spec.get('script'):
+                layers = [
+                    {**layer, 'path': core.local_media_path(layer['path'], base_dir, f'overlay.layers[{index}].path')}
+                    if layer.get('type') == 'footage' and 'path' in layer else layer
+                    for index, layer in enumerate(compiled_spec['layers'])
+                ]
+                compiled_spec = {**compiled_spec, 'layers': layers}
+            comp_name = output_name = compiled_spec.get('name', 'Overlay')
+            duration = float(compiled_spec['duration'])
+            pt = round(duration * 0.5, 3) if preview_time is None else float(preview_time)
+            if use_cache:
+                cache_key = _overlay_cache_key(
+                    cli, compiled_spec, width=w, height=h, fps=rate, duration=duration,
+                    render_video=render_video, preview_time=pt, gpu=gpu_flag,
+                    resolution=resolution, quality=quality,
+                )
+                if cache_key is not None:
+                    cache_root = overlay_cache_dir(cache_dir)
+                    entry_dir = cache_root / cache_key[:2] / cache_key
 
+        out = core.new_directory(out_dir)
+        if entry_dir is not None:
+            cached = _try_restore_overlay_cache(
+                entry_dir, out, comp_name, render_video=render_video,
+                width=w, height=h, fps=rate, duration=duration, spec=spec,
+                cache_key=cache_key, cache_root=cache_root,
+                resolution=resolution, quality=quality,
+            )
+            if cached is not None:
+                cached['resolution'] = resolution
+                cached['quality'] = quality
+                cached['elapsed_seconds'] = round(time.monotonic() - t0, 3)
+                core.write_json(out / 'overlay-report.json', cached)
+                return cached
+
+        ecproj = out / f'{output_name}.ecproj'
+        preview_png = out / 'preview_rgba.png'
+        if not source:
+            client = stack.enter_context(craft_rpc.CraftMcpClient([cli, 'mcp']))
+            default_font = _pick_cjk_font(client)
+            if compiled_spec.get('script'):
+                client.call_tool('run_script', {'code': compiled_spec['script'], 'name': comp_name})
+                state = client.call_tool('get_state')
+                comp_name = state.get('activeComp') or comp_name
+            else:
+                client.call_tool('execute_command', {
+                    'command': 'comp.new',
+                    'params': {'name': comp_name, 'width': w, 'height': h, 'frameRate': rate, 'duration': duration},
+                })
+                if 'motion_blur' in compiled_spec:
+                    client.call_tool('execute_command', {
+                        'command': 'comp.setSwitch',
+                        'params': {'switch': 'motionBlur', 'value': bool(compiled_spec['motion_blur'])},
+                    })
+                _compile_layers(client, comp_name, compiled_spec.get('layers', []), w, h, default_font, duration, rate)
+            comp_ref = comp_name
         client.call_tool('save_project', {'path': str(ecproj)})
-        client.call_tool('render_frame', {
-            'comp': active_comp,
-            'time': pt,
-            'max_side': 0,
-            'transparent': True,
-            'inline': False,
-            'path': str(preview_png),
-        })
+        if preview_frame is None:
+            client.call_tool('render_frame', {
+                'comp': comp_ref,
+                'time': pt,
+                'max_side': 0,
+                'transparent': True,
+                'inline': False,
+                'path': str(preview_png),
+            })
+
+    if preview_frame is not None:
+        core.run([cli, '--project', str(ecproj), 'render-frame', '--comp', str(comp_ref),
+                  '--frame', str(preview_frame), '--max-side', '0', '--transparent', '--out', str(preview_png)])
 
     if not ecproj.is_file() or not preview_png.is_file():
         raise RuntimeError('EffectCraft failed to produce .ecproj or transparent PNG')
@@ -566,7 +749,7 @@ def build_overlay(
     result = {
         'status': 'passed',
         'backend': 'effectcraft',
-        'comp': active_comp,
+        'comp': comp_name,
         'project': str(ecproj),
         'preview_png': str(preview_png),
         'width': w,
@@ -576,29 +759,35 @@ def build_overlay(
         'resolution': resolution,
         'quality': quality,
         'overlay_video': None,
+        **source_receipt,
     }
     if 'recipe' in spec:
         result['recipe'] = spec['recipe']
 
     if render_video:
-        mov_path = out / f'{comp_name}.mov'
+        mov_stem = output_name if source else comp_name
+        mov_path = out / f'{mov_stem}.mov'
         cmd = [cli]
         if gpu_flag:
             cmd.append('--gpu')
         cmd.extend([
             '--project', str(ecproj),
-            'render', '--comp', str(active_comp),
+            'render', '--comp', str(comp_ref),
             '--out', str(mov_path),
             '--format', 'prores', '--prores', '4444',
             '--channels', 'rgba', '--audio', 'off',
             '--resolution', resolution, '--quality', quality,
         ])
+        if source and duration < source_duration:
+            cmd.extend(['--start', '0', '--end', str(duration)])
         core.run(cmd, timeout=600)
         if not mov_path.is_file():
             raise RuntimeError(f'EffectCraft ProRes 4444 render produced no output: {mov_path}')
         info = core.probe(mov_path)
         if not info.get('has_alpha'):
             raise RuntimeError(f'Exported overlay lacks alpha channel (pix_fmt={info.get("pix_fmt")})')
+        if info.get('video_codec') != 'prores' or info.get('pix_fmt') != 'yuva444p12le':
+            raise RuntimeError(f'Expected ProRes 4444 RGBA, got {info.get("video_codec")} / {info.get("pix_fmt")}')
         core.run([core.tool('ffmpeg'), '-v', 'error', '-xerror', '-i', str(mov_path), '-f', 'null', '-'], timeout=300)
         result['overlay_video'] = {
             'path': str(mov_path),
@@ -614,12 +803,35 @@ def build_overlay(
         result['cache'] = {'hit': False, 'stored': True, 'key': cache_key, 'cache_dir': str(cache_root)}
     elif not use_cache:
         result['cache'] = {'hit': False, 'stored': False, 'reason': 'disabled'}
+    elif source:
+        result['cache'] = {'hit': False, 'stored': False, 'reason': 'linked-project-media'}
     else:
         result['cache'] = {'hit': False, 'stored': False, 'reason': 'bypassed'}
 
     result['elapsed_seconds'] = round(time.monotonic() - t0, 3)
     core.write_json(out / 'overlay-report.json', result)
     return result
+
+
+def preview_project(project_path, out_dir, times, *, max_side=0, comp=None):
+    """Render transparent review frames from a saved composition without exporting a movie."""
+    project = Path(project_path).resolve(strict=True)
+    if not times or len(times) > 64:
+        raise ValueError('Provide 1..64 preview timestamps in seconds')
+    core.number(max_side, 'max_side', 0)
+    with craft_rpc.CraftMcpClient([find_cli(), '--project', str(project), 'mcp']) as client:
+        info = client.call_tool('get_comp', {'comp': comp} if comp is not None else {})
+        points = [_preview_point(None, t, info['duration'], info['frameRate']) for t in times]
+        out = core.new_directory(out_dir)
+        frames = []
+        for index, t in enumerate(points):
+            png = out / f'frame-{index}.png'
+            client.call_tool('render_frame', {'comp': info['id'], 'time': t, 'max_side': max_side,
+                                              'transparent': True, 'inline': False, 'path': str(png)})
+            frames.append({'time': t, 'path': str(png), 'sha256': file_hash.sha256(png)})
+    report = {'status': 'passed', 'project': str(project), 'comp': info['name'], 'comp_id': info['id'], 'frames': frames}
+    core.write_json(out / 'preview.json', report)
+    return report
 
 
 def exec_commands(commands=(), *, project=None, save_as=None, script=None, inspect_comp=None):
@@ -637,8 +849,10 @@ def exec_commands(commands=(), *, project=None, save_as=None, script=None, inspe
     with craft_rpc.CraftMcpClient(args) as client:
         for step in commands:
             cid = step.get('command') or step.get('id')
-            params = step.get('params', {})
-            results.append({'command': cid, 'result': client.call_tool('execute_command', {'command': cid, 'params': params})})
+            arguments = {'command': cid, 'params': step.get('params', {})}
+            native = client.call_tool('execute_command', arguments)
+            applied = craft_adaptation.finish_headless('effectcraft', 'execute_command', arguments, native, client.call_tool)
+            results.append({'command': cid, 'result': applied})
         script_res = client.call_tool('run_script', {'code': script, 'name': 'effectcraft-exec'}) if script else None
         if save_as:
             client.call_tool('save_project', {'path': str(Path(save_as).resolve())})

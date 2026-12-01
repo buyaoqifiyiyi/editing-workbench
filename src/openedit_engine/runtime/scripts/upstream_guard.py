@@ -10,6 +10,8 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import tempfile
 import time
@@ -17,6 +19,7 @@ import urllib.error
 import urllib.request
 import zipfile
 
+import craft_adaptation
 import craft_rpc
 import effectcraft_backend
 import file_hash
@@ -33,6 +36,7 @@ TRACKED_REPOS = (
 )
 
 FILMCRAFT_REQUIRED_TOOLS = (
+    'command_batch',
     'command_list',
     'command_run',
     'media_import',
@@ -40,6 +44,7 @@ FILMCRAFT_REQUIRED_TOOLS = (
     'sequence_inspect',
     'doc_inspect',
     'render_frame',
+    'render_preview',
 )
 
 FILMCRAFT_REQUIRED_COMMANDS = (
@@ -77,6 +82,21 @@ FILMCRAFT_REQUIRED_COMMANDS = (
 )
 
 EFFECTCRAFT_REQUIRED_TOOLS = (
+    'batch',
+    'command_batch',
+    'command_list',
+    'command_run',
+    'describe_command',
+    'doc_inspect',
+    'get_layer',
+    'get_project',
+    'get_property',
+    'history',
+    'open_project',
+    'redo',
+    'render_preview',
+    'script_ui',
+    'undo',
     'list_commands',
     'execute_command',
     'set_property',
@@ -111,23 +131,143 @@ EFFECTCRAFT_REQUIRED_COMMANDS = (
 )
 
 
-def _extract_command_ids(payload):
-    """Extract command ID strings from list_commands/command_list responses."""
+def _command_catalog(payload):
+    """Index the declared commands without shortcuts or current project selection state."""
     items = payload.get('commands', []) if isinstance(payload, dict) else payload
     if not isinstance(items, list):
-        return set()
-    ids = set()
+        return {}
+    commands = {}
     for item in items:
-        if isinstance(item, str) and item:
-            ids.add(item)
-        elif isinstance(item, dict):
-            cid = item.get('id') or item.get('command')
-            if isinstance(cid, str) and cid:
-                ids.add(cid)
-    return ids
+        declaration = item if isinstance(item, dict) else {}
+        cid = item if isinstance(item, str) else declaration.get('id') or declaration.get('command')
+        if not isinstance(cid, str) or not cid.strip() or cid in commands:
+            return {}
+        commands[cid] = {key: declaration[key] for key in ('label', 'params', 'schema') if key in declaration}
+    return commands
 
 
-def _probe_craft_contract(app_id, cli_finder, backend_info, required_tools, list_cmd_tool, required_commands):
+def _breaking_inputs(before, after):
+    """Identify input paths whose declarations disappeared or became more restrictive."""
+    changes = {}
+
+    def record(kind, path):
+        changes.setdefault(kind, []).append(path or '$')
+
+    def compare(old, new, path):
+        if isinstance(old, dict) and new is None:
+            record('missing_declaration', path)
+            return
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            return
+        old_type, new_type = old.get('type'), new.get('type')
+        if new_type:
+            accepted = set(new_type if isinstance(new_type, list) else [new_type])
+            if 'number' in accepted:
+                accepted.add('integer')
+            if not old_type or set(old_type if isinstance(old_type, list) else [old_type]) - accepted:
+                record('type', path)
+        if 'minimum' in new and ('minimum' not in old or new['minimum'] > old['minimum']):
+            record('minimum', path)
+        if 'maximum' in new and ('maximum' not in old or new['maximum'] < old['maximum']):
+            record('maximum', path)
+        if 'enum' in new and ('enum' not in old or any(value not in new['enum'] for value in old['enum'])):
+            record('enum', path)
+        prefix = f'{path}.' if path else ''
+        previous, current = old.get('properties', {}), new.get('properties', {})
+        for key in sorted(set(new.get('required', [])) - set(old.get('required', []))):
+            record('new_required', prefix + key)
+        for key, child in previous.items():
+            if key not in current:
+                record('removed', prefix + key)
+            else:
+                compare(child, current[key], prefix + key)
+        if 'items' in old and 'items' in new:
+            compare(old['items'], new['items'], path + '[]')
+
+    compare(before, after, '')
+    return {kind: sorted(paths) for kind, paths in changes.items()}
+
+
+def _tool_input_changes(app, before, after, routes):
+    changes = {}
+    for name, old_schema in before.items():
+        route = routes.get(name, {})
+        target = route.get('native_tool', name)
+        if target not in after:
+            continue
+        new_schema = after[target]
+        if old_schema == new_schema and name == target:
+            continue
+        if app == 'effectcraft':
+            old_schema = craft_adaptation.command_input_contract(name, old_schema)
+            new_schema = craft_adaptation.command_input_contract(target, new_schema)
+        difference = _breaking_inputs(old_schema, new_schema)
+        if difference:
+            changes[name] = difference
+    return changes
+
+
+def _narrowed_effect_parameters(before, after):
+    """Compare editable ranges and choices using native value IDs when the backend publishes them."""
+    previous = {p['id']: p for p in before.get('paramInfo', [])}
+    current = {p['id']: p for p in after.get('paramInfo', [])}
+    changed = {}
+    for key in sorted(previous.keys() & current.keys()):
+        old, new = previous[key], current[key]
+        reasons = []
+        if old.get('type') != new.get('type'):
+            reasons.append('type')
+        for bound in ('min', 'max'):
+            a, b = old.get(bound), new.get(bound)
+            if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+                if (bound == 'min' and b > a) or (bound == 'max' and b < a):
+                    reasons.append(bound)
+        old_options, new_options = old.get('options'), new.get('options')
+        if isinstance(old_options, list) and isinstance(new_options, list):
+            if all(isinstance(option, str) for option in old_options):
+                # FilmCraft stores choices by index. Inserting an item before an old choice changes its meaning.
+                if new_options[:len(old_options)] != old_options:
+                    reasons.append('choice_indices')
+            else:
+                old_values = [o['value'] for o in old_options if isinstance(o, dict) and 'value' in o]
+                new_values = [o['value'] for o in new_options if isinstance(o, dict) and 'value' in o]
+                if any(value not in new_values for value in old_values):
+                    reasons.append('choice_values')
+        if reasons:
+            changed[key] = reasons
+    return changed
+
+
+def _effect_catalog(payload, *, filmcraft=False):
+    """Index a complete native effect catalog by ID for release comparison."""
+    items = payload.get('effects') if isinstance(payload, dict) else payload
+    if not isinstance(items, list):
+        return {}
+    effects = {}
+    fields = ('id', 'name', 'kind') if filmcraft else ('id', 'name', 'category')
+    for item in items:
+        if not isinstance(item, dict) or any(not isinstance(item.get(key), str) or not item[key].strip()
+                                             for key in fields):
+            return {}
+        if item['id'] in effects:
+            return {}
+        if filmcraft:
+            info = item.get('paramInfo')
+            if (not isinstance(info, list) or not all(isinstance(p, dict) and isinstance(p.get('id'), str) for p in info)
+                    or item.get('params') != [p['id'] for p in info]):
+                return {}
+            effects[item['id']] = {key: item[key] for key in ('name', 'kind', 'params', 'paramInfo')}
+        else:
+            effects[item['id']] = {'name': item['name'], 'category': item['category']}
+            if 'params' in item:
+                params = item['params']
+                if not isinstance(params, list) or not all(isinstance(p, dict) and isinstance(p.get('id'), str) for p in params):
+                    return {}
+                effects[item['id']].update(params=[p['id'] for p in params], paramInfo=params)
+    return effects
+
+
+def _probe_craft_contract(app_id, cli_finder, backend_info, required_tools, list_cmd_tool, required_commands, inventory):
     """Run live MCP handshake and verify required tools and command IDs."""
     base = {
         'version': backend_info.get('version'),
@@ -147,17 +287,67 @@ def _probe_craft_contract(app_id, cli_finder, backend_info, required_tools, list
         cli_path = cli_finder()
         base['path'] = cli_path
         with craft_rpc.CraftMcpClient([cli_path, 'mcp']) as client:
-            tool_names = {t.get('name') for t in client.list_tools() if isinstance(t, dict) and t.get('name')}
-            missing_tools = [name for name in required_tools if name not in tool_names]
-            command_ids = set()
-            if list_cmd_tool in tool_names:
-                command_ids = _extract_command_ids(client.call_tool(list_cmd_tool, {}))
-            missing_commands = [cid for cid in required_commands if cid not in command_ids]
+            tools = {tool['name']: tool for tool in client.list_tools()
+                     if isinstance(tool, dict) and tool.get('name')}
+            compatibility = getattr(client, 'compatibility', {})
+            schemas = {name: tool.get('inputSchema', {}) for name, tool in tools.items()
+                       if craft_adaptation.METADATA not in tool}
+            tool_names = set(schemas)
+            available = {name for name in tools if compatibility.get(name, {}).get('status') != 'unavailable'}
+            missing_tools = [name for name in required_tools if name not in available]
+            base['compatibility'] = compatibility
+            commands = {}
+            if list_cmd_tool in available:
+                declaration = tools[list_cmd_tool].get('inputSchema') or {}
+                options = {'schemas': True} if inventory and 'schemas' in declaration.get('properties', {}) else {}
+                commands = _command_catalog(client.call_tool(list_cmd_tool, options))
+                if not commands:
+                    base['error'] = f'{app_id} {list_cmd_tool}: empty or invalid native command catalog'
+            missing_commands = [cid for cid in required_commands if cid not in commands]
+            effects = {}
+            if inventory and app_id == 'filmcraft' and 'effects.list' in commands and 'command_run' in available:
+                try:
+                    effects = _effect_catalog(client.call_tool('command_run', {
+                        'id': 'effects.list', 'params': {'detail': True},
+                    }), filmcraft=True)
+                except (ValueError, RuntimeError, OSError) as exc:
+                    base['effect_catalog_error'] = str(exc)
+            if inventory and app_id == 'effectcraft' and 'list_effects' in tool_names:
+                try:
+                    effects = _effect_catalog(client.call_tool('list_effects', {}))
+                except (ValueError, RuntimeError, OSError) as exc:
+                    base['effect_catalog_error'] = str(exc)
+        if inventory:
+            base['inventory'] = {'tools': sorted(tool_names), 'tool_schemas': schemas,
+                                 'commands': dict(sorted(commands.items()))}
+            if Path(cli_path).is_file():
+                try:
+                    # Native tools/list is served by the CLI. Reserve an unused port to avoid touching an open editor.
+                    with socket.socket() as endpoint:
+                        endpoint.bind(('127.0.0.1', 0))
+                        port = str(endpoint.getsockname()[1])
+                        address = f'127.0.0.1:{port}' if app_id == 'filmcraft' else port
+                        with craft_rpc.CraftMcpClient([cli_path, 'mcp', '--bridge', address]) as bridge:
+                            declarations = bridge.list_tools()
+                            base['inventory']['bridge_tool_schemas'] = {
+                                t['name']: t.get('inputSchema', {}) for t in declarations if craft_adaptation.METADATA not in t
+                            }
+                            base['bridge_compatibility'] = bridge.compatibility
+                except (ValueError, RuntimeError, OSError) as exc:
+                    base['bridge_catalog_error'] = str(exc)
+                try:
+                    help_text = core.run([str(cli_path), '--help'], timeout=10)
+                    lines = (help_text.stdout + '\n' + help_text.stderr).splitlines()
+                    base['inventory']['cli_help'] = [line.strip() for line in lines if line.strip()]
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    base['cli_help_error'] = str(exc)
+            if effects:
+                base['inventory']['effects'] = dict(sorted(effects.items()))
         base['tool_count'] = len(tool_names)
-        base['command_count'] = len(command_ids)
+        base['command_count'] = len(commands)
         base['missing_tools'] = missing_tools
         base['missing_commands'] = missing_commands
-        base['contract_ok'] = not missing_tools and not missing_commands
+        base['contract_ok'] = not missing_tools and not missing_commands and not base['error']
         return base
     except (ValueError, RuntimeError, OSError) as exc:
         base['error'] = f'{app_id} MCP 契约检查失败: {exc}'
@@ -293,8 +483,22 @@ def _temp_cli_env(filmcraft_cli=None, effectcraft_cli=None):
                 os.environ[key] = orig
 
 
-def contract_check(*, out_dir=None, skip_e2e=False, filmcraft_cli=None, effectcraft_cli=None):
+def contract_check(*, out_dir=None, skip_e2e=False, filmcraft_cli=None, effectcraft_cli=None, inventory=False):
     """Verify real FilmCraft/EffectCraft MCP tools, required commands, and optional micro E2E build."""
+    previous = {}
+    for app, candidate, finder, list_tool in (
+        ('filmcraft', filmcraft_cli, filmcraft_backend.find_cli, 'command_list'),
+        ('effectcraft', effectcraft_cli, effectcraft_backend.find_cli, 'list_commands'),
+    ):
+        if candidate is not None:
+            try:
+                installed = finder()
+                if Path(installed).resolve() != Path(candidate).resolve():
+                    previous[app] = _probe_craft_contract(app, lambda: installed, {}, (list_tool,), list_tool, (), True)
+            except software_detection.CraftCliNotInstalled:
+                continue
+            except (OSError, RuntimeError, ValueError) as exc:
+                previous[app] = {'error': str(exc)}
     with _temp_cli_env(filmcraft_cli=filmcraft_cli, effectcraft_cli=effectcraft_cli):
         backends = software_detection.detect_backends()
         fc_res = _probe_craft_contract(
@@ -304,6 +508,7 @@ def contract_check(*, out_dir=None, skip_e2e=False, filmcraft_cli=None, effectcr
             FILMCRAFT_REQUIRED_TOOLS,
             'command_list',
             FILMCRAFT_REQUIRED_COMMANDS,
+            inventory or 'filmcraft' in previous,
         )
         ec_res = _probe_craft_contract(
             'effectcraft',
@@ -312,32 +517,163 @@ def contract_check(*, out_dir=None, skip_e2e=False, filmcraft_cli=None, effectcr
             EFFECTCRAFT_REQUIRED_TOOLS,
             'list_commands',
             EFFECTCRAFT_REQUIRED_COMMANDS,
+            inventory or 'effectcraft' in previous,
         )
+        for app, result in (('filmcraft', fc_res), ('effectcraft', ec_res)):
+            if app not in previous:
+                continue
+            old, new = previous[app].get('inventory'), result.get('inventory')
+            if old is not None and new is not None and previous[app]['contract_ok']:
+                result['changes_from_installed'] = {}
+                include_effects = old.get('effects') and new.get('effects')
+                areas = ['tool_schemas', 'commands']
+                if include_effects:
+                    areas.append('effects')
+                if old.get('bridge_tool_schemas') and new.get('bridge_tool_schemas'):
+                    areas.append('bridge_tool_schemas')
+                for key in areas:
+                    before, after = old[key], new[key]
+                    changes = {
+                        'added': sorted(after.keys() - before.keys()),
+                        'removed': sorted(before.keys() - after.keys()),
+                        'changed': sorted(k for k in before.keys() & after.keys() if before[k] != after[k]),
+                    }
+                    if key == 'effects':
+                        changes['details'] = {
+                            effect_id: {'installed': before.get(effect_id), 'candidate': after.get(effect_id)}
+                            for effect_id in sorted(changes['added'] + changes['removed'] + changes['changed'])
+                        }
+                    if key == 'commands' and changes['changed']:
+                        changes['details'] = {
+                            cid: {field: {'installed': before[cid].get(field), 'candidate': after[cid].get(field)}
+                                  for field in sorted(before[cid].keys() | after[cid].keys())
+                                  if before[cid].get(field) != after[cid].get(field)}
+                            for cid in changes['changed']
+                        }
+                    result['changes_from_installed'][key] = changes
+                if old.get('cli_help') and new.get('cli_help'):
+                    before_lines, after_lines = set(old['cli_help']), set(new['cli_help'])
+                    result['changes_from_installed']['cli_help'] = {
+                        'added': sorted(after_lines - before_lines), 'removed': sorted(before_lines - after_lines),
+                    }
+                # Keep previously reachable native operations available to existing Agent workflows.
+                changes = result['changes_from_installed']
+                routes = result.get('compatibility', {})
+                lost = {
+                    'tools': [name for name in changes['tool_schemas']['removed']
+                              if routes.get(name, {}).get('status') != 'adapted'],
+                    'commands': changes['commands']['removed'],
+                    'effects': changes.get('effects', {}).get('removed', []),
+                }
+                input_changes = {}
+                for cid in changes['commands']['changed']:
+                    breaking = _breaking_inputs(old['commands'][cid].get('schema'), new['commands'][cid].get('schema'))
+                    if breaking:
+                        input_changes[cid] = breaking
+                if input_changes:
+                    lost['command_parameters'] = input_changes
+                tool_inputs = _tool_input_changes(app, old['tool_schemas'], new['tool_schemas'], routes)
+                if tool_inputs:
+                    lost['tool_parameters'] = tool_inputs
+                if old.get('effects') and not new.get('effects'):
+                    lost['catalogs'] = ['effects.list' if app == 'filmcraft' else 'list_effects']
+                if 'bridge_tool_schemas' in changes:
+                    bridge_routes = result.get('bridge_compatibility', {})
+                    lost['bridge_tools'] = [name for name in changes['bridge_tool_schemas']['removed']
+                                            if bridge_routes.get(name, {}).get('status') != 'adapted']
+                    bridge_inputs = _tool_input_changes(app, old['bridge_tool_schemas'], new['bridge_tool_schemas'], bridge_routes)
+                    if bridge_inputs:
+                        lost['bridge_tool_parameters'] = bridge_inputs
+                elif old.get('bridge_tool_schemas'):
+                    lost.setdefault('catalogs', []).append('bridge tools/list')
+                if include_effects:
+                    removed_params = {}
+                    narrowed_params = {}
+                    for effect_id in changes['effects']['changed']:
+                        previous_effect, candidate_effect = old['effects'][effect_id], new['effects'][effect_id]
+                        removed = sorted(set(previous_effect.get('params', [])) - set(candidate_effect.get('params', [])))
+                        if removed:
+                            removed_params[effect_id] = removed
+                        narrowed = _narrowed_effect_parameters(previous_effect, candidate_effect)
+                        if narrowed:
+                            narrowed_params[effect_id] = narrowed
+                    if removed_params:
+                        lost['effect_parameters'] = removed_params
+                    if narrowed_params:
+                        lost['effect_constraints'] = narrowed_params
+                unresolved = {kind: names for kind, names in lost.items() if names}
+                if unresolved:
+                    result['requires_adaptation'] = unresolved
+                    result['contract_ok'] = False
+                if previous[app].get('compatibility') or result.get('compatibility'):
+                    result['compatibility_from_installed'] = {
+                        'installed': previous[app].get('compatibility', {}),
+                        'candidate': result.get('compatibility', {}),
+                    }
+            else:
+                reason = previous[app].get('error') or result.get('error') or f'{app} native command catalog unavailable'
+                result['comparison_error'] = f'Cannot compare {app} with the installed version: {reason}'
+                result['contract_ok'] = False
+            if not inventory:
+                result.pop('inventory', None)
         ff_info = backends['ffmpeg']
         contracts_ok = fc_res['contract_ok'] and ec_res['contract_ok']
 
         if skip_e2e:
             e2e_res = {'status': 'skipped', 'reason': '用户指定 --skip-e2e，跳过实机渲染回归。'}
-        elif not contracts_ok:
-            e2e_res = {'status': 'skipped', 'reason': 'MCP 契约检查未通过，已跳过实机渲染回归。'}
+        elif fc_res.get('error') or ec_res.get('error'):
+            e2e_res = {'status': 'skipped', 'reason': '原生 MCP 探测失败，无法建立组合回归环境。'}
         elif not ff_info.get('installed'):
             e2e_res = {'status': 'failed', 'error': '缺少 ffmpeg/ffprobe，无法执行实机渲染回归。'}
         else:
             try:
-                if out_dir is not None:
-                    work_dir = core.new_directory(out_dir)
-                    e2e_res = _run_micro_e2e(work_dir, output_kept=True)
-                else:
-                    with tempfile.TemporaryDirectory(prefix='openedit-contract-') as tmp:
-                        e2e_res = _run_micro_e2e(Path(tmp), output_kept=False)
+                from craft_agent_cases import verify
+                directory = (contextlib.nullcontext(core.new_directory(out_dir)) if out_dir is not None
+                             else tempfile.TemporaryDirectory(prefix='openedit-contract-'))
+                with directory as target:
+                    work_dir = Path(target)
+                    started = time.monotonic()
+                    try:
+                        e2e_res = _run_micro_e2e(work_dir, output_kept=out_dir is not None)
+                    except (ValueError, RuntimeError, OSError) as exc:
+                        e2e_res = {'status': 'failed', 'error': str(exc), 'output_kept': out_dir is not None}
+                    try:
+                        cases = verify(work_dir)
+                    except Exception as exc:
+                        cases = {'public_mcp': {'status': 'failed', 'error': str(exc) or type(exc).__name__}}
+                    e2e_res['agent_cases'] = cases
+                    e2e_res['elapsed_seconds'] = round(time.monotonic() - started, 3)
+                    errors = [f"{name}: {case.get('error') or 'See case evidence'}"
+                              for name, case in cases.items() if case['status'] == 'failed']
+                    if errors:
+                        if e2e_res.get('error'):
+                            errors.insert(0, e2e_res['error'])
+                        e2e_res.update(status='failed', error='\n'.join(errors))
             except (ValueError, RuntimeError, OSError) as exc:
                 e2e_res = {'status': 'failed', 'error': str(exc), 'output_kept': bool(out_dir)}
 
+        for backend, result in (('filmcraft', fc_res), ('effectcraft', ec_res)):
+            diff = result.get('changes_from_installed', {}).get('commands')
+            if diff is None:
+                continue
+            affected = set(diff['added'] + diff['changed'])
+            cases = e2e_res.get('agent_cases', {})
+            suite = cases.get(backend, {})
+            suite_status = suite.get('status', 'not_run')
+            if any(row.get('status') == 'failed' for name, row in cases.items() if name.startswith(backend + '-')):
+                suite_status = 'failed'
+            invoked = set(suite.get('command_coverage', {}).get('invoked_by_native_cases', []))
+            confirmed = affected & invoked if suite_status == 'passed' else set()
+            result['command_change_verification'] = {
+                'suite_status': suite_status,
+                'invoked_in_passing_suite': sorted(confirmed),
+                'without_passing_direct_case': sorted(affected - confirmed),
+            }
         e2e_ok = True if skip_e2e else (e2e_res.get('status') == 'passed')
         warnings = [item['warning'] for item in (fc_res, ec_res) if item.get('warning')]
         return {
             'status': 'passed' if (contracts_ok and e2e_ok) else 'failed',
-            'e2e_executed': not skip_e2e,
+            'e2e_executed': 'agent_cases' in e2e_res,
             'filmcraft': fc_res,
             'effectcraft': ec_res,
             'ffmpeg': {
@@ -415,7 +751,9 @@ def _github_json(repo, endpoint, *, timeout):
                 if resp.headers.get('Content-Encoding') == 'gzip':
                     payload = gzip.decompress(payload)
             return json.loads(payload.decode('utf-8'))
-        except (IncompleteRead, EOFError) as exc:
+        except (IncompleteRead, EOFError, ssl.SSLEOFError, urllib.error.URLError) as exc:
+            if isinstance(exc, urllib.error.URLError) and not isinstance(exc.reason, ssl.SSLEOFError):
+                raise
             if attempt:
                 raise OSError(f'Incomplete GitHub response for {repo}/{endpoint}') from exc
 
@@ -618,7 +956,39 @@ def upstream_check(*, state_path=None, save_state=False, timeout=15):
 def _adapter_fingerprint():
     scripts_dir = Path(__file__).resolve().parent
     digest = hashlib.sha256()
-    for name in ('craft_rpc.py', 'effectcraft_backend.py', 'filmcraft_backend.py'):
+    for name in ('craft_rpc.py', 'craft_adaptation.py', 'effectcraft_backend.py', 'filmcraft_backend.py', 'craft_tools.py',
+                 'craft_agent_cases.py', 'craft_bridge_cases.py', 'filmcraft_native_cases.py', 'filmcraft_script_cases.py',
+                 'effectcraft_native_cases.py', 'ec_camera_rig_cases.py', 'ec_camera_solve_cases.py',
+                 'ec_camera_commands_cases.py', 'ec_mask_edge_cases.py', 'ec_roto_classic_cases.py',
+                 'ec_mask_tracking_cases.py', 'ec_timeline_interchange_cases.py', 'ec_content_fill_cases.py',
+                 'ec_expression_cases.py', 'ec_track_matte_cases.py', 'craft_scene_cases.py',
+                 'ec_video_data_cases.py', 'ec_autosave_session_cases.py', 'ec_model_cases.py', 'ec_comp_from_selection_cases.py',
+                 'ec_save_current_preview_cases.py',
+                 'ec_tracking_cases.py', 'ec_lottie_cases.py', 'ec_media_cases.py', 'ec_autotrace_cases.py',
+                 'ec_frameblend_cases.py', 'ec_marker_cases.py', 'ec_anim_preset_cases.py', 'filmcraft_caption_cases.py',
+                 'caption_review.py', 'captions.py', 'filmcraft_caption_export.py', 'timeline_edit.py',
+                 'fc_embedded_captions.py', 'fc_embedded_caption_cases.py', 'filmcraft_marker_cases.py',
+                 'filmcraft_bin_cases.py', 'fc_speed_cases.py', 'fc_mask_cases.py', 'fc_mixer_routing_cases.py', 'ec_audio_keys_cases.py',
+                 'ec_key_group_cases.py', 'ec_key_assist_cases.py', 'fc_color_cases.py', 'fc_transcript.py',
+                 'fc_transcript_cases.py', 'fc_essential_sound_cases.py', 'fc_export_queue_cases.py',
+                 'runtime_core.py', 'media_prep.py', 'transcribe.py',
+                 'craft_cli.py', 'craft_cli_cases.py', 'fc_video_effect_cases.py', 'fc_audio_effect_cases.py',
+                 'fc_transition_cases.py', 'resume_export.py', 'upstream_guard.py', '../fixtures/two-layers.pcraft',
+                 'craft_stdio.py', 'craft_session_cases.py', 'multicam_preview.py', 'fc_multicam_cases.py',
+                 'fc_media_cases.py', 'fc_project_manager_cases.py', 'fc_project_template_cases.py', 'fc_trim_cases.py',
+                 'fc_advanced_trim_cases.py', 'fc_subclip_cases.py', 'fc_audio_channel_cases.py', 'fc_music_remix_cases.py',
+                 'fc_clip_sync_cases.py', 'fc_assemble_cases.py', 'fc_autosave_session_cases.py', 'fc_search_bin_cases.py',
+                 'fc_simplify_cases.py', 'fc_interpret_cases.py', 'fc_frame_match_cases.py', 'fc_duplicate_frame_cases.py',
+                 'fc_interchange_cases.py', 'fc_offline_placeholder_cases.py', 'fc_render_preview_cases.py',
+                 'fc_captioned_subsequence.py', 'fc_captioned_subsequence_cases.py',
+                 'effectcraft_text_cases.py',
+                 'ec_render_queue_cases.py', 'ec_style_cases.py', 'ec_project_cleanup_cases.py',
+                 'ec_footage_replace_cases.py', 'ec_footage_audio_cases.py', 'ec_render_modules_cases.py',
+                 'effectcraft_layout.py', 'ec_layout_cases.py', 'ec_layer_timing_cases.py', 'ec_puppet_cases.py',
+                 'ec_paint_cases.py', 'ec_essential_cases.py', 'fc_graphics_layout_cases.py', 'fc_graphics_text_cases.py',
+                 'fc_sequence_nesting_cases.py', 'fc_targeting_cases.py', 'ec_precomp_cases.py', 'ec_canvas_cases.py', 'ec_effect_stack_cases.py',
+                 'composition_graph.jsx', '../../craft_sessions.py', '../../filmcraft_recovery.py',
+                 '../../software_backends.py', '../../api.py', '../../mcp_server.py', '../../jobs.py'):
         path = scripts_dir / name
         digest.update(f'{name}:{file_hash.sha256(path)}\n'.encode('utf-8'))
     return digest.hexdigest()
@@ -818,8 +1188,14 @@ def _summarize_contract_failure(app_id, report):
         'missing_tools': app_rep.get('missing_tools', []),
         'missing_commands': app_rep.get('missing_commands', []),
         'app_error': app_rep.get('error'),
+        'comparison_error': app_rep.get('comparison_error'),
         'e2e_status': e2e_rep.get('status'),
         'e2e_error': e2e_rep.get('error'),
+        'changes_from_installed': app_rep.get('changes_from_installed'),
+        'command_change_verification': app_rep.get('command_change_verification'),
+        'compatibility': app_rep.get('compatibility', {}),
+        'compatibility_from_installed': app_rep.get('compatibility_from_installed'),
+        'requires_adaptation': app_rep.get('requires_adaptation', {}),
     }
 
 
@@ -1098,13 +1474,56 @@ def _run_upstream_upgrade(*, tools_root, custom_tools, resolved_state, min_age_h
                         'adapter_fingerprint': fingerprint,
                         'zip_sha256': st['sha256'],
                         'cli_version_output': installed_ver,
+                        'changes_from_installed': report.get(app_id, {}).get('changes_from_installed'),
+                        'command_change_verification': report.get(app_id, {}).get('command_change_verification'),
+                        'compatibility': report.get(app_id, {}).get('compatibility', {}),
+                        'compatibility_from_installed': report.get(app_id, {}).get('compatibility_from_installed'),
+                        'agent_cases': (report.get('e2e') or {}).get('agent_cases', {}).get(app_id),
+                        'cli_cases': (report.get('e2e') or {}).get('agent_cases', {}).get('craft-cli'),
+                        'bridge_cases': (report.get('e2e') or {}).get('agent_cases', {}).get('desktop_bridge_protocol'),
+                        'interactive_sessions': (report.get('e2e') or {}).get('agent_cases', {})
+                            .get('interactive-sessions', {}).get('backends', {}).get(app_id),
                     }
+                    if app_id == 'filmcraft':
+                        verified_versions[app_id]['sequence_nesting'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-sequence-nesting')
+                        verified_versions[app_id]['graphics_text'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-graphics-text')
+                        verified_versions[app_id]['track_targeting'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-targeting')
+                        verified_versions[app_id]['clip_timing'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-clip-timing')
+                        verified_versions[app_id]['masks'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-masks')
+                        verified_versions[app_id]['export_queue'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-export-queue')
+                        verified_versions[app_id]['essential_sound'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-essential-sound')
+                        verified_versions[app_id]['mixer_routing'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-mixer-routing')
+                        verified_versions[app_id]['color'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-color')
+                        verified_versions[app_id]['transcript'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-transcript')
+                        verified_versions[app_id]['effect_cases'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-effects')
+                        verified_versions[app_id]['multicam'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-multicam')
+                        verified_versions[app_id]['media_relink'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-media')
+                        verified_versions[app_id]['trim_monitor'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-trim')
+                        verified_versions[app_id]['graphics_layout'] = (report.get('e2e') or {}).get('agent_cases', {}).get('filmcraft-graphics-layout')
+                    else:
+                        verified_versions[app_id]['point_tracking'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-point-tracking')
+                        verified_versions[app_id]['camera_rig'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-camera-rig')
+                        verified_versions[app_id]['focus_target'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-focus-target')
+                        verified_versions[app_id]['mask_edges'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-mask-edges')
+                        verified_versions[app_id]['puppet'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-puppet')
+                        verified_versions[app_id]['paint'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-paint')
+                        verified_versions[app_id]['essential'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-essential')
+                        verified_versions[app_id]['layer_styles'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-layer-styles')
+                        verified_versions[app_id]['layer_layout'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-layout')
+                        verified_versions[app_id]['layer_timing'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-layer-timing')
+                        verified_versions[app_id]['precompose'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-precompose')
+                        verified_versions[app_id]['canvas'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-canvas')
+                        verified_versions[app_id]['effect_stack'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-effect-stack')
+                        verified_versions[app_id]['audio_keys'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-audio-keys')
+                        verified_versions[app_id]['key_groups'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-key-groups')
+                        verified_versions[app_id]['key_assistants'] = (report.get('e2e') or {}).get('agent_cases', {}).get('effectcraft-key-assistants')
                     failed_versions.pop(app_id, None)
                     apps[app_id].update({
                         'action': 'upgraded',
                         'installed_path': new_cli,
                         'zip_sha256': st['sha256'],
                         'contract_e2e_seconds': (report.get('e2e') or {}).get('elapsed_seconds'),
+                        'compatibility': report.get(app_id, {}).get('compatibility', {}),
                         'kept_versions': kept,
                         'removed_versions': removed,
                     })

@@ -126,7 +126,7 @@ def capabilities(query=None, live=False):
             'editing': 'Multi-track V/A timeline, ripple/insert/overwrite, transitions (Cross Dissolve, wipes, etc.), speed/reverse, camera_motion AE Graph-Editor curve & cross-cut momentum compiler',
             'color_grading': 'Lumetri exposure/contrast/saturation/curves (Luma + RGB)/wheels/HSL/3D LUT',
             'blend_modes_and_effects': '26 blend modes, motion position/scale/rotation/opacity/interpolation, 90+ effects',
-            'text_and_captions': 'graphics.newText + graphics.setCharStyle (multi-color highlights, stroke, background, shadow, CJK Noto Sans SC/Microsoft YaHei) + SRT/Subtitle tracks',
+            'text_and_captions': 'Graphical text and highlights, native subtitle tracks, caption review and per-track SRT/WebVTT/TTML delivery via caption-export',
             'audio_and_interchange': 'Multi-track volume/keyframes/EBU R128 loudness, OTIO / FCPXML / FCP7 XML / AAF / EDL',
             'export': 'H.264/HEVC/ProRes/AAC, optional GPU & NVENC hardware encoding',
         },
@@ -134,6 +134,7 @@ def capabilities(query=None, live=False):
             'project_format': '.ecproj (plaintext JSON)',
             'features': '308 effects, 9 layer styles, shape/solid/text/footage layers, CJK fonts, text animators, masks, expressions, 3D camera/lights, motion blur, timeRemap & footage timing, AE-style JS scripting',
             'overlay_recipes': sorted(overlay_recipes.RECIPES),
+            'project_reuse': 'Select a saved .ecproj composition for transparent preview, overlay rendering and timeline compilation; declare track mattes between named layers',
             'alpha_overlay_export': 'ProRes 4444 RGBA (.mov, yuva444p12le) -> direct composite onto FilmCraft V2+',
             'caveat': 'WebM VP9 default CLI export drops alpha; ProRes 4444 (.mov) is locked as the verified alpha interchange',
         },
@@ -190,6 +191,7 @@ def capabilities(query=None, live=False):
                     caps['live_probe']['filmcraft_commands'] = fc.call_tool('command_list', {'filter': query})
                 with craft_rpc.CraftMcpClient([ec_cli, 'mcp']) as ec:
                     caps['live_probe']['effectcraft_effects'] = ec.call_tool('list_effects', {'filter': query, 'compact': True})
+                    caps['live_probe']['effectcraft_commands'] = ec.call_tool('list_commands', {'filter': query})
             else:
                 report = upstream_guard.contract_check(skip_e2e=True)
                 caps['live_probe']['contracts'] = {name: report[name] for name in ('filmcraft', 'effectcraft')}
@@ -247,7 +249,7 @@ def main(argv=None):
     sub.add_parser('doctor', help='Diagnose local open-source FilmCraft, EffectCraft, FFmpeg, GPU, and AI deps')
 
     c_cap = sub.add_parser('capabilities', help='Describe open-source capabilities and optionally filter live commands')
-    c_cap.add_argument('--query', help='Filter live FilmCraft commands and EffectCraft effects')
+    c_cap.add_argument('--query', help='Filter live FilmCraft commands, EffectCraft commands and effects')
     c_cap.add_argument('--live', action='store_true', help='Query live CLI/MCP backends')
 
     c_insp = sub.add_parser('inspect', help='Probe local media file/folder, extract sample frames, and optionally triage framing/contact sheet')
@@ -263,7 +265,8 @@ def main(argv=None):
     c_ref.add_argument('--out', required=True)
     c_ref.add_argument('--start', type=float, default=0.0)
     c_ref.add_argument('--duration', type=float)
-    c_ref.add_argument('--detector', choices=('ffmpeg', 'pyscenedetect'), default='ffmpeg')
+    c_ref.add_argument('--detector', choices=('ffmpeg', 'pyscenedetect', 'adaptive'), default='ffmpeg')
+    c_ref.add_argument('--adaptive-threshold', type=float)
     c_ref.add_argument('--threshold', type=float, default=None)
     c_ref.add_argument('--content-threshold', type=float, default=None)
     c_ref.add_argument('--min-scene-seconds', type=float, default=None)
@@ -295,11 +298,12 @@ def main(argv=None):
     c_build.add_argument('--export-fcpxml', help='Optional FCPXML interchange output path')
     c_build.add_argument('--no-overlay-cache', action='store_true', help='Disable EffectCraft overlay cache')
 
-    c_prev = sub.add_parser('preview', help='Render PNG review frames from an existing .fcproj')
+    c_prev = sub.add_parser('preview', help='Render PNG review frames from a saved FilmCraft sequence or EffectCraft composition')
     c_prev.add_argument('--project', required=True)
     c_prev.add_argument('--out', required=True)
     c_prev.add_argument('--times', type=float, nargs='+', required=True)
     c_prev.add_argument('--max-side', type=int, default=0)
+    c_prev.add_argument('--comp', help='EffectCraft composition name (default active composition)')
 
     c_exp = sub.add_parser('export', help='Export an existing .fcproj and run strict FFmpeg decode verification')
     c_exp.add_argument('--project', required=True)
@@ -317,6 +321,7 @@ def main(argv=None):
     c_ov.add_argument('--spec', required=True, help='JSON file path or inline JSON string')
     c_ov.add_argument('--out', required=True)
     c_ov.add_argument('--no-video', action='store_true')
+    c_ov.add_argument('--preview-time', type=float, help='Time in seconds within the overlay for its RGBA preview')
     c_ov.add_argument('--gpu', action='store_true')
     c_ov.add_argument('--resolution', choices=('full', 'half', 'third', 'quarter'), default='full')
     c_ov.add_argument('--quality', choices=('best', 'draft'), default='best')
@@ -337,8 +342,11 @@ def main(argv=None):
     c_cc = sub.add_parser('contract-check', help='Verify live Craft MCP contracts and micro E2E strict-decode build')
     c_cc.add_argument('--out', help='Optional new directory to retain regression build artifacts')
     c_cc.add_argument('--skip-e2e', action='store_true', help='Skip micro E2E render and check MCP contracts only')
+    c_cc.add_argument('--inventory', action='store_true', help='Include the installed native tool and command catalogs')
+    c_cc.add_argument('--report', help='Write the complete check and inventory to a new JSON file and return its path')
 
-    c_uc = sub.add_parser('upstream-check', help='Read-only check of upstream FilmCraft/EffectCraft releases')
+    c_uc = sub.add_parser('upstream-check', help='Review upstream component releases, model files and workbench compatibility')
+    c_uc.add_argument('--components', nargs='+', choices=('craft', 'ffmpeg', 'hyperframes', 'scenes', 'models'), default=['craft'])
     c_uc.add_argument('--review-dir', help='Directory for persistent change assessments and validation receipts')
     c_uc.add_argument('--verify-pair', action='store_true', help='Stage official candidates and compare real renders in review directory')
     c_uc.add_argument('--state', help='Optional JSON state file for previously seen upstream tags')
@@ -372,6 +380,7 @@ def main(argv=None):
             result = media_prep.extract_reference(
                 args.input, args.out, start=args.start, duration=args.duration,
                 detector=args.detector, threshold=args.threshold,
+                adaptive_threshold=args.adaptive_threshold,
                 content_threshold=args.content_threshold, min_scene_seconds=args.min_scene_seconds,
                 max_frames=args.max_frames,
             )
@@ -392,7 +401,12 @@ def main(argv=None):
                            export_otio=args.export_otio, export_fcpxml=args.export_fcpxml,
                            use_overlay_cache=not args.no_overlay_cache)
         elif args.action == 'preview':
-            result = filmcraft_backend.preview_project(args.project, args.out, args.times, max_side=args.max_side)
+            if Path(args.project).suffix.lower() == '.ecproj':
+                result = effectcraft_backend.preview_project(args.project, args.out, args.times, max_side=args.max_side, comp=args.comp)
+            elif args.comp is not None:
+                raise ValueError('--comp requires an EffectCraft project')
+            else:
+                result = filmcraft_backend.preview_project(args.project, args.out, args.times, max_side=args.max_side)
         elif args.action == 'export':
             result = filmcraft_backend.export_project(args.project, args.out, fmt=args.fmt, crf=args.crf,
                                                       hardware_encoding=args.hardware_encoding,
@@ -405,13 +419,17 @@ def main(argv=None):
             spec_cand = Path(args.spec)
             spec_base = spec_cand.resolve().parent if spec_cand.is_file() else Path.cwd()
             ov_backend = spec.get('backend', 'effectcraft')
+            if args.preview_time is not None:
+                core.number(args.preview_time, '--preview-time', 0)
+                if 'duration' in spec and args.preview_time >= core.number(spec['duration'], 'overlay.duration', 0):
+                    raise ValueError('--preview-time must be earlier than the overlay duration')
             if ov_backend not in ('effectcraft', 'hyperframes'):
                 raise ValueError('overlay.backend must be effectcraft or hyperframes')
             if ov_backend == 'hyperframes':
                 result = hyperframes_backend.build_overlay(
                     spec, args.out, render_video=not args.no_video, gpu=args.gpu,
                     resolution=args.resolution, quality=args.quality, draft=args.draft,
-                    use_cache=not args.no_cache, base_dir=spec_base,
+                    use_cache=not args.no_cache, base_dir=spec_base, preview_time=args.preview_time,
                 )
             else:
                 for bad_key in sorted(hyperframes_backend.HYPERFRAMES_ONLY_KEYS & set(spec)):
@@ -419,7 +437,7 @@ def main(argv=None):
                 result = effectcraft_backend.build_overlay(
                     spec, args.out, render_video=not args.no_video, gpu=args.gpu,
                     resolution=args.resolution, quality=args.quality, draft=args.draft,
-                    use_cache=not args.no_cache,
+                    use_cache=not args.no_cache, preview_time=args.preview_time, base_dir=spec_base,
                 )
         elif args.action == 'filmcraft-exec':
             cmds = _load_json_spec(args.commands)
@@ -429,18 +447,43 @@ def main(argv=None):
             script_code = Path(args.script).read_text(encoding='utf-8') if args.script and Path(args.script).is_file() else args.script
             result = effectcraft_backend.exec_commands(cmds, project=args.project, save_as=args.save_as, script=script_code)
         elif args.action == 'contract-check':
-            result = upstream_guard.contract_check(out_dir=args.out, skip_e2e=args.skip_e2e)
+            report_path = Path(args.report).resolve() if args.report else None
+            if report_path and (report_path.exists() or not report_path.parent.is_dir()):
+                raise ValueError(f'Report must be a new file in an existing directory: {report_path}')
+            result = upstream_guard.contract_check(out_dir=args.out, skip_e2e=args.skip_e2e, inventory=args.inventory)
             if result.get('status') != 'passed':
                 exit_code = 1
+            if report_path:
+                from tempfile import TemporaryDirectory
+                from resume_export import publish
+                with TemporaryDirectory(dir=report_path.parent) as temp:
+                    staged = Path(temp) / 'report.json'
+                    staged.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+                    publish(staged, report_path)
+                result = {'status': result['status'], 'report': str(report_path),
+                          'e2e_status': result['e2e']['status'], 'e2e_error': result['e2e'].get('error')}
         elif args.action == 'upstream-check':
             if args.verify_pair and not args.review_dir:
                 raise ValueError('--verify-pair requires --review-dir')
-            result = upstream_guard.upstream_check(state_path=args.state, save_state=args.save_state, timeout=args.timeout)
-            if args.review_dir:
-                import craft_review
-                result['review'] = craft_review.review(result, args.review_dir, verify=args.verify_pair, timeout=args.timeout)
-            if result.get('status') == 'failed' or (args.review_dir and result['review']['status'] != 'passed'):
-                exit_code = 1
+            if 'craft' in args.components:
+                result = upstream_guard.upstream_check(state_path=args.state, save_state=args.save_state, timeout=args.timeout)
+                if args.review_dir:
+                    import craft_review
+                    result['review'] = craft_review.review(result, args.review_dir, verify=args.verify_pair, timeout=args.timeout)
+                if result.get('status') == 'failed' or (args.review_dir and result['review']['status'] != 'passed'):
+                    exit_code = 1
+            else:
+                if args.verify_pair or args.state or args.save_state:
+                    raise ValueError('--verify-pair, --state and --save-state require the craft component')
+                result = {'status': 'ok'}
+            groups = [name for name in args.components if name != 'craft']
+            if groups:
+                import component_review
+                report = component_review.scan(groups, args.review_dir, args.timeout)
+                result['component_review'] = report
+                if report['status'] != 'passed':
+                    result['status'] = 'failed'
+                    exit_code = 1
         else:
             result = upstream_guard.upstream_upgrade(
                 review_dir=args.review_dir, rollback=args.rollback,

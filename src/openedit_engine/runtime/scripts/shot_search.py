@@ -37,7 +37,7 @@ def _find_siglip2_files(bundle_dir):
     return (v_fp16 or vis)[0], (t_fp16 or txt)[0], tok
 
 
-def _detect_shots(video_path, *, detector='auto', stride=1.0):
+def _detect_shots(video_path, *, detector='auto', stride=1.0, adaptive_threshold=3.0):
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise ValueError(f'Failed to open video: {video_path}')
@@ -51,19 +51,24 @@ def _detect_shots(video_path, *, detector='auto', stride=1.0):
         cap.release()
 
     shots = []
-    if detector in ('auto', 'pyscenedetect'):
+    if detector in ('auto', 'pyscenedetect', 'adaptive'):
         try:
             _, open_video, SceneManager, ContentDetector = media_prep._load_pyscenedetect()
 
             vid = open_video(str(video_path))
             try:
                 mgr = SceneManager()
-                mgr.add_detector(ContentDetector(threshold=26.0, min_scene_len=max(1, int(round(0.35 * fps)))))
+                min_scene_len = max(1, int(round(0.35 * fps)))
+                if detector == 'adaptive':
+                    from scenedetect import AdaptiveDetector
+                    mgr.add_detector(AdaptiveDetector(adaptive_threshold=adaptive_threshold, min_scene_len=min_scene_len))
+                else:
+                    mgr.add_detector(ContentDetector(threshold=26.0, min_scene_len=min_scene_len))
                 mgr.detect_scenes(vid, show_progress=False)
                 scene_list = mgr.get_scene_list()
                 for st_tc, en_tc in scene_list:
-                    a = round(float(st_tc.get_seconds()), 4)
-                    b = round(float(en_tc.get_seconds()), 4)
+                    a = round(float(st_tc.seconds), 4)
+                    b = round(float(en_tc.seconds), 4)
                     if b > a + 0.05:
                         shots.append((a, b))
             finally:
@@ -72,6 +77,8 @@ def _detect_shots(video_path, *, detector='auto', stride=1.0):
                     cap_inner.release()
                 del vid
         except Exception:
+            if detector != 'auto':
+                raise
             shots = []
 
     if not shots:
@@ -154,6 +161,7 @@ def run_shot_search(args):
     if not 1 <= top_k <= 50:
         raise ValueError(f'--top-k must be in [1, 50], got {top_k}')
     stride = core.number(args.stride, 'stride', 0.2, 30.0)
+    adaptive_threshold = core.number(args.adaptive_threshold, 'adaptive_threshold', 0.1, 255.0)
 
     out_cand = Path(args.out).resolve()
     if out_cand.exists() or out_cand.is_symlink():
@@ -177,7 +185,10 @@ def run_shot_search(args):
 
     cache_dir = _cache_root(args.index_cache)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    lib_key = hashlib.sha256(f'{src}|{backend}|{args.detector}|{stride:.4f}'.encode('utf-8')).hexdigest()[:16]
+    detector_key = f'{args.detector}|{stride:.4f}'
+    if args.detector == 'adaptive':
+        detector_key += f'|a{adaptive_threshold:.4f}'
+    lib_key = hashlib.sha256(f'{src}|{backend}|{detector_key}'.encode('utf-8')).hexdigest()[:16]
     meta_path = cache_dir / f'{lib_key}.json'
     vecs_path = cache_dir / f'{lib_key}.npz'
 
@@ -255,7 +266,7 @@ def run_shot_search(args):
             continue
 
         cache_misses += 1
-        ranges, _, fps = _detect_shots(vid, detector=args.detector, stride=stride)
+        ranges, _, fps = _detect_shots(vid, detector=args.detector, stride=stride, adaptive_threshold=adaptive_threshold)
         cap = cv2.VideoCapture(str(vid))
         if not cap.isOpened():
             raise ValueError(f'Failed to open video for keyframes: {vid}')
@@ -388,7 +399,8 @@ def main(argv=None):
     parser.add_argument('--out', required=True, help='New output directory for shot-search-report.json and thumbnails')
     parser.add_argument('--top-k', type=int, default=8, help='Number of top matching shots in [1, 50] (default 8)')
     parser.add_argument('--stride', type=float, default=1.0, help='Uniform sampling stride seconds when no cuts exist (default 1.0)')
-    parser.add_argument('--detector', choices=('auto', 'pyscenedetect', 'stride'), default='auto')
+    parser.add_argument('--detector', choices=('auto', 'pyscenedetect', 'adaptive', 'stride'), default='auto')
+    parser.add_argument('--adaptive-threshold', type=float, default=3.0, help='AdaptiveDetector rolling-average threshold when --detector adaptive (default 3.0)')
     parser.add_argument('--index-cache', default=None, help='External directory to cache shot embeddings')
     parser.add_argument('--backend', choices=('auto', 'siglip2', 'histogram'), default='auto')
     parser.add_argument('--gpu', action='store_true', help='Enable CUDA GPU inference when available')

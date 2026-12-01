@@ -1,9 +1,12 @@
 """Restartable FilmCraft H.264 delivery using frame-aligned ProRes checkpoints."""
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
+import time
 
 import craft_rpc
 import file_hash
@@ -63,6 +66,48 @@ def publish(pending, final):
         pending.unlink()
 
 
+def render_checkpoint(cli, project, pending, options):
+    command = [cli, '--compact', '--project', project, 'export', pending, *options]
+    if os.name != 'nt':
+        core.run(command, timeout=7200)
+        return
+    # On Windows FC can acknowledge a finished export and linger during process
+    # teardown. Only release it after its final receipt identifies the entire file.
+    with tempfile.NamedTemporaryFile() as out, tempfile.TemporaryFile() as err:
+        # Use independent file offsets and Windows delete-on-close semantics.
+        # Child handles may outlive the process after cancellation.
+        fd = os.open(out.name, os.O_RDONLY | os.O_BINARY | os.O_TEMPORARY)
+        with os.fdopen(fd, 'rb') as reader:
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                       creationflags=subprocess.CREATE_NO_WINDOW)
+            try:
+                deadline = time.monotonic() + 7200
+                while process.poll() is None:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError('FilmCraft checkpoint export timed out')
+                    reader.seek(0)
+                    raw = reader.read()
+                    if raw.endswith(b'\n'):
+                        receipt = json.loads(raw)
+                        result = receipt.get('result', {})
+                        if (receipt.get('offlineMedia') == [] and result.get('bytes', 0) > 0
+                                and Path(result.get('path', '')).resolve() == pending
+                                and pending.is_file() and pending.stat().st_size == result['bytes']):
+                            try:
+                                process.wait(timeout=1)
+                            except subprocess.TimeoutExpired:
+                                return
+                            break
+                    time.sleep(.1)
+                if process.returncode:
+                    err.seek(0)
+                    raise ValueError(f'FilmCraft checkpoint export failed: {err.read()[-2000:].decode(errors="replace")}')
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+
+
 def export(args):
     project = Path(args.project).resolve(strict=True)
     work = Path(args.work).resolve()
@@ -101,7 +146,6 @@ def export(args):
         rate = seq['settings']['frame_rate']
         step = rate['den'] / rate['num']
         reused, rendered = [], []
-        prefix = [cli, '--project', project, 'export']
 
         def checkpoint(name, options, expected=None):
             target = work / name
@@ -110,7 +154,7 @@ def export(args):
                 return
             pending = work / ('.partial' + target.suffix)
             pending.unlink(missing_ok=True)
-            core.run([*prefix, pending, *options], timeout=7200)
+            render_checkpoint(cli, project, pending, options)
             if expected is not None and frame_count(pending) != expected:
                 raise ValueError(f'{name}: FilmCraft returned an unexpected number of frames')
             core.run([ffmpeg, '-v', 'error', '-xerror', '-i', pending, '-f', 'null', '-'], timeout=7200)

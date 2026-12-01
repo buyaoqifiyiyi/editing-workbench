@@ -189,7 +189,7 @@ def word_cues(segments, duration):
     return cues
 
 
-def run_transcription(args):
+def run_transcription(args, *, allow_segment_fallback=False):
     source = Path(os.path.expanduser(os.path.expandvars(args.input))).resolve()
     if not source.is_file():
         raise ValueError(f'Input media is not a file: {source}')
@@ -210,12 +210,19 @@ def run_transcription(args):
     want_words = getattr(args, 'word_timestamps', False)
     if type(want_words) is not bool:
         raise ValueError('--word-timestamps must be a boolean')
+    task = getattr(args, 'task', 'transcribe')
+    if task not in ('transcribe', 'translate'):
+        raise ValueError('--task must be transcribe or translate')
+    if task == 'translate' and want_words:
+        raise ValueError('English translation uses segment timestamps. Omit --word-timestamps.')
     source_hash = sha256(source) if want_words else None
 
     model_dir = resolve_model(args.model)
     files = model_files(model_dir)
     model_bin = model_dir / 'model.bin'
     model, load_seconds = load_model(model_dir, compute_type, args.threads, device=actual_device)
+    if task == 'translate' and model.supported_languages == ['en']:
+        raise ValueError('English translation requires a multilingual Whisper model, such as faster-whisper-base')
 
     audio = decode(source)
     seconds = audio.shape[0] / RATE
@@ -228,12 +235,17 @@ def run_transcription(args):
 
     language = None if args.language == 'auto' else args.language
     started = time.perf_counter()
-    iterator, info = model.transcribe(audio, language=language, beam_size=args.beam_size,
+    iterator, info = model.transcribe(audio, language=language, task=task, beam_size=args.beam_size,
                                       vad_filter=not args.no_vad, condition_on_previous_text=True,
                                       word_timestamps=want_words)
     segments = []
     for segment in iterator:
-        item = {'id': len(segments), 'start': round(segment.start, 3), 'end': round(segment.end, 3),
+        start, end = round(segment.start, 3), round(segment.end, 3)
+        if task == 'translate':
+            start, end = max(0.0, start), min(end, round(audio.shape[0] / RATE, 3))
+            if end <= start:
+                continue
+        item = {'id': len(segments), 'start': start, 'end': end,
                 'text': segment.text, 'avg_logprob': round(segment.avg_logprob, 4),
                 'no_speech_prob': round(segment.no_speech_prob, 4),
                 'compression_ratio': round(segment.compression_ratio, 4)}
@@ -243,9 +255,20 @@ def run_transcription(args):
         segments.append(item)
     infer_seconds = time.perf_counter() - started
     text_all = ''.join(segment['text'] for segment in segments).strip()
-    words = word_cues(segments, round(audio.shape[0] / RATE, 3)) if want_words else []
+    words = []
+    word_timing_warning = None
+    if want_words:
+        try:
+            words = word_cues(segments, round(audio.shape[0] / RATE, 3))
+        except ValueError as error:
+            if not allow_segment_fallback:
+                raise
+            word_timing_warning = str(error)
+            for segment in segments:
+                del segment['words']
     if want_words and sha256(source) != source_hash:
         raise ValueError('Source changed during word transcription; no transcript will be delivered')
+    has_word_timings = want_words and word_timing_warning is None
 
     out.mkdir(parents=True)
     (out / 'transcript.json').write_text(json.dumps({'segments': segments, 'textAll': text_all},
@@ -273,11 +296,12 @@ def run_transcription(args):
                   'seconds': round(audio.shape[0] / RATE, 3),
                   'decode_path': 'ffmpeg 16 kHz mono PCM16, then stdlib wave + numpy (PyAV is bypassed: '
                                  'av 19.0.1 rejects the metadata_errors keyword faster-whisper passes)'},
-        'params': {'language': args.language, 'beam_size': args.beam_size, 'vad_filter': not args.no_vad,
+        'params': {'language': args.language, 'task': task, 'beam_size': args.beam_size, 'vad_filter': not args.no_vad,
                    'device': actual_device, 'compute_type': compute_type, 'threads': args.threads,
-                   'condition_on_previous_text': True, 'word_timestamps': want_words,
-                   'level': 'word' if want_words else 'segment'},
+                   'condition_on_previous_text': True, 'word_timestamps': has_word_timings,
+                   'level': 'word' if has_word_timings else 'segment'},
         'info': {'language': info.language, 'language_probability': round(info.language_probability, 6),
+                 **({'target_language': 'en'} if task == 'translate' else {}),
                  'duration': round(info.duration, 3),
                  'duration_after_vad': round(float(getattr(info, 'duration_after_vad', 0.0) or 0.0), 3)},
         'stats': {'segment_count': len(segments), 'chars': len(text_all),
@@ -292,14 +316,17 @@ def run_transcription(args):
             f'{actual_device.upper()} {compute_type} execution; weights and faster-whisper are caller-supplied and never downloaded here.',
             'Segment text is machine output: no human correction, no punctuation or wording cleanup.',
             ('Word intervals are model alignment estimates, not forced alignment or guaranteed character timing; zero/overlapping words are refused.'
-             if want_words else 'Timings are the model\'s segment boundaries, not word-level alignment (word_timestamps=False).'),
+             if has_word_timings else 'Timings are the model\'s segment boundaries.'),
             'Set --no-vad to keep non-speech regions; with VAD on, silent stretches produce no cues at all.',
             'files lists the artifacts written beside the report; transcript-report.json itself is not listed.',
         ],
     }
     if want_words:
         report['audio']['sha256'] = source_hash
-        report['stats']['word_count'] = len(words)
+        if word_timing_warning is None:
+            report['stats']['word_count'] = len(words)
+        else:
+            report['word_timing_warning'] = word_timing_warning
     (out / 'transcript-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding='utf-8')
     return report
 
@@ -313,6 +340,8 @@ def main(argv=None):
     parser.add_argument('--out', required=True, help='new directory for the transcript, cues and report')
     parser.add_argument('--model', help='faster-whisper model directory, else OPENEDIT_WHISPER_MODEL')
     parser.add_argument('--language', default='zh', help="'auto' or a code such as zh / en; default zh")
+    parser.add_argument('--task', choices=('transcribe', 'translate'), default='transcribe',
+                        help='Transcribe in the source language or translate multilingual speech to English subtitles')
     parser.add_argument('--beam-size', type=int, default=5)
     parser.add_argument('--device', choices=('cpu', 'cuda', 'auto'), default='cpu',
                         help='Execution device: cpu (default), cuda, or auto')

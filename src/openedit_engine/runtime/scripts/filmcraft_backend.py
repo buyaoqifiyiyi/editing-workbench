@@ -1379,7 +1379,7 @@ def export_project(
 
 
 def exec_commands(commands=(), *, project=None, save_as=None, inspect_target='sequence'):
-    """Advanced escape hatch directly executing any of FilmCraft's 718 engine commands."""
+    """Run native FilmCraft commands against the selected project and inspect the result."""
     cli = find_cli()
     args = [cli]
     if project:

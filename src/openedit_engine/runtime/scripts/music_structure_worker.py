@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 
@@ -12,30 +13,45 @@ def main(argv=None):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8', errors='replace')
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--input', required=True)
+    parser.add_argument('--stems-dir', required=True)
     parser.add_argument('--out-json', required=True)
     parser.add_argument('--model', default='harmonix-all')
     parser.add_argument('--device', default='cuda')
-    parser.add_argument('--cache-dir', default='')
+    parser.add_argument('--snapshot', required=True)
     args = parser.parse_args(argv)
-
-    if args.cache_dir:
-        cache_p = Path(args.cache_dir).resolve()
-        cache_p.mkdir(parents=True, exist_ok=True)
-        os.environ.setdefault('HF_HOME', str(cache_p))
-        os.environ.setdefault('TORCH_HOME', str(cache_p))
-
-    import torch
-    import allin1_infer
-
-    dev = 'cuda' if (args.device == 'cuda' and torch.cuda.is_available()) else 'cpu'
-    inp = Path(args.input).resolve()
-    out_json = Path(args.out_json).resolve()
 
     with tempfile.TemporaryDirectory(prefix='oe-allin1-work-') as td:
         work = Path(td)
+        snapshot = Path(args.snapshot).resolve(strict=True)
+        hub = work / 'hub'
+        repo = hub / 'models--taejunkim--allinone'
+        os.environ['HF_HUB_CACHE'] = str(hub)
+        os.environ['HF_HUB_OFFLINE'] = '1'
+
+        import torch
+        import allin1_infer
+        from allin1_infer.models.loaders import ENSEMBLE_MODELS, NAME_TO_FILE
+
+        staged = repo / 'snapshots' / snapshot.name
+        staged.mkdir(parents=True)
+        for fold in ENSEMBLE_MODELS.get(args.model, [args.model]):
+            filename = NAME_TO_FILE[fold]
+            # HF cache files can be symlinks. Link the underlying checkpoint into the temporary cache.
+            source = (snapshot / filename).resolve(strict=True)
+            destination = staged / filename
+            try:
+                os.link(source, destination)
+            except OSError:
+                shutil.copyfile(source, destination)
+        # bootstrap installs the pinned files directly, so its cache may have no refs/main.
+        (repo / 'refs').mkdir()
+        (repo / 'refs' / 'main').write_text(snapshot.name, encoding='ascii')
+
+        dev = 'cuda' if (args.device == 'cuda' and torch.cuda.is_available()) else 'cpu'
+        stems_dir = Path(args.stems_dir).resolve()
+        stems = {name: stems_dir / f'stem-{name}.wav' for name in ('bass', 'drums', 'other', 'vocals')}
         res = allin1_infer.analyze(
-            paths=str(inp),
+            stems_input=stems,
             out_dir=None,
             model=args.model,
             device=dev,
@@ -61,7 +77,7 @@ def main(argv=None):
         'beat_positions': [int(x) for x in (getattr(res, 'beat_positions', None) or [])],
         'segments': segs,
     }
-    out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding='utf-8')
+    Path(args.out_json).resolve().write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding='utf-8')
     return 0
 
 

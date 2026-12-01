@@ -350,7 +350,7 @@ def inspect_media(input_path, out_dir, frames=3, max_files=200, *, contact_sheet
     yunet = _create_yunet_detector() if analyze_framing else None
     probed = []
     for idx, media_file in enumerate(candidates):
-        info = core.probe(media_file)
+        info = core.probe(media_file, include_subtitles=True)
         item_warnings = []
         if info.get('has_video'):
             info['sample_frames'] = _extract_frames(media_file, out / f'item_{idx}', info.get('duration', 0), int(frames))
@@ -417,7 +417,7 @@ def _load_pyscenedetect():
     return scenedetect, open_video, SceneManager, ContentDetector
 
 
-def _extract_reference_pyscenedetect(target, info, frames_dir, *, start, span, content_threshold, min_scene_seconds, max_frames, modules):
+def _extract_reference_pyscenedetect(target, info, frames_dir, *, start, span, content_threshold, min_scene_seconds, max_frames, modules, adaptive_threshold=None):
     scenedetect, open_video, SceneManager, ContentDetector = modules
     window_end = start + span
     fps = float(info.get('fps') or 30.0)
@@ -429,7 +429,11 @@ def _extract_reference_pyscenedetect(target, info, frames_dir, *, start, span, c
             video.seek(start)
         min_scene_len = max(1, round(min_scene_seconds * fps))
         scene_manager = SceneManager()
-        scene_manager.add_detector(ContentDetector(threshold=content_threshold, min_scene_len=min_scene_len))
+        if adaptive_threshold is not None:
+            from scenedetect import AdaptiveDetector
+            scene_manager.add_detector(AdaptiveDetector(adaptive_threshold=adaptive_threshold, min_scene_len=min_scene_len))
+        else:
+            scene_manager.add_detector(ContentDetector(threshold=content_threshold, min_scene_len=min_scene_len))
         scene_manager.detect_scenes(video, end_time=window_end)
         raw_scenes = scene_manager.get_scene_list(start_in_scene=True)
     finally:
@@ -474,9 +478,13 @@ def _extract_reference_pyscenedetect(target, info, frames_dir, *, start, span, c
             extracted.append(str(png))
 
     return {
-        'detector': 'pyscenedetect',
+        'detector': 'adaptive' if adaptive_threshold is not None else 'pyscenedetect',
         'detector_version': getattr(scenedetect, '__version__', 'unknown'),
-        'detector_params': {'content_threshold': content_threshold, 'min_scene_seconds': min_scene_seconds},
+        'detector_params': (
+            {'adaptive_threshold': adaptive_threshold, 'min_scene_seconds': min_scene_seconds}
+            if adaptive_threshold is not None else
+            {'content_threshold': content_threshold, 'min_scene_seconds': min_scene_seconds}
+        ),
         'scenes': scenes,
         'cuts': cuts,
         'scene_count': len(scenes),
@@ -485,8 +493,10 @@ def _extract_reference_pyscenedetect(target, info, frames_dir, *, start, span, c
         'cuts_per_minute': cuts_per_min,
         'frames': extracted,
         'boundaries': [
-            'PySceneDetect ContentDetector provides candidate visual cuts inside the requested window only.',
-            'Window edges may clip leading/trailing shots; does not inspect camera motion, effects, or audio.',
+            ('PySceneDetect AdaptiveDetector provides motion-adaptive candidate visual cuts inside the requested window only.'
+             if adaptive_threshold is not None else
+             'PySceneDetect ContentDetector provides candidate visual cuts inside the requested window only.'),
+            'Window edges may clip leading/trailing shots; audio and effects are not inspected.',
         ],
     }
 
@@ -578,19 +588,26 @@ def _compute_editing_rhythm(extracted_frames, cuts, span, *, start=0.0):
     }
 
 
-def extract_reference(input_path, out_dir, *, start=0.0, duration=None, detector='ffmpeg', threshold=None, content_threshold=None, min_scene_seconds=None, max_frames=24):
+def extract_reference(input_path, out_dir, *, start=0.0, duration=None, detector='ffmpeg', threshold=None, content_threshold=None, min_scene_seconds=None, max_frames=24, adaptive_threshold=None):
     """Extract bounded scene-change frames and editing rhythm fingerprint from a local reference video."""
-    if detector not in ('ffmpeg', 'pyscenedetect'):
+    if detector not in ('ffmpeg', 'pyscenedetect', 'adaptive'):
         raise ValueError(f'Unsupported reference detector: {detector}')
     if detector == 'ffmpeg':
-        if content_threshold is not None or min_scene_seconds is not None:
-            raise ValueError('--content-threshold and --min-scene-seconds are only valid with --detector pyscenedetect')
+        if content_threshold is not None or min_scene_seconds is not None or adaptive_threshold is not None:
+            raise ValueError('--content-threshold, --min-scene-seconds and --adaptive-threshold are only valid with --detector pyscenedetect/adaptive')
         threshold = 0.35 if threshold is None else core.number(threshold, 'threshold', 0.01, 1.0)
         psd_modules = None
     else:
         if threshold is not None:
-            raise ValueError('--threshold is only valid with --detector ffmpeg; use --content-threshold with pyscenedetect')
-        content_threshold = 27.0 if content_threshold is None else core.number(content_threshold, 'content_threshold', 0.1, 255.0)
+            raise ValueError('--threshold is only valid with --detector ffmpeg')
+        if detector == 'pyscenedetect':
+            if adaptive_threshold is not None:
+                raise ValueError('--adaptive-threshold is only valid with --detector adaptive')
+            content_threshold = 27.0 if content_threshold is None else core.number(content_threshold, 'content_threshold', 0.1, 255.0)
+        else:
+            if content_threshold is not None:
+                raise ValueError('--content-threshold is only valid with --detector pyscenedetect; use --adaptive-threshold with adaptive')
+            adaptive_threshold = 3.0 if adaptive_threshold is None else core.number(adaptive_threshold, 'adaptive_threshold', 0.1, 255.0)
         min_scene_seconds = 0.3 if min_scene_seconds is None else core.number(min_scene_seconds, 'min_scene_seconds', 0.04, 60.0)
         psd_modules = _load_pyscenedetect()
 
@@ -614,7 +631,7 @@ def extract_reference(input_path, out_dir, *, start=0.0, duration=None, detector
         'start': start,
         'window': span,
     }
-    if detector == 'pyscenedetect':
+    if detector in ('pyscenedetect', 'adaptive'):
         report.update(_extract_reference_pyscenedetect(
             target, info, frames_dir,
             start=start, span=span,
@@ -622,6 +639,7 @@ def extract_reference(input_path, out_dir, *, start=0.0, duration=None, detector
             min_scene_seconds=min_scene_seconds,
             max_frames=max_frames,
             modules=psd_modules,
+            adaptive_threshold=adaptive_threshold,
         ))
         cut_times = report.get('cuts', [])
     else:

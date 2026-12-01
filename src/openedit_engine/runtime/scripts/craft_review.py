@@ -294,6 +294,15 @@ def write_summary(root, ledger):
         path = (Path('runs') / receipt.parent.name / receipt.name).as_posix()
         versions = '、'.join(f'{app} {tag}' for app, tag in pair['tags'].items())
         lines.extend([f"最近一次组合验收为 {versions}，结果 {pair['status']}。[实测回执]({path})", ''])
+        for app, coverage in pair.get('command_change_verification', {}).items():
+            verified = coverage['invoked_in_passing_suite']
+            pending = coverage['without_passing_direct_case']
+            if verified or pending:
+                lines.append(f"{cell(app)} 本次新增或变更的 {len(verified) + len(pending)} 条命令中，"
+                             f"{len(verified)} 条已在通过的用例中直接调用。")
+                if pending:
+                    lines.append('尚缺直接验证的命令包括 ' + '、'.join(cell(name) for name in pending) + '。')
+                lines.append('')
     for name, component in ledger['components'].items():
         lines.extend([f'## {name}', ''])
         if name in ledger['errors']:
@@ -350,8 +359,11 @@ def review(scan, directory, *, verify, timeout, stage_dir=None):
         if verify and not errors:
             pair = compare_pair(scan, root, timeout, stage_dir=stage_dir)
             result.update(status=pair['status'], receipt=str(Path(pair['directory']) / 'result.json'))
+            coverage = {app: entry['command_change_verification'] for app, entry in pair.get('candidate', {}).items()
+                        if app in data['components'] and 'command_change_verification' in entry}
             data['last_pair_check'] = dict(status=pair['status'], receipt=Path(result['receipt']).relative_to(root).as_posix(),
-                                          tags={app: scan['apps'][app]['latest_tag'] for app, _ in guard.TRACKED_REPOS})
+                                          tags={app: scan['apps'][app]['latest_tag'] for app, _ in guard.TRACKED_REPOS},
+                                          command_change_verification=coverage)
             guard._write_json_atomic(ledger, data)
         write_summary(root, data)
         result['summary'] = str(root / 'review.md')
