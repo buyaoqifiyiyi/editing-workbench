@@ -2,6 +2,30 @@
 
 使用官方 Python SDK `mcp` 仅运行本机 **stdio** 传输，不监听 HTTP 端口、不启动任何 GUI 应用、不读取 Agent 私人凭据。仅在调用方显式触发 `music-edit analyze` 或 `music-edit review` 时，才会按使用者单独配置的专用 API 端点发送选定音视频并发起模型请求；剪辑和媒体探测在本地运行，版本检查会访问 GitHub。见 [原生视听与音乐编排](../src/openedit_engine/runtime/references/music-edit.md)。
 
+Agent 可在 `craft_session` 打开会话时传入 `backend` 和已启用的本地 `bridge_port`，连续操作该窗口并直接接收截图。会话打开时会探测窗口是否可达，关闭会话时只断开连接。一次性的调用也可向 `start_job` 的 `craft-tools` 操作提供端口。连接已有窗口时省略 `project`。FilmCraft 的控制通道需要两端使用同一个控制令牌。省略端口时使用无头会话；仅供界面执行的命令会提示连接桌面。[EffectCraft 控制协议](https://github.com/storytold/effectcraft/blob/v0.26.0/docs/control-protocol.md) · [FilmCraft 控制协议](https://github.com/storytold/filmcraft/blob/v0.21.0/docs/control-protocol.md)
+
+```json
+{"action":"open","backend":"effectcraft","bridge_port":9278}
+```
+
+用返回的 `session_id` 调用 `list` 和 `call`。EffectCraft 可用 `execute_command` 执行 `window.panel`、用 `screenshot` 返回窗口 PNG。FilmCraft 可用 `ui_screenshot`。窗口上的编辑和保存仍使用对应后端的原生工具。
+
+在 EC 无头会话中，调用 `execute_command` 并传入 `{"command":"comp.flowchart"}` 可读取工程中的合成、素材及图层来源关系。`comp.miniFlowchart` 只取当前合成与直接引用方、直接来源。返回的 `graph.nodes` 给出项目 ID，`graph.edges` 将每个图层连到来源。相同素材在两个图层中出现时会返回两条边。此查询也可作为 `craft-tools` 调用列表中的单步使用。
+
+同一次 `craft-tools` 调用中，后续步骤可以直接使用前一步返回的 ID。例如在 FilmCraft 创建两级素材箱时，将以下数组作为 `calls` 传入。
+
+```json
+[
+  {"tool":"command_run","arguments":{"id":"file.newBin","params":{"name":"素材总箱"}}},
+  {"tool":"command_run","arguments":{"id":"file.newBin","params":{"name":"精选","parent":null}},
+   "bindings":[{"from":[1,"bin"],"to":["params","parent"]}]}
+]
+```
+
+`from` 的第一项是已执行的步骤编号（从 1 开始），后续各项是结果的字段名或数组下标（从 0 开始）。仅给步骤编号可复制整个结果。`to` 指向本步 `arguments` 内预留的 `null`，复制时保留值类型。工作台在执行前检查所有目标位置和步骤编号。如果运行时缺少指定的结果字段，工作台报告出错步骤并停止，先前已执行的编辑仍然生效。需要保存工程时，在步骤末尾调用对应的保存工具。
+
+查询命令模板时，例如给 `start_job` 传 `{"operation":"craft-tools","params":{"backend":"effectcraft","command_filter":"effect.manage"}}`。若已打开的旧连接报告 `Unknown parameters: command_filter`，可在同一工具传 `{"operation":"craft-tools","arguments":["--backend","effectcraft","--command-filter","effect.manage"]}`，或重新连接 MCP 以刷新结构化参数。任务完成后读取 `commands[].alternative_calls`。
+
 ## 启动与客户端配置
 
 下面的示例需将 <用户名> 替换为本机用户名。可使用脚本命令 `openedit-mcp`，也可直接使用虚拟环境 Python 启动模块 `openedit_engine.mcp_server`：
@@ -25,6 +49,9 @@
 
 | 工具 | 用途 |
 |---|---|
+| `craft_session(action, ...)` | 在同一个 FC 或 EC 会话中分多次编辑、预览、撤销和保存。通过 `open` 获取 `session_id`，可传 `bridge_port` 连接已有窗口。用 `list` 发现工具，`call` 执行并接收结果或 PNG，`close` 释放会话。 |
+| `multicam_preview(frame, out, project?, session_id?, page?, cell_side?, layout?)` | 传入已保存的 FC 工程路径或活动 FC 会话 ID，返回指定帧各机位的节目画面、机位名称和当前选择。`missing_media` 列出工程离线素材，只有当前帧渲染到离线占位画面的机位带 `offline_warning` 和图上 `OFFLINE` 标记。帧号和页码从 0 开始，`out` 使用新目录。 |
+| `effectcraft_layout(session_id, layers, action, edge, to?)` | 在活动 EC 合成内对齐或分布图层。传 `get_comp` 返回的图层 ID，回执列出实际移动及跳过的锁定层。改动可以在原会话撤销。已保存工程使用 `start_job` 的 `effectcraft-layout` 操作，传入 `project` 和新的 `out` 工程路径，可选 `comp` 指定合成 ID。 |
 | `describe_operations(operation=None, include_backends=False)` | 返回纯开源白名单操作说明、全部白名单操作（含 `bootstrap` 分层工具/模型初始化、`music-structure` 乐段分析、`sfx-search` CLAP 音效检索、`interpolate` Vulkan RIFE 补帧、`depth` 时域深度与 2.5D 视差、`shot-search` SigLIP 2 双语搜镜、`shader-fx` ModernGL 转场/滤镜、`auto-cut` 气口粗剪、`matting` AI 抠像、`sfx`、`motion-analyze` NeuFlow v2 与 AgX/ACES LUT、`audit` 端到端项目质检等）的结构化参数 Schema（`operation_schemas` 100% 覆盖）、会话任务限额（`job_limits`）及本地指南注册表；传 `operation` 聚焦单操作；传 `include_backends=true` 附带只读检测开源后端可用性（FilmCraft / EffectCraft / FFmpeg） |
 | `read_guide(name)` | 读取打包注册的内置指南与参考文档（最多返回 `128Ki` 字符并清晰标出 `truncated`）；拒绝任意文件系统路径或符号链接越界 |
 | `search_knowledge(query, limit=5)` | 在捆绑指南/参考库中执行按小节 Okapi BM25（`k1=1.2, b=0.35`）本地检索，返回指南名、小节标题/行号、`anchor`、局部多行 `context` 与关联 `capabilities` 锚点提示（`capability_hints`） |
@@ -32,10 +59,13 @@
 | `job_status(job_id)` | 查询任务当前状态（`running`/`cancelling`/`timing_out`/`succeeded`/`failed`/`cancelled`/`timed_out`）、返回码、日志尾摘录及日志文件位置；已被 LRU 淘汰的终态任务返回磁盘目录提示 |
 | `read_job_output(job_id, stream='stdout', offset=0, limit=32768)` | 按 Unicode 字符偏移分页读取终态任务的受限 `stdout`/`stderr` 日志（`limit` in `1..65536`）；任务尚未完成时返回 `not_ready` |
 | `preview_frame(project, seconds, out, max_side=1280)` | 按指定时刻返回当前工程的合成 PNG，尺寸上限可调至 2160 像素。 |
-| `caption_review(project, text, out, occurrence?, replacement?, position?)` | 按完整原文在当前序列定位，返回字幕时间、图层信息和合成 PNG。重句用从 1 开始的 occurrence 区分。改字或设置图形文字像素位置后另存 revised.fcproj，继续改稿时传入该工程。out 使用新目录。 |
+| `desktop_screenshot(backend, bridge_port)` | 从已启用本地控制端口的 FC 或 EC 窗口读取当前画面，直接返回 PNG 图像。 |
+| `caption_review(project, text, out, occurrence?, replacement?, position?, start_frame?, end_frame?)` | 按完整原文在当前序列定位，返回字幕时间、图层信息和合成 PNG。重句用从 1 开始的 occurrence 区分。原生字幕可改起始帧和排他结束帧；只给一端时保留另一端。支持改字和图形文字定位，编辑后另存 revised.fcproj。out 使用新目录。 |
 | `cancel_job(job_id)` | 终止所属子进程树（Windows 下通过 Job Object 收割）并等待结束后返回 |
 
 ## 并发、队列与进程树隔离
+
+FC 的 `craft_session(action=open)` 可传 `data_dir` 指定无头配置目录。后续会话和 `craft-tools` 使用同一目录可复用自定义导出预设。要继续管理正在执行的原生导出队列，请沿用原 `session_id`。
 
 `timeline`、`stabilize` 与 `resume-export` 均通过现有的 `start_job(operation, params)` 调用。例如，`{"operation":"resume-export","params":{"project":"D:/cuts/edit.fcproj","work":"D:/cuts/export-checkpoints","codec":"av1","bit_depth":10}}`。服务重启后，用同一组参数创建新的导出任务；新任务核对磁盘检查点并接续渲染。
 

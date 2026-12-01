@@ -8,6 +8,7 @@
   1. `describe_operations(include_backends=True)` 确认 FilmCraft / EffectCraft / FFmpeg 全部就绪；
   2. `read_guide("editing")`、`read_guide("capabilities")`、`read_guide("plan-format")`、`read_guide("reference/openedit")` 与 `read_guide("reference/recipes")`；
   3. 需要时用 `search_knowledge("<具体剪辑或创作问题>")` 检索技法。
+- 根据预览决定下一步剪辑时，用 `craft_session` 打开工程，保留返回的会话 ID。每次编辑后可请求 `render_frame` 直接看 PNG，并在同一会话继续修改或撤销，最后另存工程并关闭。
 - 无 MCP 时在终端调用：
 
 ```powershell

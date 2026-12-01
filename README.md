@@ -78,7 +78,11 @@ $enginePython = Join-Path $engineVenv 'Scripts\python.exe'
 
 本次发行验证了 FilmCraft 0.21.0 和 EffectCraft 0.26.0。可查阅[两个剪辑后端的兼容记录](docs/craft-compatibility.md)和[其他组件的适配记录](docs/component-compatibility.md)，了解具体改动、验证结果及使用限制。
 
+当前开发版可直接用 MCP `preview_frame` 查看已有 FC 时间线或 EC 合成的画面，用 `caption-export` 从 FC 工程按轨交付 SRT、WebVTT 和 TTML。EC 工程中的指定合成可作为透明叠层进入 FC 时间线。查看已有入口、原生命令与仍待接入的能力，请参阅 [FilmCraft 盘点](docs/upstream-filmcraft.md) 和 [EffectCraft 盘点](docs/upstream-effectcraft.md)。
+
 维护 FilmCraft 和 EffectCraft 时，运行 `openedit upstream-check --review-dir D:/OpenEditReview --verify-pair` 即可生成逐版变更台账，并用隔离的候选版本验证现有工程。打开台账目录里的 `review.md` 查看影响、待验项和实际回执。[上游维护指南](src/openedit_engine/runtime/guides/maintenance.md)
+
+维护 FFmpeg、HyperFrames、场景检测和离线模型时，运行 `openedit upstream-check --components ffmpeg hyperframes scenes models --review-dir D:/OpenEditReview`。同一目录的 `component-review.md` 汇总所用组件的上游版本、工作台入口、适配决定和验证证据。成片可用 `openedit media-qc --input final.mp4` 定位持续黑场、冻结和静音的起止时间，再按时间码回看。[组件能力盘点](docs/component-compatibility.md)
 
 用户连接 MCP 时，工作台自动检查[工作台的 GitHub Releases](https://github.com/buyaoqifiyiyi/editing-workbench/releases)。Agent 可通过 `describe_operations` 的 `workbench_release` 查看本机版本、最新正式版和发布页。开发者负责适配后端并随工作台发布已经验收的版本组合。[维护与发布流程](src/openedit_engine/runtime/guides/maintenance.md#工作台发布)
 
@@ -87,7 +91,7 @@ $enginePython = Join-Path $engineVenv 'Scripts\python.exe'
 已有工程的局部改稿用 `timeline`。先读取轨道、片段 ID 和工程版本，再成组提交剪切、换素材、音量调整或音轨插入；支持按版本回退与重做。手持素材可以先用 `stabilize` 两遍稳像。长片用 `resume-export` 保存视频分段检查点，中断后用原参数继续，并可选择 AV1 和 10-bit 输出。Agent 可通过 `start_job` 使用这些操作，参数由 `describe_operations` 提供。[用法和示例](src/openedit_engine/runtime/guides/editing.md)
 
 - **Agent 技能模板**：位于 [adapters/skills/editing-workbench](adapters/skills/editing-workbench)，提供统一的 `editing-workbench` Skill 入口（含 `openedit`、`planning`、`maintenance` 子模块）。
-- **本机 MCP Server**：见 [docs/mcp.md](docs/mcp.md) 与 [docs/agents.md](docs/agents.md)，提供官方 `mcp==2.3.0` stdio 服务（`openedit_engine.mcp_server`），对外暴露 9 个只读/受控工具：`describe_operations`、`read_guide`、`search_knowledge`、`start_job`、`job_status`、`read_job_output`、`cancel_job`、`preview_frame`、`caption_review`。
+- **本机 MCP Server**：通过 `openedit_engine.mcp_server` 提供 stdio 服务。用 `craft_session` 持续操作 FC/EC，用 `start_job` 调用 `craft-tools` 和 `craft-cli`，按需发现原生工具与参数。完整接口见 [MCP 工具表](docs/mcp.md)和[接入指南](docs/agents.md)。
 
 ## 许可证与回溯
 

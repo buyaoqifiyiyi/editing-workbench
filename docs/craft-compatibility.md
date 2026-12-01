@@ -2,6 +2,21 @@
 
 2026-11-30 在 Windows x64 无头环境验证了 FilmCraft 0.21.0 与 EffectCraft 0.26.0。
 
+按剪辑任务查看[FilmCraft 能力矩阵](upstream-filmcraft.md)与[EffectCraft 能力矩阵](upstream-effectcraft.md)。两表列出已有工作台入口、可由原生命令完成的操作、已补的缺口及其验证边界。
+
+### 这次升级在命令层改了什么
+
+开发版增加两条 Agent 入口。`craft-tools` 根据本机程序的实时工具表返回参数，并能在一个无头会话中依次执行多项原生工具。`craft-cli` 提供媒体探测、解码测速和模板渲染等 CLI 操作。两者均经工作台公共 MCP 的 `start_job` 调用。传入已打开窗口的本地 `bridge_port`，Agent 可使用 FC 的 8 项桌面工具及 EC 桥接目录额外提供的 9 项工具。[CLI 参数、用例与覆盖边界](craft-native-cli.md)
+
+**升级时的自动验收**：开发者运行现有的 `upstream-upgrade`，候选程序会通过 `contract-check` 执行真实 stdio MCP 工程用例。查看 `e2e.agent_cases` 定位受影响的用例、工具和读回结果。查看各组件的 `changes_from_installed` 核对版本间新增、移除和声明变化的接口。其中 `cli_help` 保存候选 CLI 帮助文本新增或删除的行，便于发现只出现在命令行的新参数。行为失败会阻止该组合通过，目录新增项会单列待测工具。已有工具、命令或特效消失且缺少已知等价入口时，`requires_adaptation` 列出受影响的 ID 并拦截候选。`command_coverage` 标明原生行为用例调用过的命令 ID，其他专项用例的覆盖另计。`desktop_bridge_protocol` 使用真实原生客户端和隔离的本地协议测试端点，核对桌面工具转发和 PNG 像素。实际窗口显示与交互需单独验收。`openedit contract-check --out <新目录>` 可以复现并保留工程及渲染证据。[等价调用与升级判定](craft-auto-adaptation.md)
+
+| 后端 | 两个实际安装版本的对比 | 对工作台的影响 |
+| --- | --- | --- |
+| FilmCraft 0.20.1 → 0.21.0 | 原生 MCP 工具仍为 17 个，命令从 718 增至 748。新增 29 个 `script.*` 命令及 `timeline.slipPreview`。`graphics.set`、`media.relink`、`source.open` 的参数说明有变化。 | 可把剧本行绑定到素材拍次和源时间点。实测通过 `filmcraft-exec` 保存两行中文、建立拍次、给第二行打点，重开工程后定位到正确源片 0.5 秒。 |
+| EffectCraft 0.25.1 → 0.26.0 | 原生 MCP 工具均为 27 个，命令均为 766 个。`camera.dolly`、`camera.orbit`、`camera.pan` 及 `file.import` 的参数说明有变化。 | 维护相机和导入流程时要核对参数。渲染、缓存和长 GOP 解码的行为变化还需样片验证。 |
+
+使用 `openedit contract-check --inventory --skip-e2e` 可重取本机两套后端的命令 ID、标签、参数说明和 MCP 工具名。省去 `--skip-e2e` 可同时执行既有合成回归。目录包含依赖工程状态及桌面交互的命令，逐项实测范围以能力矩阵为准。[FilmCraft 0.21.0](https://github.com/storytold/filmcraft/releases/tag/v0.21.0) · [EffectCraft 0.26.0](https://github.com/storytold/effectcraft/releases/tag/v0.26.0)
+
 共评估 561 条发布说明和相邻版本变更。47 条有专项验证，281 条不影响当前工作流，233 条已记录暂缓理由。发行附件列出每条变更、影响、结论和上游出处。[下载逐项兼容记录](https://github.com/buyaoqifiyiyi/editing-workbench/releases/download/v1.3.0/craft-compatibility-v1.3.0.json)
 
 | 上游版本 | 与工作台有关的变化 |

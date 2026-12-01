@@ -2,12 +2,22 @@
 
 仅在用户明确提出“维护引擎、修复 Bug、扩展能力或同步文档/技能”时进入本流程；普通剪辑任务不自动修改引擎源码。
 
+## FC/EC 接入与维护
+
+用 `craft_session`、`craft-tools` 和 `craft-cli` 按需发现并调用 FC/EC 原生工具、命令和 CLI 参数。遇到少用的命令，先用 `craft-tools` 查询调用模板、参数和所需工程状态。
+
+后续适配由真实剪辑遇到的无头行为、参数或导出问题驱动。从工作台公开入口复现问题，按实际影响决定是否保留最小回归。验证以重开工程回读、抽帧、字幕时间或导出解码等实物结果为准。
+
 ## 源码架构与唯一真值
 
 - **正式核心源码**：`src/openedit_engine/`（其中 `api.py` 维护唯一操作白名单与 BM25 知识检索，`software_backends.py` 与 `software_detection.py` 维护开源后端目录与只读探测，`runtime/scripts/` 存放底层编排与 `*_self_check.py`，`runtime/references/` 与 `runtime/guides/` 存放指南与技术规范）。
 - **Skill 适配器模板**：`adapters/skills/editing-workbench/` 是外部宿主（`.agents/skills/editing-workbench` 与 `.gemini/config/skills/editing-workbench`）的唯一源模板；同步 Skill 目录时只同步 `SKILL.md`、`agents/` 与 `modules/`，**绝对禁止改动或覆盖**宿主目录中可能存在的 `.magpie-library`。
 
 ## 修改流程与禁止事项
+
+FC/EC 新版本进入 `upstream-upgrade` 的候选验证时，完整 `contract-check` 会启动隔离的工作台 stdio MCP，选用本次候选二进制并运行仓库内的原生能力用例。可运行 `openedit contract-check --out <新的目录>` 单独复验并保留工程、预览和导出。需查 Agent 调用是否退化时，查看 JSON 回执的 `e2e.agent_cases`，其中保留了后端、用例、失败原因及未测的工具。用例失败会阻止该组合通过验证。`--skip-e2e` 仅检查上游声明。
+
+候选程序与本机程序路径不同时，各后端的 `changes_from_installed` 列出新增、移除和声明变化的工具或命令。候选的 `requires_adaptation` 列出已消失且未找到等价入口的工具、命令和特效。CLI 帮助发生变化时，`changes_from_installed.cli_help` 保存变动行。复核时结合现有回归和实际剪辑流程判断影响。桌面工具转发与截图回传由 `craft_bridge_cases.py` 在本机测试端口重放，回执位于 `e2e.agent_cases.desktop_bridge_protocol`。
 
 1. 修改代码或文档前先通过 `openedit paths`（或 `python -I -m openedit_engine paths`）核实当前虚拟环境解释器指向正式源码目录（editable 安装）。
 2. 先审视假设、调用方与测试合约，尽量复用 `runtime_core.py`、`runtime_common.py`、`craft_rpc.py`、`file_hash.py` 等公共原语；新增白名单能力时同步更新 `api.py`、`OPERATION_SCHEMAS`、对应文档与单测。
@@ -29,7 +39,17 @@
 
 ## 上游版本追踪与升级复验
 
+### FFmpeg、HyperFrames、场景检测与离线模型
+
+维护者执行 `openedit upstream-check --components ffmpeg hyperframes scenes models --review-dir D:/OpenEditReview`。可以只选一组，或加上 `craft` 同时检查两个主后端。MCP 的 `start_job` 接受操作名 `upstream-check` 和相同的 `components` 数组、`review_dir`。省略目录时结果只写到命令输出。省略组件参数时沿用原有 Craft 流程。
+
+打开目录中的 `component-review.md` 查看各组件的观察记录。原始 `component-review.json` 保存上游版本、发布说明或提交链接、本机探测结果，以及每次观察到变化时的记录。在 `components → 名称 → history` 的对应记录填写 `impact`、`decision` 和 `evidence`，分别写明受影响的工作台能力、处理决定、可复查的命令或产物。下次运行会更新 Markdown 并保留旧记录。网络故障单独写入 `last_scan.errors`，可重试相应分组。
+
+模型扫描复用安装清单，读取官方仓库修订和文件元数据；对本机清单目录中已安装且上游提供 SHA-256 的 Hugging Face 权重比较内容摘要。新修订会分别列出清单文件变化及仓库新增、移除的文件，便于区分权重更新和可选新变体。本机探测与文件一致性是两种证据，能力验证另需实际运行对应工作流。`history` 记录每次扫描所见版本，跳过扫描期间的中间版本时可沿来源与比较链接追查。这四组扫描均按开发者请求运行。
+
 ### FilmCraft 和 EffectCraft 的逐版记录
+
+工作台的 `contract-check --inventory --skip-e2e` 会在 JSON 的 `filmcraft.inventory`、`effectcraft.inventory` 返回当前二进制声明的原生工具、命令和参数。MCP 作业也可传 `inventory=true`。分别保存基线和候选的输出，对比命令增删及同名命令参数变化，再按涉及的工作台入口准备专项素材。命令能被列出只说明该版本声明了它。
 
 首次运行 `openedit upstream-check --review-dir D:/OpenEditReview --verify-pair`。Agent 可通过 `start_job` 用相同操作名和参数 `review_dir`、`verify_pair` 调用。只收集变更时省略 `--verify-pair`。复用同一个台账目录，打开 `review.md` 查看可读报告。表中的待核对提示供选择测试使用，逐项决定及证据由维护者填写。
 

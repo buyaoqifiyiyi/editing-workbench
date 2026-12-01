@@ -1,5 +1,20 @@
 # 可选组件与依赖兼容性
 
+开发者可用 `upstream-check --components ffmpeg hyperframes scenes models --review-dir <台账目录>` 刷新上游变化。能力盘点按任务列出现有入口、已接入的改进和暂缓项。见 [FFmpeg](upstream-ffmpeg.md)、[HyperFrames](upstream-hyperframes.md)、[场景检测](upstream-scenes.md)、[离线模型](upstream-models.md)及[维护流程](../src/openedit_engine/runtime/guides/maintenance.md)。
+
+### 本轮开发版的取舍
+
+| 优先级 | 影响剪辑的环节 | 本轮结果 |
+| --- | --- | --- |
+| 优先补齐 | 成片交付与叠层检查 | `media-qc` 定位连续黑场、冻结、静音。HyperFrames 正式渲染可启用 `check` 检查转场和运行时错误。 |
+| 优先修复 | 粗剪字幕与音乐结构 | 异常词时码可回退到分段字幕，要求逐词高亮时继续严格校验。allin1 用现有四轨分离和本地权重完成冷缓存推理。 |
+| 本轮接入 | 参考片拆解、搜镜和英文字幕 | `reference`、`shot-search` 新增自适应检测。`transcribe --task translate` 接受多语输入并输出分段英文字幕。 |
+| 后续候选 | 特殊输入和诊断 | HDR 转 SDR、隔行素材、逐声道异常、动效逐帧差异及更多检测器分别需要匹配的素材或交付判据。各组文档列有适用条件。 |
+
+FFmpeg 9.1 的 AAC 编码变化直接关系到现有 H.264/AAC 交付。该版还增加了 NVIDIA 光流插帧和 DirectML 零拷贝推理，工作台当前分别走 RIFE 和独立模型执行器。双版本的成片解码与区间检查可复现，音质变化、这些新增硬件路径尚待专项验证。[FFmpeg 9.1 变更说明](https://github.com/FFmpeg/FFmpeg/blob/n9.1/Changelog)
+
+### v1.3.1 发行基线
+
 2026-11-30 盘点除 FilmCraft/EffectCraft 外的全部 bootstrap 组件、FFmpeg、Node/HyperFrames/GSAP、Piper、MCP SDK 与 `pyproject.toml` Python 依赖。候选环境采用 Python 3.12、独立 npm 安装目录和便携 FFmpeg。表中的本机版本是升级前的基线。后端组合另见 [FilmCraft 与 EffectCraft 兼容性](craft-compatibility.md)。
 
 最终发行依赖组合通过 244 项源码测试和 38 项运行时自检，均无跳过。覆盖新版本的 PySceneDetect、HyperFrames、中文 Piper 真实合成与模型抠像。早期并行验收中 BiRefNet 曾因内存分配失败，最终完整复验通过。隔离安装的正式 wheel 通过 stdio MCP 导出 1080p 成片、预览两类中文字幕、写出交换字幕及严格全解码。
