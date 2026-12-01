@@ -143,6 +143,8 @@ class JobManager:
         self._lock = asyncio.Lock()
 
     async def start(self, operation, arguments, timeout_seconds=1800):
+        if operation == 'craft-session':
+            raise ValueError('Use the craft_session MCP tool to open an interactive session')
         if isinstance(timeout_seconds, bool) or not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= 7200:
             raise ValueError('timeout_seconds must be finite and in (0, 7200]')
         command = command_for(operation, arguments)
@@ -248,7 +250,9 @@ class JobManager:
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 65536:
             raise ValueError('offset must be a nonnegative integer; limit must be an integer in [1, 65536]')
         job = self._get(job_id)
-        if not job.task.done():
+        # The streams are drained before finished is published. The watcher can
+        # still be writing result.json when a client reads this terminal job.
+        if job.finished is None:
             return {'job_id': job_id, 'state': 'not_ready', 'error': 'Wait for the job to finish before paging its output'}
 
         def read_page():

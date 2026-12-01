@@ -200,7 +200,7 @@ def _parse_fps(rate_text):
         return 0.0
 
 
-def probe(path):
+def probe(path, *, include_subtitles=False):
     """Probe local audio, video, or image metadata using ffprobe."""
     target = Path(path).resolve()
     if not target.is_file():
@@ -217,6 +217,13 @@ def probe(path):
     fmt = data.get('format', {})
     vstreams = [s for s in streams if s.get('codec_type') == 'video']
     astreams = [s for s in streams if s.get('codec_type') == 'audio']
+    metadata = {}
+    if include_subtitles:
+        metadata['subtitle_streams'] = [
+            {'index': stream['index'], 'codec': stream.get('codec_name'),
+             'language': stream.get('tags', {}).get('language'),
+             'title': stream.get('tags', {}).get('title')}
+            for stream in streams if stream.get('codec_type') == 'subtitle']
 
     if not vstreams and not astreams:
         raise ValueError(f'No audio or video streams found in {target}')
@@ -224,6 +231,7 @@ def probe(path):
     if ext in IMAGE_EXT or (vstreams and ext in {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tiff', '.tif'}):
         vs = vstreams[0]
         return {
+            **metadata,
             'path': str(target),
             'kind': 'image',
             'width': int(vs.get('width', 0)),
@@ -252,6 +260,7 @@ def probe(path):
         vfr = bool(avg_fps and r_fps and abs(avg_fps - r_fps) > 0.05)
         pix_fmt = vs.get('pix_fmt') or ''
         return {
+            **metadata,
             'path': str(target),
             'kind': 'video',
             'width': int(vs.get('width', 0)),
@@ -277,6 +286,7 @@ def probe(path):
     else:
         dur = float(aus.get('duration') or fmt.get('duration') or 0)
     return {
+        **metadata,
         'path': str(target),
         'kind': 'audio',
         'width': 0,
@@ -897,6 +907,156 @@ def _validate_captions(plan, base_dir, tracks, track_types, warnings=None):
             _validate_keyframes(item['keyframes'], duration, label=label)
 
 
+def resolve_effectcraft_project(spec, base_dir, label='overlay'):
+    """Validate native-project options shared by build and standalone rendering."""
+    if 'project' not in spec:
+        if 'comp' in spec or 'preview_frame' in spec:
+            raise ValueError(f'{label}.comp and {label}.preview_frame require an EffectCraft project')
+        return None
+    if {'recipe', 'layers', 'script', 'motion_blur'} & spec.keys():
+        raise ValueError(f'{label}.project cannot be combined with recipe, layers, script or motion_blur')
+    path = local_media_path(spec['project'], base_dir, f'{label}.project')
+    if Path(path).suffix.lower() != '.ecproj':
+        raise ValueError(f'{label}.project must be a local .ecproj file')
+    selector = spec.get('comp')
+    if 'comp' in spec and not ((type(selector) is int and selector > 0)
+                              or (isinstance(selector, str) and selector.strip())):
+        raise ValueError(f'{label}.comp must be a positive composition ID or a name')
+    frame = spec.get('preview_frame')
+    if 'preview_frame' in spec and (type(frame) is not int or frame < 0):
+        raise ValueError(f'{label}.preview_frame must be a nonnegative integer')
+    return path
+
+
+def validate_effectcraft_masks(layer, label):
+    for index, mask in enumerate(layer.get('masks', [])):
+        path = f'{label}.masks[{index}]'
+        if not isinstance(mask, dict):
+            raise ValueError(f'{path} must be an object')
+        for key, low, high in [('opacity', 0, 100), ('feather', 0, None), ('expansion', -math.inf, None)]:
+            if key in mask:
+                number(mask[key], f'{path}.{key}', low, high)
+        if 'featherFalloff' in mask and mask['featherFalloff'] not in ('linear', 'smooth'):
+            raise ValueError(f'{path}.featherFalloff must be linear or smooth')
+        if not {'vertices', 'inTangents', 'outTangents', 'closed'}.intersection(mask):
+            continue
+        vertices = mask.get('vertices')
+        if not isinstance(vertices, list) or not vertices:
+            raise ValueError(f'{path}.vertices requires at least one [x, y] point')
+        if {'shape', 'rect', 'roundness'}.intersection(mask):
+            raise ValueError(f'{path} cannot mix vertices and preset shape parameters')
+        for field in ('vertices', 'inTangents', 'outTangents'):
+            if field not in mask:
+                continue
+            points = mask[field]
+            if not isinstance(points, list) or len(points) != len(vertices):
+                raise ValueError(f'{path}.{field} must contain one pair per vertex')
+            for point in points:
+                if not isinstance(point, list) or len(point) != 2 or not all(
+                    type(v) in (int, float) and math.isfinite(v) for v in point
+                ):
+                    raise ValueError(f'{path}.{field} expects finite [x, y] pairs')
+        if 'closed' in mask and type(mask['closed']) is not bool:
+            raise ValueError(f'{path}.closed must be boolean')
+
+
+def effectcraft_parents(layers, label='layers'):
+    from graphlib import CycleError, TopologicalSorter
+
+    parents = {}
+    order = TopologicalSorter()
+    for child, layer in enumerate(layers):
+        if 'parent' not in layer:
+            continue
+        spec = layer['parent']
+        key = f'{label}[{child}].parent'
+        fields(spec, {'layer', 'compensate'}, key, ('layer',))
+        name = check_text(spec['layer'], key + '.layer', 256)
+        matches = [i for i, other in enumerate(layers) if other.get('name') == name]
+        if len(matches) != 1:
+            raise ValueError(f'{key}.layer must identify exactly one layer: {name!r}')
+        compensate = spec.get('compensate', True)
+        if type(compensate) is not bool:
+            raise ValueError(f'{key}.compensate must be boolean')
+        parents[child] = (child, matches[0], compensate)
+        order.add(child, matches[0])
+    try:
+        return [parents[i] for i in order.static_order() if i in parents]
+    except CycleError as exc:
+        raise ValueError(f'{label} contains a parent cycle') from exc
+
+
+def effectcraft_track_mattes(layers, label='layers'):
+    """Return the index of each target and its uniquely named matte source."""
+    mattes = []
+    for index, layer in enumerate(layers):
+        if 'track_matte' not in layer:
+            continue
+        matte = layer['track_matte']
+        key = f'{label}[{index}].track_matte'
+        fields(matte, {'layer', 'kind'}, key, ('layer',))
+        name = check_text(matte['layer'], f'{key}.layer', 256)
+        kind = matte.get('kind', 'alpha')
+        if kind not in ('alpha', 'alphaInverted', 'luma', 'lumaInverted'):
+            raise ValueError(f'{key}.kind must be alpha, alphaInverted, luma or lumaInverted')
+        matches = [i for i, source in enumerate(layers) if source.get('name') == name]
+        if len(matches) != 1 or matches[0] == index:
+            raise ValueError(f'{key}.layer must name one other layer exactly: {name!r}')
+        mattes.append((index, matches[0], kind))
+    return mattes
+
+
+def effectcraft_focus_targets(layers, label='layers'):
+    targets = []
+    for camera, layer in enumerate(layers):
+        if 'focus_target' not in layer:
+            continue
+        key = f'{label}[{camera}].focus_target'
+        if layer.get('type') != 'camera':
+            raise ValueError(f'{key} requires a camera layer')
+        name = check_text(layer['focus_target'], key, 256)
+        matches = [i for i, other in enumerate(layers) if other.get('name') == name]
+        if len(matches) != 1 or matches[0] == camera:
+            raise ValueError(f'{key} must name exactly one other layer: {name!r}')
+        targets.append((camera, matches[0]))
+    return targets
+
+
+def effectcraft_motion_tracks(layers, duration, fps, label='layers'):
+    """Resolve one-point footage tracking requests before creating or modifying a composition."""
+    tracks = []
+    for target, layer in enumerate(layers):
+        if 'motion_track' not in layer:
+            continue
+        spec = layer['motion_track']
+        key = f'{label}[{target}].motion_track'
+        fields(spec, {'layer', 'center', 'feature_size', 'search_size', 'start_frame', 'end_frame', 'direction'},
+               key, ('layer', 'center'))
+        name = check_text(spec['layer'], key + '.layer', 256)
+        sources = [i for i, source in enumerate(layers) if source.get('name') == name]
+        if len(sources) != 1 or sources[0] == target or layers[sources[0]].get('type') != 'footage':
+            raise ValueError(f'{key}.layer must name one other footage layer: {name!r}')
+        point = {}
+        for field, native in (('center', 'center'), ('feature_size', 'featureSize'), ('search_size', 'searchSize')):
+            if field in spec:
+                values = spec[field]
+                if not isinstance(values, list) or len(values) != 2:
+                    raise ValueError(f'{key}.{field} must contain two pixel coordinates or dimensions')
+                point[native] = [number(v, f'{key}.{field}', 0 if field == 'center' else 1) for v in values]
+        last = math.ceil(duration * fps - 1e-9) - 1
+        start, end = spec.get('start_frame', 0), spec.get('end_frame', last)
+        if type(start) is not int or type(end) is not int or not 0 <= start < end <= last:
+            raise ValueError(f'{key} requires 0 <= start_frame < end_frame <= {last}')
+        paths = {row.get('path') for row in layer.get('keyframes', [])} | set(layer.get('expressions', {}))
+        if paths & {'position', 'transform/position'}:
+            raise ValueError(f'{key} and target position animation both write the same property')
+        direction = spec.get('direction', 'forward')
+        if direction not in ('forward', 'backward'):
+            raise ValueError(f'{key}.direction must be forward or backward')
+        tracks.append((target, sources[0], point, start, end, direction))
+    return tracks
+
+
 def _validate_overlays(plan, base_dir, canvas, tracks, track_types):
     overlays = plan.setdefault('overlays', [])
     if not isinstance(overlays, list):
@@ -906,7 +1066,7 @@ def _validate_overlays(plan, base_dir, canvas, tracks, track_types):
         label = f'overlays[{index}]'
         fields(ov, {'id', 'name', 'backend', 'track', 'start', 'duration', 'width', 'height', 'fps',
                     'layers', 'script', 'recipe', 'params', 'effects', 'out_format', 'gpu', 'motion_blur',
-                    'html', 'variables', 'check', 'allow_network', 'font_path'},
+                    'html', 'variables', 'check', 'allow_network', 'font_path', 'project', 'comp', 'preview_frame'},
                label, ('start', 'duration'))
         if 'motion_blur' in ov and type(ov['motion_blur']) is not bool:
             raise ValueError(f'{label}.motion_blur must be boolean')
@@ -931,11 +1091,16 @@ def _validate_overlays(plan, base_dir, canvas, tracks, track_types):
         if backend not in ('effectcraft', 'hyperframes'):
             raise ValueError(f'{label}.backend must be effectcraft or hyperframes')
         if backend == 'hyperframes':
+            for bad_key in sorted({'project', 'comp', 'preview_frame'} & ov.keys()):
+                raise ValueError(f'{label}.{bad_key} is only supported with backend="effectcraft"')
             hyperframes_backend.validate_overlay_spec(ov, base_dir=base_dir, label=label)
         else:
             for bad_key in sorted(hyperframes_backend.HYPERFRAMES_ONLY_KEYS & set(ov)):
                 raise ValueError(f'{label}.{bad_key} is only supported with backend="hyperframes"')
-            if 'recipe' in ov:
+            source = resolve_effectcraft_project(ov, base_dir, label)
+            if source:
+                ov['project'] = source
+            elif 'recipe' in ov:
                 if 'layers' in ov or 'script' in ov:
                     raise ValueError(f'{label} cannot mix recipe with layers or script')
                 overlay_recipes.resolve_recipe_media_paths(
@@ -944,20 +1109,35 @@ def _validate_overlays(plan, base_dir, canvas, tracks, track_types):
                 overlay_recipes.validate_recipe_spec(ov)
             else:
                 if 'layers' not in ov and 'script' not in ov:
-                    raise ValueError(f'{label} must specify layers, script, or recipe')
+                    raise ValueError(f'{label} must specify project, layers, script, or recipe')
                 if 'layers' in ov and not isinstance(ov['layers'], list):
                     raise ValueError(f'{label}.layers must be an array')
                 for li, layer in enumerate(ov.get('layers', [])):
                     if not isinstance(layer, dict):
                         raise ValueError(f'{label}.layers[{li}] must be an object')
+                    validate_effectcraft_masks(layer, f'{label}.layers[{li}]')
                     if layer.get('type') == 'footage' and 'path' in layer:
                         layer['path'] = local_media_path(layer['path'], base_dir, f'{label}.layers[{li}].path')
+                mattes = effectcraft_track_mattes(ov.get('layers', []), f'{label}.layers')
+                parents = effectcraft_parents(ov.get('layers', []), f'{label}.layers')
+                focus = effectcraft_focus_targets(ov.get('layers', []), f'{label}.layers')
+                if focus and 'script' in ov:
+                    raise ValueError(f'{label}.layers focus_target cannot be combined with script')
+                if parents and 'script' in ov:
+                    raise ValueError(f'{label}.layers parent cannot be combined with script')
+                motion = effectcraft_motion_tracks(ov.get('layers', []), ov['duration'], ov['fps'], f'{label}.layers')
+                if motion and 'script' in ov:
+                    raise ValueError(f'{label}.layers motion_track cannot be combined with script')
+                if mattes and 'script' in ov:
+                    raise ValueError(f'{label}.layers track_matte cannot be combined with script')
 
 
 def provenance(plan):
     """Verify .provenance.json sidecar checksums & review flags for selected media."""
     paths = [x['path'] for group in ('clips', 'audio') for x in plan.get(group, [])]
     for ov in plan.get('overlays', []):
+        if ov.get('project'):
+            paths.append(ov['project'])
         for layer in ov.get('layers', []):
             if layer.get('type') == 'footage' and layer.get('path'):
                 paths.append(layer['path'])

@@ -1,5 +1,6 @@
 """One pure open-source whitelist, schemas, backend catalog, and BM25 knowledge retrieval."""
 from collections import Counter
+import json
 import math
 from pathlib import Path
 import re
@@ -8,27 +9,40 @@ import unicodedata
 
 RUNTIME = Path(__file__).resolve().parent / 'runtime'
 
+FILMCRAFT_SEARCH_BINS_TOOL = {
+    'name': 'openedit_search_bins',
+    'description': 'List saved and unsaved FilmCraft search bins with IDs for project.searchBinItems.',
+    'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+}
+
 _CORE = {
     'doctor': 'Diagnose local open-source FilmCraft, EffectCraft, FFmpeg, GPU, and AI dependencies.',
     'capabilities': 'Describe open-source capabilities and optionally query live FilmCraft/EffectCraft commands.',
-    'inspect': 'Probe local media and extract sample frames.',
+    'inspect': 'Probe local media, list embedded subtitle streams and extract sample frames.',
     'reference': 'Extract reference frames and scene cuts via FFmpeg.',
     'normalize-media': 'Normalize VFR or exotic-codec video to CFR H.264/AAC or ProRes for FilmCraft ingest.',
     'validate': 'Validate an open edit-plan.json (v1/v2) and probe all local media dependencies.',
     'build': 'Compile an edit plan into EffectCraft/HyperFrames ProRes 4444 overlays, a FilmCraft .fcproj project, optional previews, and optional verified export.',
-    'preview': 'Render PNG review frames from an existing FilmCraft .fcproj project.',
+    'preview': 'Render PNG review frames from a FilmCraft sequence or an EffectCraft composition.',
     'export': 'Export an existing FilmCraft .fcproj project and verify output streams with ffprobe and strict ffmpeg decode.',
     'render-overlay': 'Build and verify a standalone EffectCraft or HyperFrames RGBA PNG and ProRes 4444 alpha .mov overlay.',
     'contract-check': 'Verify live FilmCraft/EffectCraft MCP tools, required commands, and a miniature E2E strict-decode build.',
-    'upstream-check': 'Read-only check of upstream FilmCraft/EffectCraft GitHub Releases against verified baselines.',
+    'upstream-check': 'Review upstream Craft releases, FFmpeg, HyperFrames, scene detection and offline model revisions.',
     'upstream-upgrade': 'Download, SHA-256 verify, sandbox contract-check, and promote passing upstream Craft releases.',
     'filmcraft-exec': 'Run native FilmCraft JSON commands on the selected project.',
     'effectcraft-exec': 'Run native EffectCraft JSON commands or an AE-style JSX script.',
 }
 
 _SCRIPTS = {
+    'multicam-preview': ('multicam_preview.py', 'Compare FilmCraft camera angles at one program frame in a labeled PNG grid.'),
+    'effectcraft-layout': ('effectcraft_layout.py', 'Align or distribute unlocked EffectCraft layers and save a new editable project.'),
+    'craft-session': ('craft_stdio.py', 'Open a native MCP stream headlessly or connect it to an existing local desktop.'),
+    'craft-cli': ('craft_cli.py', 'Discover and run supported headless CLI actions including FilmCraft media probing and EffectCraft template rendering.'),
+    'craft-tools': ('craft_tools.py', 'List or run native FilmCraft/EffectCraft tools headlessly or in an existing local desktop session.'),
+    'caption-export': ('filmcraft_caption_export.py', 'Export FilmCraft subtitle tracks with text and frame-timing readback, including broadcast caption formats.'),
+    'media-qc': ('media_qc.py', 'Find black frames, frozen video and silence in a finished media file.'),
     'voiceover': ('voiceover.py', 'Synthesize narration with a local Piper voice into a new mono PCM WAV for the timeline.'),
-    'timeline': ('timeline_edit.py', 'Read compact active tracks and clip IDs, or save a checked batch of clip edits as a new project version.'),
+    'timeline': ('timeline_edit.py', 'Read tracks, clip speeds and source ranges, captions and review markers. Save edits including sequence.liftRange (leave a gap), sequence.cutRange (close it), sequence.makeCaptionedSubsequence (copy a frame range and trim its captions), clip replacement from the bin or Source Monitor including Match Frame, graphic text and character styles by layer, frame holds, color presets, LUTs, shot matches, mask tracking over a sequence frame range (masks.track), Essential Sound roles, dialogue loudness matching and music ducking, offline transcript.importWords, or captions.restoreEmbedded to recover editable source subtitles as a new project version.'),
     'resume-export': ('resume_export.py', 'Export H.264 or AV1 with verified restartable video segments and a continuous audio mix.'),
     'stabilize': ('stabilize.py', 'Two-pass local vid.stab camera stabilization with optional audio retained.'),
     'caption-review': ('caption_review.py', 'Locate a native caption or graphic text layer in the active sequence, optionally revise it in a new project, and render its composited frame.'),
@@ -92,6 +106,46 @@ def console_python():
     return str(python)
 
 
+def craft_profile_args(backend, data_dir, bridge_port=None):
+    if data_dir is None:
+        return []
+    if backend != 'filmcraft' or bridge_port is not None:
+        raise ValueError('data_dir requires a headless FilmCraft session')
+    if not str(data_dir).strip():
+        raise ValueError('data_dir requires a directory path')
+    directory = Path(data_dir).resolve()
+    if directory.exists() and not directory.is_dir():
+        raise ValueError(f'data_dir is not a directory: {directory}')
+    return ['--data-dir', str(directory)]
+
+
+def craft_mcp_args(backend, project=None, data_dir=None, bridge_port=None, *, autosave=False):
+    if type(autosave) is not bool:
+        raise ValueError('autosave must be a boolean')
+    if autosave and (backend != 'effectcraft' or bridge_port is not None):
+        raise ValueError('autosave requires a headless EffectCraft session')
+    args = craft_profile_args(backend, data_dir, bridge_port)
+    if bridge_port is not None:
+        if type(bridge_port) is not int or not 1 <= bridge_port <= 65535:
+            raise ValueError('bridge_port must be a local TCP port in [1, 65535]')
+        if project is not None:
+            raise ValueError('A bridge uses the already open project; omit project')
+        address = f'127.0.0.1:{bridge_port}' if backend == 'filmcraft' else str(bridge_port)
+        return [*args, 'mcp', '--bridge', address]
+    if project is not None:
+        path = Path(project).resolve()
+        if not path.is_file():
+            raise ValueError(f'Project not found: {path}')
+        args.extend(['--project', str(path)])
+    return [*args, 'mcp', '--autosave'] if autosave else [*args, 'mcp']
+
+
+def craft_session_command(backend, project=None, data_dir=None, bridge_port=None, *, autosave=False):
+    from .software_detection import find_craft_cli
+    args = craft_mcp_args(backend, project, data_dir, bridge_port, autosave=autosave)
+    return [find_craft_cli(backend), *args]
+
+
 def command_for(operation, arguments):
     if not isinstance(operation, str) or operation not in operations():
         raise ValueError(f'Unknown operation: {operation}')
@@ -153,7 +207,7 @@ OPERATION_SCHEMAS = {
     }},
     'doctor': {'params': {}},
     'capabilities': {'params': {
-        'query': _str_param('--query', description='Filter live FilmCraft commands and EffectCraft effects'),
+        'query': _str_param('--query', description='Filter live FilmCraft and EffectCraft commands and EffectCraft effects'),
         'live': _bool_param('--live', 'Probe live FilmCraft/EffectCraft CLI binaries'),
     }},
     'inspect': {'params': {
@@ -169,11 +223,19 @@ OPERATION_SCHEMAS = {
         'out': _str_param('--out', required=True, description='New reference output directory'),
         'start': _num_param('--start'),
         'duration': _num_param('--duration'),
-        'detector': _str_param('--detector', choices=('ffmpeg', 'pyscenedetect')),
+        'detector': _str_param('--detector', choices=('ffmpeg', 'pyscenedetect', 'adaptive')),
+        'adaptive_threshold': _num_param('--adaptive-threshold', description='AdaptiveDetector rolling-average threshold (default 3.0)'),
         'threshold': _num_param('--threshold', description='FFmpeg scene threshold in [0.01, 1.0] (ffmpeg detector only)'),
         'content_threshold': _num_param('--content-threshold', description='PySceneDetect ContentDetector threshold (default 27.0)'),
         'min_scene_seconds': _num_param('--min-scene-seconds', description='PySceneDetect minimum scene length in seconds (default 0.3)'),
         'max_frames': _num_param('--max-frames', 'integer', description='Integer in [2, 96]'),
+    }},
+    'media-qc': {'params': {
+        'input': _str_param('--input', required=True, description='Local media file to check'),
+        'min_black': _num_param('--min-black', description='Minimum black interval in seconds'),
+        'min_freeze': _num_param('--min-freeze', description='Minimum frozen interval in seconds'),
+        'min_silence': _num_param('--min-silence', description='Minimum silent interval in seconds'),
+        'silence_db': _num_param('--silence-db', description='Silence threshold in dB'),
     }},
     'normalize-media': {'params': {
         'input': _str_param('--input', required=True, description='Source video file or media folder for batch preparation'),
@@ -203,7 +265,8 @@ OPERATION_SCHEMAS = {
     }},
     'timeline': {'params': {
         'project': _str_param('--project', required=True),
-        'edits': _str_param('--edits', description='JSON array of edits or a local JSON file; omit for read-only timeline'),
+        'edits': {'flag': '--edits', 'type': 'json_array_or_string', 'required': False,
+                  'description': 'Array of edits, inline JSON or local JSON file path. Omit for a read-only timeline.'},
         'revision': _str_param('--revision', description='Source project SHA-256 from timeline read; required for edits'),
         'out': _str_param('--out', description='New version directory; required for edits'),
         'undo': _bool_param('--undo', 'Open the verified parent of this timeline revision'),
@@ -227,10 +290,13 @@ OPERATION_SCHEMAS = {
         'out': _str_param('--out', required=True, description='New directory for preview and optional revised project'),
         'occurrence': _num_param('--occurrence', 'integer', description='1-based chronological occurrence for repeated text'),
         'replacement': _str_param('--replacement', description='Replace just the matched text and save a new project'),
+        'start_frame': _num_param('--start-frame', 'integer', description='New first frame for a native subtitle, zero-based'),
+        'end_frame': _num_param('--end-frame', 'integer', description='New exclusive end frame for a native subtitle'),
         'position': _list_param('--position', 'number', length=2, description='Graphic layer position in pixels at the sampled frame'),
     }},
     'preview': {'params': {
-        'project': _str_param('--project', required=True, description='Path to .fcproj file'),
+        'project': _str_param('--project', required=True, description='Path to .fcproj or .ecproj file'),
+        'comp': _str_param('--comp', description='EffectCraft composition name, defaults to active'),
         'out': _str_param('--out', required=True, description='New preview directory'),
         'times': _list_param('--times', 'number', required=True, description='Timeline timestamps in seconds'),
         'max_side': _num_param('--max-side', 'integer', description='0 for full resolution'),
@@ -248,9 +314,10 @@ OPERATION_SCHEMAS = {
         'no_audio': _bool_param('--no-audio'),
     }},
     'render-overlay': {'params': {
-        'spec': _str_param('--spec', required=True, description='JSON file path or inline EffectCraft/HyperFrames overlay spec JSON'),
+        'spec': _str_param('--spec', required=True, description='JSON file path or inline overlay spec; EC target layers may use motion_track to follow a point on footage.'),
         'out': _str_param('--out', required=True, description='New overlay output directory'),
         'no_video': _bool_param('--no-video', 'Skip ProRes 4444 MOV export and emit PNG/ecproj only'),
+        'preview_time': _num_param('--preview-time', description='Seconds within the overlay to sample for the RGBA preview'),
         'gpu': _bool_param('--gpu', 'Enable EffectCraft GPU flag during render'),
         'resolution': _str_param('--resolution', choices=('full', 'half', 'third', 'quarter')),
         'quality': _str_param('--quality', choices=('best', 'draft')),
@@ -259,9 +326,12 @@ OPERATION_SCHEMAS = {
     }},
     'contract-check': {'params': {
         'out': _str_param('--out', description='Optional new directory to retain regression build artifacts'),
+        'report': _str_param('--report', description='Write the complete JSON report in a new file and return its path'),
         'skip_e2e': _bool_param('--skip-e2e', 'Only verify MCP tool/command contracts and skip micro E2E render'),
+        'inventory': _bool_param('--inventory', 'Include the installed Craft tools and native command IDs with their declared parameters'),
     }},
     'upstream-check': {'params': {
+        'components': _list_param('--components', description='Groups to review: craft (default), ffmpeg, hyperframes, scenes, models'),
         'review_dir': _str_param('--review-dir', description='Persist release notes, per-change assessments and review progress here'),
         'verify_pair': _bool_param('--verify-pair', 'Test installed and candidate Craft pair in isolated directories, saving receipts to review_dir'),
         'state': _str_param('--state', description='Optional JSON path storing previously seen upstream release tags'),
@@ -279,6 +349,49 @@ OPERATION_SCHEMAS = {
         'retry_failed': _bool_param('--retry-failed', 'Re-attempt releases previously blocked by sandbox contract-check'),
         'timeout': _num_param('--timeout', 'integer', description='HTTP timeout in seconds (default 30)'),
     }},
+    'craft-cli': {'params': {
+        'backend': _str_param('--backend', required=True, choices=('filmcraft', 'effectcraft')),
+        'action': _str_param('--action', description='Omit to discover supported actions and arguments'),
+        'project': _str_param('--project', description='Existing project for this action'),
+        'args': _list_param('--arg', repeat=True, description='Native argument tokens for this action'),
+    }},
+    'multicam-preview': {'params': {
+        'project': _str_param('--project', required=True),
+        'frame': _num_param('--frame', 'integer', required=True, description='Zero-based program frame'),
+        'page': _num_param('--page', 'integer', description='Zero-based native camera grid page'),
+        'layout': _str_param('--layout', choices=('auto', '2x2', '3x3', '4x4'), description='Camera grid layout used for paging'),
+        'cell_side': _num_param('--cell-side', 'integer', description='Maximum long side of each angle image (default 320)'),
+        'out': _str_param('--out', required=True, description='New directory for the PNG and per-camera identities'),
+    }},
+    'effectcraft-layout': {'params': {
+        'project': _str_param('--project', required=True),
+        'out': _str_param('--out', required=True, description='New .ecproj path'),
+        'comp': _num_param('--comp', 'integer', description='Composition ID (default: active composition)'),
+        'layers': _list_param('--layer', 'integer', repeat=True, required=True, description='Layer IDs from get_comp'),
+        'action': _str_param('--action', required=True, choices=('align', 'distribute')),
+        'edge': _str_param('--edge', required=True, choices=('left', 'hcenter', 'right', 'top', 'vcenter', 'bottom')),
+        'to': _str_param('--to', choices=('composition', 'selection'), description='Alignment reference, only for align'),
+    }},
+    'craft-session': {'params': {
+        'backend': _str_param('--backend', required=True, choices=('filmcraft', 'effectcraft')),
+        'project': _str_param('--project', description='Existing project to open in the headless MCP stream'),
+        'data_dir': _str_param('--data-dir', description='Optional FilmCraft headless profile for presets and preferences'),
+        'bridge_port': _num_param('--bridge-port', 'integer', description='Local control port of an already running desktop instance'),
+        'autosave': _bool_param('--autosave', 'Keep recovery checkpoints in headless EffectCraft'),
+    }},
+    'craft-tools': {'params': {
+        'backend': _str_param('--backend', required=True, choices=('filmcraft', 'effectcraft')),
+        'data_dir': _str_param('--data-dir', description='Optional FilmCraft headless profile directory for presets and preferences, shared by calls using the same path.'),
+        'bridge_port': _num_param('--bridge-port', 'integer', description='Local control port of an already running FC/EC desktop instance. Uses its open project.'),
+        'effect_filter': _str_param('--effect-filter', description='Find effect definitions and entrypoints by ID, name, kind or category; * lists all. Omit calls.'),
+        'command_filter': _str_param('--command-filter', description='Find native editing commands with input declarations and call templates; * lists all. Omit calls and effect_filter.'),
+        'offset': _num_param('--offset', 'integer', description='Start at next_offset from the previous catalog page'),
+        'limit': _num_param('--limit', 'integer', description='Matching entries per page, default 24 inline or all in out'),
+        'project': _str_param('--project', description='Existing project to open at session start'),
+        'calls': {'flag': '--calls', 'type': 'json_array_or_string', 'required': False,
+                  'description': 'Array of {tool, arguments}, inline JSON or JSON file path. Optional bindings copy earlier results into null argument slots, e.g. [{"from":[1,"bin"],"to":["params","parent"]}]. Steps start at 1, array indices at 0. Set native=true for the exact wire signature. Omit calls to discover tools, including openedit_search_bins for FilmCraft.'},
+        'out': _str_param('--out', description='Optional new JSON result file for large responses or PNG data'),
+    }},
     'filmcraft-exec': {'params': {
         'commands': _str_param('--commands', required=True, description='JSON array [{id, params}] or file path'),
         'project': _str_param('--project'),
@@ -289,6 +402,12 @@ OPERATION_SCHEMAS = {
         'script': _str_param('--script', description='AE-style JS source string or .jsx path'),
         'project': _str_param('--project'),
         'save_as': _str_param('--save-as'),
+    }},
+    'caption-export': {'params': {
+        'project': _str_param('--project', required=True, description='Existing FilmCraft project'),
+        'out': _str_param('--out', required=True, description='New subtitle delivery directory'),
+        'tracks': _list_param('--tracks', 'integer', description='Native subtitle track IDs, default all populated tracks'),
+        'formats': _list_param('--formats', description='Defaults to srt, vtt, ttml. Also accepts dfxp, scc, mcc and stl.'),
     }},
     'captions': {'params': {
         'plan': _str_param(None, required=True, positional=True, description='Input edit plan JSON path'),
@@ -413,6 +532,7 @@ OPERATION_SCHEMAS = {
         'out': _str_param('--out', required=True, description='New output directory'),
         'model': _str_param('--model', description='Local faster-whisper model directory (else OPENEDIT_WHISPER_MODEL)'),
         'language': _str_param('--language', description="'auto' or language code such as zh / en"),
+        'task': _str_param('--task', choices=('transcribe', 'translate'), description='Translate multilingual speech into English segment subtitles'),
         'beam_size': _num_param('--beam-size', 'integer'),
         'device': _str_param('--device', choices=('cpu', 'cuda', 'auto')),
         'gpu': _bool_param('--gpu', 'Prefer CUDA GPU when available'),
@@ -629,7 +749,8 @@ OPERATION_SCHEMAS = {
         'out': _str_param('--out', required=True, description='New output directory for shot-search-report.json and thumbnails'),
         'top_k': _num_param('--top-k', 'integer'),
         'stride': _num_param('--stride'),
-        'detector': _str_param('--detector', choices=('auto', 'pyscenedetect', 'stride')),
+        'detector': _str_param('--detector', choices=('auto', 'pyscenedetect', 'adaptive', 'stride')),
+        'adaptive_threshold': _num_param('--adaptive-threshold', description='Threshold for the adaptive scene detector'),
         'index_cache': _str_param('--index-cache', description='External directory to cache shot embeddings'),
         'backend': _str_param('--backend', choices=('auto', 'siglip2', 'histogram')),
         'gpu': _bool_param('--gpu', 'Enable CUDA GPU inference when available'),
@@ -846,7 +967,9 @@ def operation_schemas(operation=None):
 
 def _format_scalar(name, value, spec):
     kind = spec['type']
-    if kind == 'string':
+    if kind == 'json_array_or_string' and isinstance(value, list):
+        text = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+    elif kind in ('string', 'json_array_or_string'):
         if not isinstance(value, str) or '\0' in value:
             raise ValueError(f'Parameter {name} must be a string without NUL')
         text = value

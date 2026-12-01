@@ -1,6 +1,10 @@
 """Open-source software backend catalog and routing helpers; no host or filesystem side effects."""
 from copy import deepcopy
 
+CRAFT_DESKTOP_TOOLS = {
+    'filmcraft': {'ui_click', 'ui_control', 'ui_drag', 'ui_elements', 'ui_inspect', 'ui_key', 'ui_screenshot', 'ui_type'},
+    'effectcraft': {'screenshot', 'ui_inspect', 'ui_elements', 'ui_click', 'ui_drag', 'ui_key', 'ui_type', 'ui_set', 'control'},
+}
 
 _ROLES = [
     {'id': 'editing', 'label': '剪辑与时间轴', 'description': '负责多轨时间轴剪辑、转场、图形字幕、调色与最终成片导出。'},
@@ -23,7 +27,7 @@ _CATALOG = [
             '无头导出已实测验证，人工 GUI 打开 .fcproj 微调与完整视听审片由使用者按需执行。',
         ],
         'guides': ['editing', 'capabilities', 'plan-format', 'reference/openedit'],
-        'operations': ['doctor', 'capabilities', 'validate', 'build', 'preview', 'export', 'filmcraft-exec', 'contract-check', 'upstream-check', 'upstream-upgrade'],
+        'operations': ['doctor', 'capabilities', 'validate', 'build', 'preview', 'export', 'filmcraft-exec', 'craft-tools', 'craft-cli', 'contract-check', 'upstream-check', 'upstream-upgrade'],
         'single_supported': True,
         'routing': '通过 validate / build / preview / export 或 filmcraft-exec 驱动，生成明文 .fcproj 并严格校验导出成片。',
     },
@@ -38,7 +42,7 @@ _CATALOG = [
             '透明叠层统一使用 ProRes 4444 RGBA (.mov) 中间件（Phase 0 实测 WebM VP9 默认导出不含可用 Alpha）。',
         ],
         'guides': ['editing', 'capabilities', 'plan-format', 'reference/openedit'],
-        'operations': ['render-overlay', 'effectcraft-exec', 'build', 'contract-check', 'upstream-check', 'upstream-upgrade'],
+        'operations': ['render-overlay', 'effectcraft-exec', 'craft-tools', 'craft-cli', 'build', 'contract-check', 'upstream-check', 'upstream-upgrade'],
         'single_supported': True,
         'routing': '复杂动效与透明叠层经 render-overlay 或 build 内的 overlays 自动渲染为 ProRes 4444 (.mov) 并交由 FilmCraft 合成。',
     },

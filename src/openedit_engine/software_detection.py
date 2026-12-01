@@ -277,6 +277,10 @@ def _query_cli_version(cli_path):
     return match.group(1) if match else 'unknown'
 
 
+class CraftCliNotInstalled(ValueError):
+    """Discovery completed without finding an installed Craft executable."""
+
+
 def find_craft_cli(app_id):
     """Locate filmcraft-cli or effectcraft-cli executable without starting the GUI."""
     if app_id not in ('filmcraft', 'effectcraft'):
@@ -292,7 +296,7 @@ def find_craft_cli(app_id):
     for candidate in _craft_candidates(app_id):
         if candidate and candidate.is_file():
             return str(candidate.resolve())
-    raise ValueError(f'{app_id}-cli not found; install ArtCraft {title} or set {env_key}')
+    raise CraftCliNotInstalled(f'{app_id}-cli not found; install ArtCraft {title} or set {env_key}')
 
 
 def _detect_craft(app_id, state=None):

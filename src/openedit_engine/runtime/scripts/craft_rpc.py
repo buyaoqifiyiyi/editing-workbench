@@ -1,9 +1,14 @@
 """Minimal stdio JSON-RPC 2.0 MCP client for headless FilmCraft and EffectCraft processes."""
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
 from openedit_engine import __version__
+
+import craft_adaptation
+
+LOGGER = logging.getLogger(__name__)
 
 
 class CraftMcpClient:
@@ -14,6 +19,10 @@ class CraftMcpClient:
         self.timeout = timeout
         self._proc = None
         self._next_id = 0
+        self._server_name = None
+        self.server_version = None
+        self._adaptation_routes = None
+        self.compatibility = {}
 
     def __enter__(self):
         self.start()
@@ -38,7 +47,7 @@ class CraftMcpClient:
             env=dict(os.environ, PYTHONIOENCODING='utf-8'),
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
         )
-        self.request(
+        initialized = self.request(
             'initialize',
             {
                 'protocolVersion': '2025-03-26',
@@ -46,6 +55,8 @@ class CraftMcpClient:
                 'clientInfo': {'name': 'openedit-engine', 'version': __version__},
             },
         )
+        self._server_name = (initialized.get('serverInfo') or {}).get('name')
+        self.server_version = (initialized.get('serverInfo') or {}).get('version')
         self.notify('notifications/initialized')
 
     def _send(self, payload):
@@ -69,6 +80,9 @@ class CraftMcpClient:
             message = json.loads(text)
             if message.get('id') == request_id:
                 return message
+            if message.get('method') == 'notifications/tools/list_changed':
+                self._adaptation_routes = None
+                self.compatibility = {}
 
     def request(self, method, params=None):
         self._next_id += 1
@@ -88,11 +102,48 @@ class CraftMcpClient:
             payload['params'] = params
         self._send(payload)
 
+    def list_native_tools(self):
+        """Read the native directory, including all pages, without adding aliases."""
+        page = self.request('tools/list')
+        tools = list(page['tools'])
+        seen = set()
+        while cursor := page.get('nextCursor'):
+            if cursor in seen:
+                raise RuntimeError('Native tools/list returned a repeated cursor')
+            seen.add(cursor)
+            page = self.request('tools/list', {'cursor': cursor})
+            tools.extend(page['tools'])
+        return tools
+
     def list_tools(self):
-        return self.request('tools/list').get('tools', [])
+        """Expose native tools and any additional stable workbench names."""
+        tools = self.list_native_tools()
+        if self._server_name != 'effectcraft':
+            return tools
+        self._adaptation_routes = craft_adaptation.routes_for(tools)
+        self.compatibility = craft_adaptation.decisions_for(self._adaptation_routes)
+        return craft_adaptation.public_catalog(tools, self._adaptation_routes, self.compatibility)
 
     def call_tool(self, name, arguments=None):
-        result = self.request('tools/call', {'name': name, 'arguments': arguments or {}})
+        arguments = arguments or {}
+        lookup = craft_adaptation.essential_lookup(self._server_name, name, arguments)
+        if lookup is not None:
+            instance = self.call_tool('execute_command', {'command': 'essential.instance', 'params': lookup})
+            arguments = craft_adaptation.essential_named_args(arguments, instance)
+        native_name = name
+        if self._server_name == 'effectcraft' and name in craft_adaptation.ALIASES:
+            if self._adaptation_routes is None:
+                self.list_tools()
+            native_name, arguments, decision = craft_adaptation.prepare_call(
+                name, arguments, self._adaptation_routes[name],
+            )
+            if decision:
+                LOGGER.warning('Craft MCP adaptation %s', json.dumps(decision, sort_keys=True))
+        return self.call_native_tool(native_name, arguments)
+
+    def call_native_tool(self, name, arguments):
+        """Send exactly one request using the selected native declaration."""
+        result = self.request('tools/call', {'name': name, 'arguments': arguments})
         is_err = result.get('isError', False)
         contents = result.get('content', [])
         if any(item.get('type') == 'image' for item in contents) and not is_err:
@@ -117,6 +168,10 @@ class CraftMcpClient:
             return 0, ''
         proc = self._proc
         self._proc = None
+        self._server_name = None
+        self.server_version = None
+        self._adaptation_routes = None
+        self.compatibility = {}
         try:
             if proc.stdin:
                 proc.stdin.close()

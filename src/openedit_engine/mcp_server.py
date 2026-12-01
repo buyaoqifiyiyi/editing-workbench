@@ -6,21 +6,25 @@ from contextlib import asynccontextmanager
 import json
 import os
 from pathlib import Path
-from typing import Any
+from tempfile import TemporaryDirectory
+from typing import Any, Literal
 import anyio
 
+from mcp import MCPError
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import CallToolResult, ImageContent, TextContent
-from pydantic import StrictInt
+from pydantic import StrictBool, StrictInt
 
 from . import __version__, api
+from .craft_sessions import CraftSessions
 from .jobs import JobManager
 from .runtime.scripts import workbench_release
 
 
 def create_server(state_dir=None, *, check_releases=True):
     manager = JobManager(state_dir)
+    craft = CraftSessions(manager.state_dir)
     launch_error = None
     update_process = None
 
@@ -36,7 +40,7 @@ def create_server(state_dir=None, *, check_releases=True):
             yield {}
         finally:
             with anyio.CancelScope(shield=True):
-                await manager.close()
+                await asyncio.gather(manager.close(), craft.shutdown())
 
     server = MCPServer(
         'openedit-engine',
@@ -178,20 +182,110 @@ def create_server(state_dir=None, *, check_releases=True):
         ])
 
     @server.tool()
-    async def preview_frame(project: str, seconds: float, out: str, max_side: StrictInt = 1280) -> CallToolResult:
-        """Return one composited project frame as an inline PNG. Use a fresh output directory; max_side is 1..2160."""
+    async def craft_session(action: Literal['open', 'list', 'call', 'close'], session_id: str | None = None,
+                            backend: Literal['filmcraft', 'effectcraft'] | None = None, project: str | None = None,
+                            tool: str | None = None, arguments: dict[str, Any] | None = None,
+                            data_dir: str | None = None, bridge_port: StrictInt | None = None,
+                            autosave: StrictBool | None = None) -> CallToolResult:
+        """Keep a native editing session across calls. Open with backend and an optional project for headless editing,
+        or pass bridge_port to connect to an already open local desktop. Headless FilmCraft also accepts data_dir.
+        List or call native tools and close with session_id. Render and screenshot tools return inline pixels.
+        Headless open accepts autosave=true for recovery checkpoints and reports previous sessions.
+        For FilmCraft, project_inspect and tool reply metadata report whether the checkpoint was saved.
+        Save explicitly to deliver a project. Closing a bridge session disconnects it from the local desktop."""
+        try:
+            with anyio.CancelScope(shield=action == 'close'):
+                result = await craft.dispatch(action, session_id, backend, project, tool, arguments, data_dir, bridge_port,
+                                              autosave=autosave)
+        except TimeoutError as exc:
+            raise ToolError('Timed out waiting for the native Craft engine') from exc
+        except (ValueError, OSError, MCPError, anyio.ClosedResourceError, anyio.BrokenResourceError) as exc:
+            raise ToolError(str(exc) or 'The native Craft connection closed') from exc
+        if isinstance(result, CallToolResult):
+            return result
+        return CallToolResult(content=[TextContent(text=json.dumps(result, ensure_ascii=False))])
+
+    @server.tool()
+    async def effectcraft_layout(session_id: str, layers: list[StrictInt], action: Literal['align', 'distribute'],
+                                 edge: Literal['left', 'hcenter', 'right', 'top', 'vcenter', 'bottom'],
+                                 to: Literal['composition', 'selection'] | None = None) -> dict[str, Any]:
+        """Align or distribute unlocked layers in the active EC composition, using IDs from get_comp.
+        Returns moved and skipped locked IDs. The edit is undoable in the same session.
+        For a saved copy use start_job('effectcraft-layout', ...)."""
+        return await craft.layout(session_id, layers, action, edge, to)
+
+    @server.tool()
+    async def preview_frame(project: str, seconds: float, out: str, max_side: StrictInt = 1280,
+                            comp: str | None = None) -> CallToolResult:
+        """Return an inline PNG from a .fcproj sequence or a .ecproj composition (optional comp name). Use a fresh directory."""
         if not 1 <= max_side <= 2160:
             raise ToolError('max_side must be in 1..2160')
-        await render_job('preview', dict(project=project, times=[seconds], out=out, max_side=max_side))
+        await render_job('preview', dict(project=project, times=[seconds], out=out, max_side=max_side, comp=comp))
         report = json.loads((Path(out) / 'preview.json').read_text(encoding='utf-8'))
         return await image_reply(report, Path(out) / 'frame-0.png')
 
     @server.tool()
+    async def multicam_preview(frame: StrictInt, out: str, project: str | None = None, page: StrictInt = 0,
+                               cell_side: StrictInt = 320,
+                               layout: Literal['auto', '2x2', '3x3', '4x4'] | None = None,
+                               session_id: str | None = None) -> CallToolResult:
+        """Compare camera angles on one zero-based FilmCraft program frame. Returns an inline labeled PNG
+        and camera identities. Pass a saved project or a live session_id, and a new output directory."""
+        if (project is None) == (session_id is None):
+            raise ToolError('Supply exactly one of project or session_id')
+        params = dict(frame=frame, page=page, cell_side=cell_side)
+        if layout is not None:
+            params['layout'] = layout
+        target = Path(out).resolve()
+        if session_id is None:
+            await render_job('multicam-preview', dict(params, project=project, out=str(target)))
+            report = json.loads((target / 'multicam.json').read_text(encoding='utf-8'))
+        else:
+            if target.exists():
+                raise ToolError(f'Output already exists: {target}')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(prefix='openedit-cameras-', dir=target.parent) as tmp:
+                snapshot = Path(tmp) / 'snapshot.fcproj'
+                stage = Path(tmp) / 'angles'
+                try:
+                    with anyio.CancelScope(shield=True):
+                        await craft.copy_filmcraft_project(session_id, snapshot)
+                    await render_job('multicam-preview', dict(params, project=str(snapshot), out=str(stage)))
+                    receipt = stage / 'multicam.json'
+                    report = json.loads(receipt.read_text(encoding='utf-8'))
+                    report.update(project=None, source_session=session_id, preview=str(target / 'cameras.png'))
+                    receipt.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+                    if target.exists():
+                        raise FileExistsError(f'Output already exists: {target}')
+                    stage.rename(target)
+                except (OSError, ValueError, MCPError, anyio.ClosedResourceError, anyio.BrokenResourceError) as exc:
+                    raise ToolError(str(exc) or 'The FilmCraft session closed') from exc
+        return await image_reply(report, report['preview'])
+
+    @server.tool()
+    async def desktop_screenshot(backend: Literal['filmcraft', 'effectcraft'], bridge_port: StrictInt) -> CallToolResult:
+        """Return the current window as an inline PNG from an already-open local FC or EC control port."""
+        if not 1 <= bridge_port <= 65535:
+            raise ToolError('bridge_port must be in 1..65535')
+        tool = 'ui_screenshot' if backend == 'filmcraft' else 'screenshot'
+        with TemporaryDirectory(prefix='openedit-desktop-') as tmp:
+            response = Path(tmp) / 'response.json'
+            await render_job('craft-tools', {'backend': backend, 'bridge_port': bridge_port,
+                                             'calls': [{'tool': tool}], 'out': str(response)})
+            report = json.loads(await asyncio.to_thread(response.read_text, encoding='utf-8'))
+        for item in report['results'][0]:
+            if isinstance(item, dict) and item.get('type') == 'image' and item.get('mimeType') == 'image/png':
+                return CallToolResult(content=[ImageContent(data=item['data'], mime_type='image/png')])
+        raise ToolError(f'{backend} desktop returned no PNG')
+
+    @server.tool()
     async def caption_review(project: str, text: str, out: str, occurrence: StrictInt | None = None,
-                             replacement: str | None = None, position: list[float] | None = None) -> CallToolResult:
-        """Find exact text in the active .fcproj sequence and return its composited image. Use a fresh output directory. Optional edits save a new project; position [x,y] in pixels is for graphics."""
+                             replacement: str | None = None, position: list[float] | None = None,
+                             start_frame: StrictInt | None = None, end_frame: StrictInt | None = None) -> CallToolResult:
+        """Find exact text and return its composited frame. Edits save a new .fcproj. Native subtitles accept a zero-based start_frame and exclusive end_frame. Graphics accept position [x,y] in pixels."""
         await render_job('caption-review', dict(project=project, text=text, out=out, occurrence=occurrence,
-                                               replacement=replacement, position=position))
+                                               replacement=replacement, position=position,
+                                               start_frame=start_frame, end_frame=end_frame))
         report = json.loads((Path(out) / 'review.json').read_text(encoding='utf-8'))
         return await image_reply(report, Path(out) / 'frame.png')
 
