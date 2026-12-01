@@ -66,10 +66,14 @@ class ReviewedUpgradeTests(unittest.TestCase):
         import shutil
         shutil.copytree(self.root / 'filmcraft-0.2.0', self.stage / 'filmcraft')
         self.state = pinned
+        coverage = {'suite_status': 'passed', 'invoked_in_passing_suite': ['script.create'],
+                    'without_passing_direct_case': []}
+        self.receipt['candidate']['filmcraft']['command_change_verification'] = coverage
         result = self.activate()
         self.assertEqual(result['status'], 'upgraded')
         accepted = json.loads(self.state_path.read_text())
         self.assertEqual(accepted['custom_field'], 'preserved')
+        self.assertEqual(accepted['verified_versions']['filmcraft']['command_change_verification'], coverage)
         self.assertEqual(accepted['previous_pair'], pinned['active_pair'])
 
     def test_rollback_hold_precedes_candidate_download(self):

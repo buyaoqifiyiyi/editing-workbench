@@ -15,6 +15,23 @@ def release(tag, notes):
 
 
 class CraftReviewTests(unittest.TestCase):
+    def test_review_summary_names_unexercised_changed_commands(self):
+        import tempfile
+        coverage = {'suite_status': 'passed', 'invoked_in_passing_suite': ['script.create'],
+                    'without_passing_direct_case': ['script.future']}
+        scan = {'checked_at': 'test', 'apps': {
+            app: {'repo': repo, 'fetch_ok': True, 'latest_tag': 'v1',
+                  'local_baseline': {'verified_baseline': '0.1.0'}} for app, repo in review.guard.TRACKED_REPOS}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(review, 'collect'), patch.object(
+                review, 'compare_pair', return_value={'directory': str(Path(tmp) / 'runs/test'), 'status': 'passed',
+                    'candidate': {'filmcraft': {'command_change_verification': coverage}, 'effectcraft': {}}}):
+            result = review.review(scan, tmp, verify=True, timeout=10)
+            ledger = review.core.read_json(Path(result['ledger']))
+            self.assertEqual(ledger['last_pair_check']['command_change_verification'], {'filmcraft': coverage})
+            summary = Path(result['summary']).read_text(encoding='utf-8')
+            self.assertIn('2 条命令中，1 条', summary)
+            self.assertIn('尚缺直接验证的命令包括 script.future', summary)
+
     def test_history_keeps_all_intermediate_releases_and_requires_endpoint(self):
         with patch.object(review.guard, '_github_json', return_value=[
                 release('v0.3.0', ''), release('v0.1.1', ''), release('v0.1.0', ''),

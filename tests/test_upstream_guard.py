@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import ssl
 from pathlib import Path
 import subprocess
 import sys
@@ -60,6 +61,24 @@ class _FakeContractMcp:
 
 
 class UpstreamGuardTests(unittest.TestCase):
+    def test_release_request_retries_truncated_tls_but_preserves_certificate_errors(self):
+        premature = urllib.error.URLError(ssl.SSLEOFError(8, 'TLS ended early'))
+        bad_certificate = urllib.error.URLError(ssl.SSLCertVerificationError(1, 'certificate verification failed'))
+        with patch.object(upstream_guard.urllib.request, 'urlopen',
+                          side_effect=[premature, _FakeHttpResponse({'tag_name': 'v1'})]) as fetch:
+            result = upstream_guard._github_json('storytold/filmcraft', 'releases/latest', timeout=5)
+            self.assertEqual(result['tag_name'], 'v1')
+            self.assertEqual(fetch.call_count, 2)
+        with patch.object(upstream_guard.urllib.request, 'urlopen', side_effect=bad_certificate) as fetch:
+            with self.assertRaises(urllib.error.URLError):
+                upstream_guard._github_json('storytold/filmcraft', 'releases/latest', timeout=5)
+            self.assertEqual(fetch.call_count, 1)
+
+    def test_catalog_keeps_declared_parameters_and_ignores_selection_state(self):
+        commands = ['legacy', {'command': 'edit.cut', 'params': '{clip}', 'enabled': False, 'label': 'Cut'}]
+        self.assertEqual(upstream_guard._command_catalog({'commands': commands}),
+                         {'legacy': {}, 'edit.cut': {'params': '{clip}', 'label': 'Cut'}})
+
     def setUp(self):
         token_patch = patch.object(upstream_guard, '_resolve_github_token', return_value=None)
         token_patch.start()
@@ -197,10 +216,12 @@ class UpstreamGuardTests(unittest.TestCase):
                 patch.object(upstream_guard.filmcraft_backend, 'find_cli', return_value='C:/tools/filmcraft-cli.exe'), \
                 patch.object(upstream_guard.effectcraft_backend, 'find_cli', return_value='C:/tools/effectcraft-cli.exe'), \
                 patch.object(upstream_guard.craft_rpc, 'CraftMcpClient', side_effect=fake_mcp):
-            ok_res = upstream_guard.contract_check(skip_e2e=True)
+            ok_res = upstream_guard.contract_check(skip_e2e=True, inventory=True)
         self.assertEqual(ok_res['status'], 'passed')
         self.assertEqual(ok_res['filmcraft']['missing_tools'], [])
         self.assertEqual(ok_res['effectcraft']['missing_commands'], [])
+        self.assertEqual(set(ok_res['filmcraft']['inventory']['commands']), set(upstream_guard.FILMCRAFT_REQUIRED_COMMANDS))
+        self.assertEqual(ok_res['effectcraft']['inventory']['tools'], sorted(upstream_guard.EFFECTCRAFT_REQUIRED_TOOLS))
 
         def broken_mcp(cmd, **kwargs):
             del kwargs
@@ -218,6 +239,90 @@ class UpstreamGuardTests(unittest.TestCase):
         self.assertEqual(bad_res['status'], 'failed')
         self.assertEqual(bad_res['filmcraft']['missing_tools'], ['render_frame'])
         self.assertEqual(bad_res['effectcraft']['missing_commands'], ['layer.addItem'])
+
+    def test_candidate_requires_readable_installed_command_catalog(self):
+        def session(cmd):
+            if cmd[0] == 'installed-cli':
+                if isinstance(old_commands, Exception):
+                    raise old_commands
+                return _FakeContractMcp(['command_list'], old_commands)
+            if cmd[0] == 'candidate-cli':
+                return _FakeContractMcp(upstream_guard.FILMCRAFT_REQUIRED_TOOLS, upstream_guard.FILMCRAFT_REQUIRED_COMMANDS)
+            return _FakeContractMcp(upstream_guard.EFFECTCRAFT_REQUIRED_TOOLS, upstream_guard.EFFECTCRAFT_REQUIRED_COMMANDS)
+
+        def installed_or_candidate():
+            if 'OPENEDIT_FILMCRAFT_CLI' in os.environ:
+                return os.environ['OPENEDIT_FILMCRAFT_CLI']
+            if isinstance(installed, Exception):
+                raise installed
+            return installed
+
+        with (patch.dict(os.environ), patch.object(upstream_guard.software_detection, 'detect_backends',
+                                                   return_value=self._mock_backends()),
+              patch.object(upstream_guard.filmcraft_backend, 'find_cli', side_effect=installed_or_candidate),
+              patch.object(upstream_guard.effectcraft_backend, 'find_cli', return_value='companion'),
+              patch.object(upstream_guard.craft_rpc, 'CraftMcpClient', side_effect=session)):
+            os.environ.pop('OPENEDIT_FILMCRAFT_CLI', None)
+            for installed, old_commands, expected in (
+                ('installed-cli', RuntimeError('handshake failed'), 'handshake failed'),
+                ('installed-cli', [], 'command_list'),
+                ('installed-cli', ['valid', None], 'command_list'),
+                ('installed-cli', ['duplicated', 'duplicated'], 'command_list'),
+                (ValueError('broken active pair'), [], 'broken active pair'),
+            ):
+                with self.subTest(expected=expected):
+                    report = upstream_guard.contract_check(filmcraft_cli='candidate-cli', skip_e2e=True)
+                    self.assertEqual(report['status'], 'failed')
+                    failure = upstream_guard._summarize_contract_failure('filmcraft', report)
+                    self.assertIn(expected, failure['comparison_error'])
+                    self.assertNotIn('changes_from_installed', report['filmcraft'])
+            for installed in ('candidate-cli', upstream_guard.software_detection.CraftCliNotInstalled('not installed')):
+                report = upstream_guard.contract_check(filmcraft_cli='candidate-cli', skip_e2e=True)
+                self.assertEqual(report['status'], 'passed')
+                self.assertNotIn('changes_from_installed', report['filmcraft'])
+
+    def test_candidate_changes_and_public_mcp_failure_reach_upgrade_gate(self):
+        current = {'tool_schemas': {'get_comp': {'required': []}}, 'commands': {'removed': {}, 'modified': {}}}
+        candidate = {'tool_schemas': {'get_comp': {'required': ['comp']}},
+                     'commands': {'new': {}, 'modified': {'params': '{clip}'}}}
+        current['bridge_tool_schemas'] = {'screenshot': {'properties': {'region': {}}}, 'widget_probe': {}}
+        candidate['bridge_tool_schemas'] = {'screenshot': {'properties': {'bounds': {}}}}
+        def probe(app, finder, *args):
+            inventory = candidate if str(finder()) == 'candidate-cli' else current
+            return {'contract_ok': True, 'inventory': inventory}
+
+        with patch.object(upstream_guard, '_probe_craft_contract', side_effect=probe), \
+                patch.object(upstream_guard.software_detection, 'detect_backends', return_value=self._mock_backends()), \
+                patch.object(upstream_guard.effectcraft_backend, 'find_cli',
+                             side_effect=lambda: os.environ.get('OPENEDIT_EFFECTCRAFT_CLI', 'installed-cli')), \
+                patch.object(upstream_guard.filmcraft_backend, 'find_cli', return_value='companion'), \
+                patch.object(upstream_guard, '_run_micro_e2e', return_value={'status': 'passed'}), \
+                patch('craft_agent_cases.verify', return_value={'effectcraft': {
+                    'status': 'failed', 'error': 'redo: expected restored layer'}}) as verify:
+            report = upstream_guard.contract_check(effectcraft_cli='candidate-cli')
+            verify.return_value = {
+                'effectcraft': {'status': 'passed', 'command_coverage': {'invoked_by_native_cases': ['modified']}},
+                'effectcraft-layer-styles': {'status': 'failed', 'error': 'pixels did not change'},
+            }
+            style_failure = upstream_guard.contract_check(effectcraft_cli='candidate-cli')
+            self.assertEqual(style_failure['effectcraft']['command_change_verification'], {
+                'suite_status': 'failed', 'invoked_in_passing_suite': [], 'without_passing_direct_case': ['modified', 'new'],
+            })
+        self.assertEqual(report['status'], 'failed')
+        failure = upstream_guard._summarize_contract_failure('effectcraft', report)
+        self.assertEqual(failure['requires_adaptation'], {
+            'commands': ['removed'], 'bridge_tools': ['widget_probe'],
+            'tool_parameters': {'get_comp': {'new_required': ['comp']}},
+            'bridge_tool_parameters': {'screenshot': {'removed': ['region']}},
+        })
+        self.assertIn('redo: expected restored layer', failure['e2e_error'])
+        self.assertEqual(failure['command_change_verification'], {
+            'suite_status': 'failed', 'invoked_in_passing_suite': [], 'without_passing_direct_case': ['modified', 'new'],
+        })
+        changes = failure['changes_from_installed']
+        self.assertEqual(changes['commands'], {'added': ['new'], 'removed': ['removed'], 'changed': ['modified'],
+            'details': {'modified': {'params': {'installed': None, 'candidate': '{clip}'}}}})
+        self.assertEqual(changes['tool_schemas']['changed'], ['get_comp'])
 
     def test_effectcraft_footage_layer_uses_file_import_and_add_item(self):
         calls = []

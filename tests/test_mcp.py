@@ -40,7 +40,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                     tools = await client.list_tools()
                     self.assertEqual({t.name for t in tools.tools},
                                      {'describe_operations', 'read_guide', 'search_knowledge',
-                                      'start_job', 'job_status', 'read_job_output', 'cancel_job', 'preview_frame', 'caption_review'})
+                                      'start_job', 'job_status', 'read_job_output', 'cancel_job', 'craft_session', 'preview_frame', 'multicam_preview', 'effectcraft_layout', 'desktop_screenshot', 'caption_review'})
                     discovered = await client.call_tool('describe_operations', {})
                     self.assertFalse(discovered.is_error)
                     for op in ('doctor', 'validate', 'build', 'render-overlay', 'filmcraft-exec', 'effectcraft-exec'):
@@ -97,7 +97,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     {t.name for t in tools.tools},
                     {'describe_operations', 'read_guide', 'search_knowledge',
-                     'start_job', 'job_status', 'read_job_output', 'cancel_job', 'preview_frame', 'caption_review'},
+                     'start_job', 'job_status', 'read_job_output', 'cancel_job', 'craft_session', 'preview_frame', 'multicam_preview', 'effectcraft_layout', 'desktop_screenshot', 'caption_review'},
                 )
                 described = (await client.call_tool('describe_operations', {})).structured_content
                 self.assertIn('validate', described['operation_schemas'])

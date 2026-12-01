@@ -52,10 +52,20 @@ class EngineInterfaceTests(unittest.TestCase):
                      'auto-reframe', 'rough-cut', 'audio-master', 'sfx', 'sfx-search',
                      'music-structure', 'motion-analyze', 'interpolate', 'depth',
                      'shot-search', 'shader-fx', 'stock', 'mesh-avatar', 'audit', 'bootstrap',
-                     'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover'):
+                     'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover', 'craft-tools', 'craft-cli', 'craft-session', 'effectcraft-layout'):
             self.assertIn(name, schemas)
         self.assertEqual(set(schemas), set(api.operations()))
-        self.assertEqual(len(schemas), 53)
+        self.assertEqual(len(schemas), 60)
+        self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'project': 'cut.ecproj'}),
+                         ['--backend', 'effectcraft', '--project', 'cut.ecproj'])
+        self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'bridge_port': 9278}),
+                         ['--backend', 'effectcraft', '--bridge-port', '9278'])
+        self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'autosave': True}),
+                         ['--backend', 'effectcraft', '--autosave'])
+        self.assertEqual(api.craft_mcp_args('effectcraft', autosave=True), ['mcp', '--autosave'])
+        for backend, port in (('filmcraft', None), ('effectcraft', 9278)):
+            with self.assertRaisesRegex(ValueError, 'headless EffectCraft'):
+                api.craft_mcp_args(backend, bridge_port=port, autosave=True)
         self.assertEqual(api.operation_schemas('validate'), schemas['validate'])
         with self.assertRaises(ValueError):
             api.operation_schemas('nonexistent-op')
@@ -81,6 +91,8 @@ class EngineInterfaceTests(unittest.TestCase):
                                      '--out', 'o.json', '--backend', 'filmcraft', '--width', '1920'])
 
         valid_cases = [
+            ('media-qc', {'input': 'cut.mp4', 'min_freeze': 1, 'silence_db': -45},
+             ['--input', 'cut.mp4', '--min-freeze', '1', '--silence-db=-45']),
             ('layout-tracks', {'plan': 'p.json', 'out': 'out.json'},
              ['--plan', 'p.json', '--out', 'out.json']),
             ('denoise-audio', {'input': 'in.wav', 'duration': 2.5, 'noise_floor': -45, 'reduction': 12, 'out': 'o'},

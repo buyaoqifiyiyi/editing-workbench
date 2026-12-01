@@ -52,6 +52,8 @@ class SoftwareDetectionTests(unittest.TestCase):
         with patch.object(detection.shutil, 'which', return_value=None), \
                 patch.object(detection, '_tool_path', return_value=None):
             res2 = detection.detect_backends()
+            with self.assertRaises(detection.CraftCliNotInstalled):
+                detection.find_craft_cli('filmcraft')
         self.assertFalse(res2['filmcraft']['installed'])
         self.assertEqual(res2['filmcraft']['state'], 'missing')
 
@@ -148,8 +150,9 @@ class SoftwareDetectionTests(unittest.TestCase):
             self.assertEqual(filmcraft_backend.find_cli(), str(fc_cli.resolve()))
             self.assertEqual(effectcraft_backend.find_cli(), str(ec_cli.resolve()))
             with patch.dict(os.environ, {'OPENEDIT_FILMCRAFT_CLI': str(self.root / 'absent.exe')}):
-                with self.assertRaisesRegex(ValueError, 'OPENEDIT_FILMCRAFT_CLI'):
+                with self.assertRaisesRegex(ValueError, 'OPENEDIT_FILMCRAFT_CLI') as error:
                     filmcraft_backend.find_cli()
+                self.assertNotIsInstance(error.exception, detection.CraftCliNotInstalled)
 
     def test_runtime_verified_version_upgrades_baseline_status(self):
         exe = 'filmcraft-cli.exe' if os.name == 'nt' else 'filmcraft-cli'

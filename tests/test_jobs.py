@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -30,6 +31,25 @@ class JobsTest(unittest.IsolatedAsyncioTestCase):
     async def done(self, job_id):
         await asyncio.wait_for(self.manager.jobs[job_id].task, 15)
         return await self.manager.status(job_id)
+
+    async def test_terminal_status_allows_read_during_receipt_write(self):
+        saving, release = threading.Event(), threading.Event()
+        save = self.manager._save
+
+        def held_save(job):
+            saving.set()
+            release.wait(5)
+            save(job)
+
+        with patch.object(self.manager, '_save', side_effect=held_save):
+            job = await self.launch("print('ready')")
+            try:
+                self.assertTrue(await asyncio.to_thread(saving.wait, 5))
+                self.assertEqual((await self.manager.status(job))['state'], 'succeeded')
+                self.assertEqual((await self.manager.read_output(job))['text'].strip(), 'ready')
+            finally:
+                release.set()
+                await self.done(job)
 
     async def test_exit_codes_and_external_receipt(self):
         job = await self.launch("import json; print(json.dumps({'status':'ok'}))")

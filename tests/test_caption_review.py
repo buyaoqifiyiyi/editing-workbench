@@ -46,12 +46,22 @@ class CaptionReviewTest(unittest.IsolatedAsyncioTestCase):
                     edit = dict(args, occurrence=occurrence, replacement='已校对', out=str(root / kind))
                     if kind == 'graphic':
                         edit['position'] = [120, 100]
+                    else:
+                        edit.update(start_frame=5, end_frame=20)
                     result = await client.call_tool('caption_review', edit)
                     self.assertFalse(result.is_error, result.content[0])
                     info = json.loads(result.content[0].text)
                     self.assertEqual(info['kind'], kind)
                     if kind == 'graphic':
                         self.assertEqual(info['position'], [120, 100])
+                    else:
+                        self.assertEqual((info['start'], info['end'], info['frame']), (0.2, 0.8, 12))
+                        for field, value, interval in [('start_frame', 6, (0.24, 0.8)), ('end_frame', 15, (0.2, 0.6))]:
+                            partial = await client.call_tool('caption_review', {'project': info['revised_project'],
+                                'text': '已校对', 'out': str(root / field), field: value})
+                            self.assertFalse(partial.is_error, partial.content[0])
+                            retimed = json.loads(partial.content[0].text)
+                            self.assertEqual((retimed['start'], retimed['end']), interval)
                     reopened = await client.call_tool('caption_review', dict(project=info['revised_project'],
                                                       text='已校对', out=str(root / f'check-{kind}')))
                     self.assertFalse(reopened.is_error, reopened.content[0])
@@ -60,4 +70,8 @@ class CaptionReviewTest(unittest.IsolatedAsyncioTestCase):
                                                     seconds=info['seconds'], out=str(root / f'frame-{kind}')))
                     self.assertFalse(viewed.is_error, viewed.content[0])
                     self.assertEqual(base64.b64decode(viewed.content[1].data), Path(info['preview']).read_bytes())
+                for occurrence, params in [(1, {'end_frame': 0}), (2, {'start_frame': 10})]:
+                    invalid = await client.call_tool('caption_review', dict(args, occurrence=occurrence, **params))
+                    self.assertTrue(invalid.is_error)
+                    self.assertFalse((root / 'edit').exists())
                 self.assertEqual(hashlib.sha256(project.read_bytes()).digest(), original)
