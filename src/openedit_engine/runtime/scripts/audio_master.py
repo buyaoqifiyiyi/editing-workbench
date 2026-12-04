@@ -219,6 +219,67 @@ def measure_pcm_stats(media_path, *, channels=None, sample_rate=None):
     rms_lin = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
     clipped = int(np.count_nonzero((raw == 32767) | (raw == -32768)))
     dc_offset = float(np.mean(samples)) if samples.size else 0.0
+
+    ch_i = max(1, int(ch))
+    samples_2d = samples.reshape(-1, ch_i)
+    if ch_i >= 2:
+        left = samples_2d[:, 0]
+        right = samples_2d[:, 1]
+        mid = 0.5 * (left + right)
+        side = 0.5 * (left - right)
+        mid_rms = float(np.sqrt(np.mean(mid * mid)))
+        side_rms = float(np.sqrt(np.mean(side * side)))
+        denom = mid_rms + side_rms
+        stereo_width = round(side_rms / denom, 4) if denom > 1e-7 else 0.0
+    else:
+        stereo_width = 0.0
+
+    mono = np.mean(samples_2d, axis=1) if ch_i > 1 else samples_2d[:, 0]
+    quiet_thresh = 10.0 ** (-35.0 / 20.0)
+    win_q = max(1, int(round(rate * 0.1)))
+    n_qw = len(mono) // win_q
+    if n_qw >= 1:
+        q_chunks = mono[:n_qw * win_q].reshape(n_qw, win_q)
+        q_rms = np.sqrt(np.mean(q_chunks * q_chunks, axis=1))
+        quiet_ratio_pct = round(100.0 * float(np.mean(q_rms < quiet_thresh)), 2)
+    else:
+        quiet_ratio_pct = 100.0 if rms_lin < quiet_thresh else 0.0
+
+    hf_transient_spikes = []
+    if rate >= 16000:
+        win_hf = max(64, int(round(rate * 0.05)))
+        n_hfw = len(mono) // win_hf
+        if n_hfw >= 4:
+            hf_chunks = mono[:n_hfw * win_hf].reshape(n_hfw, win_hf)
+            hann = np.hanning(win_hf)
+            win_gain = float(np.sqrt(np.mean(hann * hann))) or 1.0
+            spec = np.fft.rfft(hf_chunks * hann, axis=1)
+            mag2 = (spec.real * spec.real + spec.imag * spec.imag) / ((win_hf * win_gain) ** 2)
+            if win_hf % 2 == 0:
+                mag2[:, 1:-1] *= 2.0
+            else:
+                mag2[:, 1:] *= 2.0
+            freqs = np.fft.rfftfreq(win_hf, d=1.0 / rate)
+            hf_mask = freqs >= 3500.0
+            tot_pow = np.sum(mag2, axis=1)
+            hf_pow = np.sum(mag2[:, hf_mask], axis=1) if np.any(hf_mask) else np.zeros(n_hfw)
+            hf_ratio_arr = hf_pow / (tot_pow + 1e-18)
+            hf_dbfs_arr = 10.0 * np.log10(np.maximum(hf_pow, 1e-12))
+            med_hf_db = float(np.median(hf_dbfs_arr))
+            for idx in range(n_hfw):
+                ratio_v = float(hf_ratio_arr[idx])
+                db_v = float(hf_dbfs_arr[idx])
+                if ratio_v >= 0.45 and db_v >= -28.0 and (db_v - med_hf_db) >= 10.0:
+                    t_s = round((idx + 0.5) * win_hf / rate, 3)
+                    hit = {'time_s': t_s, 'hf_ratio': round(ratio_v, 3), 'hf_dbfs': round(db_v, 2)}
+                    if hf_transient_spikes and (t_s - hf_transient_spikes[-1]['time_s']) <= 0.15:
+                        if db_v > hf_transient_spikes[-1]['hf_dbfs']:
+                            hf_transient_spikes[-1] = hit
+                    else:
+                        hf_transient_spikes.append(hit)
+                        if len(hf_transient_spikes) >= 20:
+                            break
+
     return {
         'sample_rate': rate,
         'channels': ch,
@@ -230,6 +291,9 @@ def measure_pcm_stats(media_path, *, channels=None, sample_rate=None):
         'dc_offset': round(dc_offset, 6),
         'full_scale_clipped_samples': clipped,
         'total_channel_samples': int(samples.size),
+        'stereo_width': stereo_width,
+        'quiet_ratio_pct': quiet_ratio_pct,
+        'hf_transient_spikes': hf_transient_spikes,
     }
 
 

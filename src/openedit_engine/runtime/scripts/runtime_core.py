@@ -1066,7 +1066,7 @@ def _validate_overlays(plan, base_dir, canvas, tracks, track_types):
         label = f'overlays[{index}]'
         fields(ov, {'id', 'name', 'backend', 'track', 'start', 'duration', 'width', 'height', 'fps',
                     'layers', 'script', 'recipe', 'params', 'effects', 'out_format', 'gpu', 'motion_blur',
-                    'html', 'variables', 'check', 'allow_network', 'font_path', 'project', 'comp', 'preview_frame'},
+                    'html', 'variables', 'check', 'allow_network', 'font_path', 'fonts', 'project', 'comp', 'preview_frame'},
                label, ('start', 'duration'))
         if 'motion_blur' in ov and type(ov['motion_blur']) is not bool:
             raise ValueError(f'{label}.motion_blur must be boolean')

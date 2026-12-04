@@ -668,3 +668,50 @@ def discover_mesh_avatar_studio(explicit=None):
         'license': 'MIT (Mesh Avatar Studio runtime)',
         'error': err,
     }
+
+
+def _discover_uv_cli(cmd_name, env_var, explicit=None):
+    """Locate an optional CLI executable (explicit path, env var, PATH, or uv tool bin)."""
+    exe_name = f'{cmd_name}.exe' if os.name == 'nt' else cmd_name
+    for value, label in ((explicit, '--cli'), (os.environ.get(env_var, '').strip() or None, env_var)):
+        if value is None:
+            continue
+        text = str(value)
+        if not text or '\x00' in text:
+            raise ValueError(f'{label} must be a valid executable path')
+        cand = Path(os.path.expandvars(text)).expanduser()
+        if not cand.is_absolute():
+            raise ValueError(f'{label} must be an absolute path: {text}')
+        if not cand.is_file():
+            raise ValueError(f'{label} executable not found: {cand}')
+        return cand.resolve()
+
+    on_path = shutil.which(cmd_name)
+    if on_path:
+        cand = Path(on_path)
+        if cand.is_file():
+            return cand.resolve()
+
+    candidates = [Path.home() / '.local' / 'bin' / exe_name]
+    if os.name == 'nt':
+        userprofile = os.environ.get('USERPROFILE', '').strip()
+        if userprofile:
+            candidates.append(Path(userprofile) / '.local' / 'bin' / exe_name)
+        appdata = os.environ.get('APPDATA', '').strip()
+        if appdata:
+            candidates.append(Path(appdata) / 'uv' / 'bin' / exe_name)
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
+def discover_gflow_cli(explicit=None):
+    """Locate optional gflow-cli executable (explicit path, OPENEDIT_GFLOW_CLI, PATH, or uv tool bin)."""
+    return _discover_uv_cli('gflow', 'OPENEDIT_GFLOW_CLI', explicit=explicit)
+
+
+def discover_colab_cli(explicit=None):
+    """Locate optional google-colab-cli executable (explicit path, OPENEDIT_COLAB_CLI, PATH, or uv tool bin)."""
+    return _discover_uv_cli('colab', 'OPENEDIT_COLAB_CLI', explicit=explicit)
+

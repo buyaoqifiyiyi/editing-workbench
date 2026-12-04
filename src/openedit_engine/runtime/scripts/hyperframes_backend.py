@@ -60,9 +60,21 @@ STYLE_THEMES = {
 
 _ALLOWED_IMAGE_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff'})
 _ALLOWED_VIDEO_EXTS = frozenset({'.mp4', '.mov', '.mkv', '.webm', '.m4v', '.avi'})
+_ALLOWED_FONT_EXTS = frozenset({'.ttf', '.otf', '.woff2', '.woff'})
+_SAFE_FONT_ALIAS_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$')
 
-HYPERFRAMES_ONLY_KEYS = frozenset({'html', 'variables', 'check', 'allow_network', 'font_path'})
+HYPERFRAMES_ONLY_KEYS = frozenset({'html', 'variables', 'check', 'allow_network', 'font_path', 'fonts'})
 EFFECTCRAFT_ONLY_KEYS = frozenset({'layers', 'script', 'effects', 'motion_blur'})
+
+_PROJECT_SUBDIRS = (
+    'compositions', 'blocks', 'components', 'assets', 'vendor',
+    'fonts', 'styles', 'images', 'scripts', 'shaders', 'lib',
+)
+_PROJECT_ROOT_EXTS = frozenset({
+    '.css', '.js', '.mjs', '.svg', '.png', '.jpg', '.jpeg', '.webp',
+    '.woff2', '.ttf', '.otf', '.json', '.html', '.glsl', '.wgsl', '.frag', '.vert',
+})
+_SAFE_CATALOG_TOKEN_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,80}$')
 
 _HEX_COLOR_RE = re.compile(r'^#[0-9A-Fa-f]{6}$')
 _EXTERNAL_URL_RE = re.compile(
@@ -820,6 +832,28 @@ def validate_overlay_spec(ov, base_dir=None, label='overlay'):
             raise ValueError(f'{label}.font_path does not exist: {font_cand}')
         ov['font_path'] = str(font_cand)
 
+    if 'fonts' in ov:
+        raw_fonts = ov['fonts']
+        if not isinstance(raw_fonts, dict) or not (1 <= len(raw_fonts) <= 8):
+            raise ValueError(f'{label}.fonts must be a non-empty object of 1..8 font aliases')
+        resolved_fonts = {}
+        for alias, raw_f in raw_fonts.items():
+            if not isinstance(alias, str) or not _SAFE_FONT_ALIAS_RE.fullmatch(alias):
+                raise ValueError(f'{label}.fonts key {alias!r} must match {_SAFE_FONT_ALIAS_RE.pattern}')
+            if not isinstance(raw_f, str) or not raw_f.strip() or '\0' in raw_f:
+                raise ValueError(f'{label}.fonts[{alias!r}] must be a non-empty file path')
+            cand = Path(raw_f)
+            if not cand.is_absolute() and base_dir is not None:
+                cand = (Path(base_dir) / cand).resolve()
+            else:
+                cand = cand.resolve()
+            if not cand.is_file():
+                raise ValueError(f'{label}.fonts[{alias!r}] does not exist: {cand}')
+            if cand.suffix.lower() not in _ALLOWED_FONT_EXTS:
+                raise ValueError(f'{label}.fonts[{alias!r}] must have extension in {sorted(_ALLOWED_FONT_EXTS)}')
+            resolved_fonts[alias] = str(cand)
+        ov['fonts'] = resolved_fonts
+
     if has_recipe:
         if 'variables' in ov:
             raise ValueError(f'{label}.variables cannot be combined with recipe; use params instead')
@@ -842,10 +876,11 @@ def validate_overlay_spec(ov, base_dir=None, label='overlay'):
             raise ValueError(f'{label}.html file not found: {cand}')
         ov['html'] = str(cand)
         _check_offline_html_text(cand.read_text(encoding='utf-8'), f'{label}.html', allow_network)
-        comp_dir = cand.parent / 'compositions'
-        if comp_dir.is_dir():
-            for sub_html in sorted(comp_dir.rglob('*.html')):
-                _check_offline_html_text(sub_html.read_text(encoding='utf-8'), f'{label}.{sub_html.name}', allow_network)
+        for sub_name in ('compositions', 'blocks', 'components'):
+            sub_dir = cand.parent / sub_name
+            if sub_dir.is_dir():
+                for sub_html in sorted(sub_dir.rglob('*.html')):
+                    _check_offline_html_text(sub_html.read_text(encoding='utf-8'), f'{label}.{sub_html.name}', allow_network)
     return ov
 
 
@@ -2692,6 +2727,11 @@ def _overlay_cache_key(
         asset_hashes['font'] = file_hash.sha256(font_file)
     if gsap_file is not None and Path(gsap_file).is_file():
         asset_hashes['gsap'] = file_hash.sha256(gsap_file)
+    for alias, fpath in sorted((spec.get('fonts') or {}).items()):
+        fp = Path(fpath)
+        if not fp.is_file():
+            return None
+        asset_hashes[f'extra_font:{alias}'] = file_hash.sha256(fp)
     if 'recipe' in spec:
         for idx, img_path in enumerate(_collect_recipe_images(spec['recipe'], spec.get('params'))):
             p_obj = Path(img_path).resolve()
@@ -2703,12 +2743,18 @@ def _overlay_cache_key(
         if not html_path.is_file():
             return None
         asset_hashes['html_entry'] = file_hash.sha256(html_path)
-        for sub_name in ('compositions', 'assets', 'vendor'):
+        for sub_name in _PROJECT_SUBDIRS:
             sub_dir = html_path.parent / sub_name
             if sub_dir.is_dir():
                 for child in sorted(sub_dir.rglob('*')):
                     if child.is_file():
                         asset_hashes[child.relative_to(html_path.parent).as_posix()] = file_hash.sha256(child)
+        for sibling in sorted(html_path.parent.iterdir()):
+            if (sibling.is_file()
+                    and sibling.resolve() != html_path
+                    and sibling.suffix.lower() in _PROJECT_ROOT_EXTS
+                    and sibling.stat().st_size <= 32 * 1024 * 1024):
+                asset_hashes[sibling.name] = file_hash.sha256(sibling)
 
     payload = {
         'schema': 1,
@@ -2878,6 +2924,13 @@ def _stage_video_asset(src_path, dst_path, *, source_in, duration, fps, max_w, m
         raise RuntimeError(f'Failed to stage HyperFrames video asset: {dst_path}')
 
 
+def _stage_extra_fonts(proj_dir, spec):
+    for alias, fpath in sorted((spec.get('fonts') or {}).items()):
+        dst = proj_dir / 'vendor' / 'fonts' / f'{alias}{Path(fpath).suffix.lower()}'
+        if not dst.is_file():
+            _link_or_copy(fpath, dst)
+
+
 def _stage_project(proj_dir, spec, *, width, height, fps, duration, gsap_file, font_file):
     proj_dir.mkdir(parents=True, exist_ok=True)
     if 'recipe' in spec:
@@ -2901,6 +2954,7 @@ def _stage_project(proj_dir, spec, *, width, height, fps, duration, gsap_file, f
                 _link_or_copy(item['path'], dst)
         _link_or_copy(gsap_file, proj_dir / 'vendor' / 'gsap.min.js')
         _link_or_copy(font_file, proj_dir / 'vendor' / 'cjk.ttf')
+        _stage_extra_fonts(proj_dir, spec)
         return proj_dir / 'index.html', files
 
     raw_html = spec['html']
@@ -2911,20 +2965,26 @@ def _stage_project(proj_dir, spec, *, width, height, fps, duration, gsap_file, f
             _link_or_copy(gsap_file, proj_dir / 'vendor' / 'gsap.min.js')
         if font_file is not None:
             _link_or_copy(font_file, proj_dir / 'vendor' / 'cjk.ttf')
+        _stage_extra_fonts(proj_dir, spec)
         return entry, {'index.html': raw_html}
 
     src_html = Path(raw_html).resolve()
     src_root = src_html.parent
-    for sub_name in ('compositions', 'assets', 'vendor', 'fonts', 'styles', 'images'):
+    for sub_name in _PROJECT_SUBDIRS:
         sub_dir = src_root / sub_name
         if sub_dir.is_dir():
             shutil.copytree(sub_dir, proj_dir / sub_name, dirs_exist_ok=True)
     for child in src_root.iterdir():
         if (child.is_file()
                 and child.resolve() != src_html
-                and child.suffix.lower() in ('.css', '.js', '.mjs', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.woff2', '.ttf', '.otf', '.json', '.html')
+                and child.suffix.lower() in _PROJECT_ROOT_EXTS
                 and child.stat().st_size <= 32 * 1024 * 1024):
             shutil.copy2(child, proj_dir / child.name)
+    if gsap_file is not None and not (proj_dir / 'vendor' / 'gsap.min.js').is_file():
+        _link_or_copy(gsap_file, proj_dir / 'vendor' / 'gsap.min.js')
+    if font_file is not None and not (proj_dir / 'vendor' / 'cjk.ttf').is_file():
+        _link_or_copy(font_file, proj_dir / 'vendor' / 'cjk.ttf')
+    _stage_extra_fonts(proj_dir, spec)
     entry = proj_dir / 'index.html'
     shutil.copy2(src_html, entry)
     return entry, None
@@ -3221,3 +3281,128 @@ def build_overlay(
     result['elapsed_seconds'] = round(time.monotonic() - t0, 3)
     core.write_json(out / 'overlay-report.json', result)
     return result
+
+
+def catalog_search(*, query=None, tag=None, item_type=None, limit=40):
+    """Search the official HyperFrames catalog (~448 blocks & components) via CLI."""
+    cli = find_cli()
+    if cli is None:
+        raise ValueError(
+            'HyperFrames CLI not found; install into %LOCALAPPDATA%\\OpenEditTools\\hyperframes '
+            'or set OPENEDIT_HYPERFRAMES_CLI'
+        )
+    if item_type is not None and item_type not in ('block', 'component'):
+        raise ValueError('type must be "block" or "component"')
+    limit = _check_int(limit, 'limit', 1, 500, default=40)
+    cmd = [*_cli_command(cli), 'catalog', '--json']
+    if item_type:
+        cmd.extend(['--type', item_type])
+    if tag is not None:
+        clean_tag = _check_text(tag, 'tag', 80, required=True)
+        if clean_tag.startswith('-'):
+            raise ValueError('tag must not start with "-"')
+        cmd.extend(['--tag', clean_tag])
+    if query is not None:
+        clean_query = _check_text(query, 'query', 160, required=True)
+        if clean_query.startswith('-'):
+            raise ValueError('query must not start with "-"')
+        cmd.extend(['--query', clean_query])
+
+    done = _run_hf(cmd, env=_subprocess_env(), timeout=60)
+    payload = _parse_json_output(done.stdout, 'hyperframes catalog')
+    if isinstance(payload, list):
+        all_items = payload
+        total = len(all_items)
+    elif isinstance(payload, dict):
+        all_items = payload.get('results') or payload.get('items') or []
+        total = int(payload.get('total') or len(all_items))
+    else:
+        raise RuntimeError('hyperframes catalog returned unexpected JSON payload')
+    sliced = all_items[:limit]
+    return {
+        'status': 'ok',
+        'total': total,
+        'returned': len(sliced),
+        'query': query,
+        'tag': tag,
+        'type': item_type,
+        'items': sliced,
+    }
+
+
+def catalog_add(names, project_dir, *, variables=None, force=False, init_if_missing=True):
+    """Install one or more official HyperFrames catalog blocks/components into a project dir."""
+    cli = find_cli()
+    if cli is None:
+        raise ValueError(
+            'HyperFrames CLI not found; install into %LOCALAPPDATA%\\OpenEditTools\\hyperframes '
+            'or set OPENEDIT_HYPERFRAMES_CLI'
+        )
+    if isinstance(names, str):
+        raw_names = [names]
+    elif isinstance(names, (list, tuple)):
+        raw_names = list(names)
+    else:
+        raise ValueError('add names must be a non-empty list of catalog block/component names or tags')
+    if not raw_names:
+        raise ValueError('add names must be non-empty')
+    clean_names = []
+    for item in raw_names:
+        if not isinstance(item, str) or not _SAFE_CATALOG_TOKEN_RE.fullmatch(item.strip()):
+            raise ValueError(f'Invalid catalog item name/tag: {item!r}')
+        clean_names.append(item.strip())
+
+    raw_dir = _check_text(project_dir, 'dir', 400, required=True)
+    if '\0' in raw_dir:
+        raise ValueError('dir must not contain NUL')
+    proj = Path(os.path.expanduser(os.path.expandvars(raw_dir))).resolve()
+    proj.mkdir(parents=True, exist_ok=True)
+
+    vars_arg = None
+    if variables is not None:
+        if isinstance(variables, dict):
+            vars_arg = json.dumps(variables, ensure_ascii=False, allow_nan=False)
+        elif isinstance(variables, str):
+            stripped = variables.strip()
+            if not stripped or '\0' in stripped:
+                raise ValueError('vars must be non-empty JSON or file path')
+            cand = Path(stripped)
+            if not stripped.startswith('{') and not cand.is_file():
+                raise ValueError(f'vars file not found: {cand}')
+            vars_arg = str(cand.resolve()) if cand.is_file() else stripped
+        else:
+            raise ValueError('vars must be a JSON string, file path, or object')
+
+    cli_prefix = _cli_command(cli)
+    env = _subprocess_env()
+    if init_if_missing and not (proj / 'index.html').is_file():
+        _run_hf([*cli_prefix, 'init', str(proj), '--skip-skills', '--non-interactive'], env=env, timeout=60)
+
+    cmd = [*cli_prefix, 'add', '--dir', str(proj), '--no-clipboard', '--json']
+    if force:
+        cmd.append('--force')
+    if vars_arg is not None:
+        cmd.extend(['--vars', vars_arg])
+    cmd.extend(clean_names)
+
+    done = _run_hf(cmd, env=env, timeout=120)
+    payload = _parse_json_output(done.stdout, 'hyperframes add')
+
+    gsap_file = runtime_paths.discover_hyperframes_gsap(cli)
+    font_file = runtime_paths.discover_cjk_font_file()
+    vendor_gsap = proj / 'vendor' / 'gsap.min.js'
+    vendor_font = proj / 'vendor' / 'cjk.ttf'
+    if gsap_file is not None and not vendor_gsap.is_file():
+        _link_or_copy(gsap_file, vendor_gsap)
+    if font_file is not None and not vendor_font.is_file():
+        _link_or_copy(font_file, vendor_font)
+
+    return {
+        'status': 'ok',
+        'project_dir': str(proj),
+        'entry_html': str(proj / 'index.html'),
+        'installed': clean_names,
+        'vendor_gsap': str(vendor_gsap) if vendor_gsap.is_file() else None,
+        'vendor_font': str(vendor_font) if vendor_font.is_file() else None,
+        'cli_output': payload,
+    }

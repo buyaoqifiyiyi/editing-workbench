@@ -138,14 +138,15 @@ def capabilities(query=None, live=False):
             'alpha_overlay_export': 'ProRes 4444 RGBA (.mov, yuva444p12le) -> direct composite onto FilmCraft V2+',
             'caveat': 'WebM VP9 default CLI export drops alpha; ProRes 4444 (.mov) is locked as the verified alpha interchange',
         },
-            'hyperframes': {
+        'hyperframes': {
             'license': 'Apache-2.0',
             'available': runtime_paths.discover_hyperframes_cli() is not None,
             'recipes': sorted(hyperframes_backend.RECIPES),
+            'catalog_operation': 'hyperframes-catalog',
             'supports_custom_html': True,
             'supports_live_video_containers': True,
             'alpha_overlay_export': 'ProRes 4444 RGBA (.mov, yuva444p12le) -> direct composite onto FilmCraft V2+',
-            'caveat': 'Offline HTML/CSS/SVG/GSAP data-motion & live-video UI card engine (set backend="hyperframes" in overlays[] or render-overlay spec); requires Node.js >=22.19 + local Chromium/Chrome.',
+            'caveat': 'Supports 10 built-in offline recipes + 448+ official HyperFrames catalog blocks/components (via hyperframes-catalog) + custom HTML/GSAP/Shader/3D compositions (set backend="hyperframes" in overlays[] or render-overlay spec); requires Node.js >=22.19 + local Chromium/Chrome.',
         },
         'mesh_avatar': (lambda ma: {
             'license': 'MIT (Mesh Avatar Studio runtime)',
@@ -328,6 +329,16 @@ def main(argv=None):
     c_ov.add_argument('--draft', action='store_true', help='Render fast half-resolution draft overlay')
     c_ov.add_argument('--no-cache', action='store_true', help='Disable content-addressed overlay cache')
 
+    c_hf = sub.add_parser('hyperframes-catalog', help='Search or install official HyperFrames catalog blocks & components')
+    c_hf.add_argument('--query', help='Search keywords')
+    c_hf.add_argument('--tag', help='Filter by tag')
+    c_hf.add_argument('--type', dest='item_type', choices=('block', 'component'), help='Filter by type')
+    c_hf.add_argument('--limit', type=int, default=40, help='Maximum items to return')
+    c_hf.add_argument('--add', nargs='+', help='Catalog block/component names or tags to install into --dir')
+    c_hf.add_argument('--dir', help='Target HyperFrames project directory when using --add')
+    c_hf.add_argument('--vars', help='Optional JSON string or file path of variables for --add')
+    c_hf.add_argument('--force', action='store_true', help='Overwrite edited files when installing with --add')
+
     c_fce = sub.add_parser('filmcraft-exec', help='Direct JSON command escape hatch to FilmCraft engine')
     c_fce.add_argument('--commands', required=True, help='JSON array [{id, params}] or JSON file path')
     c_fce.add_argument('--project', help='Optional existing .fcproj to open')
@@ -438,6 +449,17 @@ def main(argv=None):
                     spec, args.out, render_video=not args.no_video, gpu=args.gpu,
                     resolution=args.resolution, quality=args.quality, draft=args.draft,
                     use_cache=not args.no_cache, preview_time=args.preview_time, base_dir=spec_base,
+                )
+        elif args.action == 'hyperframes-catalog':
+            if args.add:
+                if not args.dir:
+                    raise ValueError('--dir is required when using --add')
+                result = hyperframes_backend.catalog_add(
+                    args.add, args.dir, variables=args.vars, force=args.force,
+                )
+            else:
+                result = hyperframes_backend.catalog_search(
+                    query=args.query, tag=args.tag, item_type=args.item_type, limit=args.limit,
                 )
         elif args.action == 'filmcraft-exec':
             cmds = _load_json_spec(args.commands)

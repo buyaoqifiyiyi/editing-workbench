@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 import audio_master
 import file_hash
+import media_qc
 import runtime_core as core
 import runtime_paths
 
@@ -288,15 +289,64 @@ def _motion_preset(clip, side):
     return p
 
 
+def _shader_transition_preset(clip):
+    raw_path = str(clip.get('path') or '').strip()
+    if not raw_path:
+        return None
+    clip_path = Path(raw_path)
+    report_path = clip_path.parent / 'shader-fx-report.json'
+    if not report_path.is_file():
+        return None
+    try:
+        data = json.loads(report_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get('operation') != 'shader-fx' or data.get('mode') != 'transition':
+        return None
+    out_name = Path(str(data.get('output') or '')).name
+    if out_name != clip_path.name:
+        return None
+    return str(data.get('preset') or 'shader_transition')
+
+
 def _analyze_connection_qc(plan, v1_clips, cut_continuity=None):
-    """How each main-track cut is connected, as far as the plan shows: transitions, camera_motion hand-offs,
-    transition overlays, and elements (other-track clips / overlays) that carry across the cut.
+    """How each main-track cut is connected, as far as the plan shows: transitions, shader-fx bridges,
+    camera_motion hand-offs, transition overlays, and elements (other-track clips / overlays) that carry across the cut.
     Counts the means; does not judge whether a connection looks good."""
     cuts = [round(float(c['start']), 3) for c in v1_clips[1:]]
     spans = [float(c['start']) + float(c['duration']) for c in plan.get('clips', [])]
     spans += [float(o['start']) + float(o['duration']) for o in plan.get('overlays', [])]
     timeline = max([0.1] + spans)
     kinds = {t: set() for t in cuts}
+
+    bridge_presets = [_shader_transition_preset(clip) for clip in v1_clips]
+    shader_bridges = []
+    shader_seam_mismatches = []
+    for i, (clip, preset) in enumerate(zip(v1_clips, bridge_presets)):
+        if not preset:
+            continue
+        shader_bridges.append(preset)
+        t_in = round(float(clip['start']), 3)
+        t_out = round(float(clip['start']) + float(clip['duration']), 3)
+        if t_in in kinds:
+            kinds[t_in].add('shader_transition')
+        if t_out in kinds:
+            kinds[t_out].add('shader_transition')
+        neighbors = []
+        if i > 0 and not bridge_presets[i - 1]:
+            neighbors.append((v1_clips[i - 1], t_in))
+        if i + 1 < len(v1_clips) and not bridge_presets[i + 1]:
+            neighbors.append((v1_clips[i + 1], t_out))
+        for nb, boundary_t in neighbors:
+            bad_fields = [k for k in ('camera_motion', 'grading') if nb.get(k)]
+            if bad_fields:
+                shader_seam_mismatches.append({
+                    'time': boundary_t,
+                    'preset': preset,
+                    'neighbor_fields': bad_fields,
+                })
 
     for i, clip in enumerate(v1_clips):
         tr = clip.get('transition')
@@ -339,7 +389,7 @@ def _analyze_connection_qc(plan, v1_clips, cut_continuity=None):
         for t in crossed:
             kinds[t].add('carried_element')
 
-    connecting = {'transition', 'motion_handoff', 'overlay_transition', 'carried_element'}
+    connecting = {'transition', 'motion_handoff', 'overlay_transition', 'carried_element', 'shader_transition'}
     per_cut = [{'time': t, 'means': sorted(kinds[t]), 'hard': not (kinds[t] & connecting)} for t in cuts]
     hard = [c for c in per_cut if c['hard']]
     jumps = {}
@@ -357,8 +407,15 @@ def _analyze_connection_qc(plan, v1_clips, cut_continuity=None):
     if len(cuts) >= CONNECTION_MIN_CUTS and ratio >= HARD_CUT_RATIO_ALERT:
         warnings.append(f'{len(hard)}/{len(cuts)} main-track cuts ({ratio:.0%}) are plain hard cuts with no transition, '
                         'motion hand-off or element carried across; every hard cut needs a written reason in the connection table.')
-    if len(cuts) >= CONNECTION_MIN_CUTS and not carried:
+    if len(cuts) >= CONNECTION_MIN_CUTS and not carried and not shader_bridges:
         warnings.append('No element (other-track clip or overlay) carries across any cut; every cut replaces the whole picture.')
+    if shader_seam_mismatches:
+        times = ', '.join(f"{m['time']:.2f}s({m['preset']})" for m in shader_seam_mismatches[:6])
+        warnings.append(
+            f'{len(shader_seam_mismatches)} shader-fx transition seam(s) neighbor a clip with post-bake '
+            f'camera_motion/grading at {times}; pre-bake unified grade and motion before slicing transition handles '
+            'to prevent seam pops.'
+        )
     if jarring:
         times = ', '.join(f"{j['time']:.2f}s({j['cut_jump']:.0f})" for j in jarring[:6])
         warnings.append(f'{len(jarring)} hard cut(s) with a large picture jump (cut_jump >= {JARRING_CUT_JUMP:.0f}) at {times}; '
@@ -370,15 +427,17 @@ def _analyze_connection_qc(plan, v1_clips, cut_continuity=None):
         'connected_by': dict(sorted(means_count.items())),
         'carried_elements': carried,
         'persistent_frame_elements': persistent,
+        'shader_transition_clips': len(shader_bridges),
+        'shader_seam_mismatches': shader_seam_mismatches,
         'matting_clips': sum(1 for c in plan.get('clips', []) if c.get('matting_cache')),
         'jarring_hard_cuts': jarring,
         'jarring_cut_jump_threshold': JARRING_CUT_JUMP,
         'per_cut': per_cut,
         'warnings': warnings,
-        'note': ('Counts connection means readable from the plan (transition, camera_motion hand-off, transition overlays, '
-                 'elements crossing a cut); it does not judge whether they look good. A hard cut with a stated reason is fine. '
-                 'beat_flash/impact_punch accents do not count as connections; whole-film frames (HUD, background grid) are '
-                 'listed in persistent_frame_elements and do not count either.'),
+        'note': ('Counts connection means readable from the plan (transition, shader-fx transition bridges, camera_motion hand-off, '
+                 'transition overlays, elements crossing a cut); it does not judge whether they look good. A hard cut with a stated '
+                 'reason is fine. beat_flash/impact_punch accents do not count as connections; whole-film frames (HUD, background grid) '
+                 'are listed in persistent_frame_elements and do not count either.'),
     }
 
 
@@ -790,6 +849,189 @@ def _build_motion_review_artifacts(export_path, v1_clips, total_dur, out_dir, ha
     }
 
 
+def _export_inspect_frames(export_path, out_dir, times_with_reasons, max_frames, total_dur):
+    """Extract full-resolution 1:1 PNG frames for anomalies or dense manual inspection."""
+    dur = max(0.02, float(total_dur or 0.02))
+    sorted_pts = sorted((max(0.0, min(dur - 0.005, float(t))), reason) for t, reason in times_with_reasons)
+    merged = []
+    for ts, reason in sorted_pts:
+        if merged and abs(ts - merged[-1][0]) < 0.05:
+            if reason not in merged[-1][1]:
+                merged[-1][1].append(reason)
+        else:
+            merged.append([round(ts, 3), [reason]])
+    picked = merged[:max_frames]
+    inspect_dir = out_dir / 'inspect_frames'
+    inspect_dir.mkdir(parents=True, exist_ok=True)
+    ffmpeg = core.tool('ffmpeg')
+    exported = []
+    for idx, (ts, reasons) in enumerate(picked):
+        out_png = inspect_dir / f'f_{idx:03d}_{ts:.3f}s.png'
+        pre = max(0.0, ts - 1.0)
+        post = ts - pre
+        core.run(
+            [ffmpeg, '-hide_banner', '-v', 'error', '-y', '-ss', f'{pre:.6f}', '-i', str(export_path),
+             '-ss', f'{post:.6f}', '-frames:v', '1', str(out_png)],
+            timeout=60,
+        )
+        with Image.open(out_png) as raw_im:
+            w, h = raw_im.size
+        exported.append({
+            'time_s': ts,
+            'path': str(out_png),
+            'width': w,
+            'height': h,
+            'reasons': reasons,
+        })
+    return {'dir': str(inspect_dir), 'count': len(exported), 'frames': exported}
+
+
+def _build_triage(strict_decode, overlaps, ai_residue_qc, audio_qc, visual_qc, connection_qc):
+    """Classify findings into REV-15 4-tier rescue actions: trim / post_fix / keep / regenerate."""
+    trim_items = []
+    post_fix_items = []
+    keep_items = []
+    regen_items = []
+
+    for key, status in (strict_decode or {}).items():
+        if status != 'passed':
+            regen_items.append({'severity': 'blocker', 'target': key, 'issue': 'strict_decode_failed'})
+    if overlaps:
+        regen_items.append({
+            'severity': 'blocker',
+            'target': 'plan',
+            'issue': 'source_interval_overlaps',
+            'count': len(overlaps),
+        })
+
+    if ai_residue_qc and ai_residue_qc.get('status') != 'not_applicable':
+        scanned = int(ai_residue_qc.get('scanned_frames') or 0)
+        head_f = int(ai_residue_qc.get('head_freeze_frames') or 0)
+        tail_f = int(ai_residue_qc.get('tail_freeze_frames') or 0)
+        if 4 <= head_f < scanned:
+            trim_items.append({
+                'severity': 'minor',
+                'kind': 'head_freeze',
+                'frames': head_f,
+                'suggested_in_s': ai_residue_qc.get('safe_in_s'),
+                'action': f'trim head to >= {ai_residue_qc.get("safe_in_s")}s',
+            })
+        if 4 <= tail_f < scanned:
+            trim_items.append({
+                'severity': 'minor',
+                'kind': 'tail_freeze',
+                'frames': tail_f,
+                'suggested_out_s': ai_residue_qc.get('safe_out_s'),
+                'action': f'trim tail to <= {ai_residue_qc.get("safe_out_s")}s',
+            })
+        for item in ai_residue_qc.get('residue_frames', []):
+            trim_items.append({
+                'severity': 'minor',
+                'kind': 'ai_residue_frame',
+                'time_s': item['time_s'],
+                'frame': item['frame'],
+                'span_frames': item['span_frames'],
+                'action': 'cut around residue frames or cover with cutaway / 130% punch-in',
+            })
+        for item in ai_residue_qc.get('blend_cut_frames', []):
+            trim_items.append({
+                'severity': 'minor',
+                'kind': 'ai_blend_cut_frame',
+                'time_s': item['time_s'],
+                'frame': item['frame'],
+                'action': 'trim >=1 frame inside internal AI cut boundary',
+            })
+        for item in ai_residue_qc.get('half_black_frames', []):
+            post_fix_items.append({
+                'severity': 'major',
+                'kind': 'half_black_edge_frame',
+                'time_s': item['time_s'],
+                'side': item['side'],
+                'action': 'trim bad frame or 102%-200% reframe crop edge',
+            })
+        if ai_residue_qc.get('internal_cuts'):
+            keep_items.append({
+                'severity': 'note',
+                'kind': 'internal_cuts_detected',
+                'count': len(ai_residue_qc['internal_cuts']),
+                'action': 'keep if clean; verify in/out cuts stay >=1 frame clear of internal cut boundaries',
+            })
+
+    if visual_qc:
+        if visual_qc.get('blowout_frames'):
+            post_fix_items.append({
+                'severity': 'minor',
+                'kind': 'highlight_blowout',
+                'count': len(visual_qc['blowout_frames']),
+                'action': 'pull highlights down or trim overexposed tail frames',
+            })
+        if visual_qc.get('black_frames'):
+            trim_items.append({
+                'severity': 'minor',
+                'kind': 'near_black_frames',
+                'count': len(visual_qc['black_frames']),
+                'action': 'trim black frames',
+            })
+        if (visual_qc.get('font_glyphs') or {}).get('missing'):
+            post_fix_items.append({
+                'severity': 'major',
+                'kind': 'missing_font_glyphs',
+                'count': len(visual_qc['font_glyphs']['missing']),
+                'action': 'switch subtitle/overlay font to full CJK fallback before export',
+            })
+
+    if audio_qc:
+        if not audio_qc.get('pass_qc', True):
+            post_fix_items.append({
+                'severity': 'major',
+                'kind': 'loudness_or_peak',
+                'action': 'run audio-master within +-1 LU target and <= -1 dBTP true peak',
+            })
+        if audio_qc.get('hf_transient_spikes'):
+            post_fix_items.append({
+                'severity': 'minor',
+                'kind': 'hf_transient_spikes',
+                'count': len(audio_qc['hf_transient_spikes']),
+                'times': [s['time_s'] for s in audio_qc['hf_transient_spikes'][:6]],
+                'action': 'listen at 1x speed to confirm >3.5kHz transients are not mismatched crunch SFX',
+            })
+        notes = set(audio_qc.get('advisory_notes') or [])
+        if 'narrow_or_mono_stereo' in notes or 'high_quiet_gap_ratio' in notes:
+            post_fix_items.append({
+                'severity': 'minor',
+                'kind': 'soundstage_thin_or_dry',
+                'advisory_notes': sorted(notes),
+                'action': 'add stereo CC0 ambience/BGM bed and L/J-cut dialogue overlap',
+            })
+
+    if connection_qc and connection_qc.get('warnings'):
+        post_fix_items.append({
+            'severity': 'minor',
+            'kind': 'cut_connections',
+            'warnings': connection_qc['warnings'],
+            'action': 'review bare hard cuts for J/L audio bridge or visual reaction anchor',
+        })
+
+    if regen_items:
+        recommended = 'regenerate'
+    elif post_fix_items and trim_items:
+        recommended = 'trim_and_post_fix'
+    elif trim_items:
+        recommended = 'trim'
+    elif post_fix_items:
+        recommended = 'post_fix'
+    else:
+        recommended = 'keep'
+
+    return {
+        'trim': trim_items,
+        'post_fix': post_fix_items,
+        'keep': keep_items,
+        'regenerate': regen_items,
+        'recommended_action': recommended,
+    }
+
+
 def run_audit(args):
     plan_path = Path(os.path.expanduser(os.path.expandvars(str(args.plan)))).resolve()
     if not plan_path.is_file():
@@ -798,6 +1040,11 @@ def run_audit(args):
     sheet_frames = int(args.sheet_frames)
     if not 4 <= sheet_frames <= 120:
         raise ValueError(f'--sheet-frames must be in [4, 120], got {sheet_frames}')
+    inspect_max = int(getattr(args, 'inspect_max', 24))
+    if not 1 <= inspect_max <= 120:
+        raise ValueError(f'--inspect-max must be in [1, 120], got {inspect_max}')
+    raw_dense_step = getattr(args, 'dense_step', None)
+    dense_step = core.number(raw_dense_step, 'dense_step', 0.1, 10.0) if raw_dense_step is not None else None
 
     export_path = None
     if args.export:
@@ -817,6 +1064,10 @@ def run_audit(args):
         raise ValueError('--visual-qc requires --export <media_file>')
     if getattr(args, 'motion_review', False) and export_path is None:
         raise ValueError('--motion-review requires --export <media_file>')
+    if getattr(args, 'inspect_frames', False) and export_path is None:
+        raise ValueError('--inspect-frames requires --export <media_file>')
+    if dense_step is not None and export_path is None:
+        raise ValueError('--dense-step requires --export <media_file>')
 
     out_cand = Path(args.out).resolve()
     if out_cand.exists() or out_cand.is_symlink():
@@ -873,6 +1124,13 @@ def run_audit(args):
                 qc_warnings.append(f'True peak {tp} dBTP exceeds limit {preset_cfg["true_peak"]}.')
             if not clip_ok:
                 qc_warnings.append(f'Detected {clipped} full-scale clipped PCM samples.')
+            audio_advisories = []
+            if pcm.get('channels', 1) >= 2 and pcm.get('stereo_width', 0.0) < 0.05:
+                audio_advisories.append('narrow_or_mono_stereo')
+            if pcm.get('quiet_ratio_pct', 0.0) > 25.0:
+                audio_advisories.append('high_quiet_gap_ratio')
+            if pcm.get('hf_transient_spikes'):
+                audio_advisories.append('hf_transient_spikes_detected')
             audio_qc = {
                 'preset': args.preset,
                 'targets': preset_cfg,
@@ -880,6 +1138,10 @@ def run_audit(args):
                 'true_peak_dbtp': tp,
                 'lra_lu': ebur['lra_lu'],
                 'pcm': pcm,
+                'stereo_width': pcm.get('stereo_width', 0.0),
+                'quiet_ratio_pct': pcm.get('quiet_ratio_pct', 0.0),
+                'hf_transient_spikes': pcm.get('hf_transient_spikes', []),
+                'advisory_notes': audio_advisories,
                 'pass_qc': bool(i_ok and tp_ok and clip_ok),
                 'warnings': qc_warnings,
             }
@@ -930,10 +1192,22 @@ def run_audit(args):
     contact_sheet = None
     motion_qc = None
     motion_review = None
+    ai_residue_qc = None
+    inspect_frames = None
     frame_metrics = []
     if export_path is not None and export_probe and export_probe.get('has_video'):
         eff_dur = export_probe.get('duration') or timeline_dur
         motion_qc = _analyze_motion_qc(export_path, v1_clips, eff_dur)
+        ai_residue_qc = media_qc.scan_ai_residue(export_path)
+        if ai_residue_qc.get('residue_frames'):
+            r_times = ', '.join(f'{x["time_s"]:.2f}s' for x in ai_residue_qc['residue_frames'][:4])
+            attention_reasons.append(f'Detected {len(ai_residue_qc["residue_frames"])} AI residue flash frame span(s) at {r_times}.')
+        if ai_residue_qc.get('blend_cut_frames'):
+            b_times = ', '.join(f'{x["time_s"]:.2f}s' for x in ai_residue_qc['blend_cut_frames'][:4])
+            attention_reasons.append(f'Detected {len(ai_residue_qc["blend_cut_frames"])} AI internal cut blend frame(s) at {b_times}.')
+        if ai_residue_qc.get('half_black_frames'):
+            h_times = ', '.join(f'{x["time_s"]:.2f}s({x["side"]})' for x in ai_residue_qc['half_black_frames'][:4])
+            attention_reasons.append(f'Detected {len(ai_residue_qc["half_black_frames"])} half-black edge frame(s) at {h_times}.')
         if args.contact_sheet:
             contact_sheet = _build_contact_sheet(
                 export_path, v1_clips, eff_dur,
@@ -986,6 +1260,31 @@ def run_audit(args):
     connection_qc = _analyze_connection_qc(plan, v1_clips, (motion_qc or {}).get('cut_continuity'))
     attention_reasons.extend(connection_qc['warnings'])
 
+    if export_path is not None and export_probe and export_probe.get('has_video'):
+        eff_dur = float(export_probe.get('duration') or timeline_dur or 0.0)
+        inspect_targets = []
+        if ai_residue_qc:
+            for item in ai_residue_qc.get('residue_frames', []):
+                inspect_targets.append((item['time_s'], 'ai_residue'))
+            for item in ai_residue_qc.get('blend_cut_frames', []):
+                inspect_targets.append((item['time_s'], 'blend_cut'))
+            for item in ai_residue_qc.get('half_black_frames', []):
+                inspect_targets.append((item['time_s'], f'half_black_{item["side"]}'))
+        for m in blowout_frames:
+            inspect_targets.append((m['time'], 'blowout'))
+        for m in black_frames:
+            inspect_targets.append((m['time'], 'near_black'))
+        if getattr(args, 'inspect_frames', False) or dense_step is not None:
+            step = dense_step if dense_step is not None else 0.5
+            t_cur = 0.0
+            while t_cur <= max(0.0, eff_dur - 0.01):
+                inspect_targets.append((round(t_cur, 3), f'dense_{step:.2g}s'))
+                t_cur += step
+        if inspect_targets:
+            inspect_frames = _export_inspect_frames(export_path, out_dir, inspect_targets, inspect_max, eff_dur)
+
+    triage = _build_triage(strict_decode, overlaps, ai_residue_qc, audio_qc, visual_qc, connection_qc)
+
     report = {
         'status': 'attention' if attention_reasons else 'passed',
         'operation': 'audit',
@@ -1001,6 +1300,9 @@ def run_audit(args):
         'pacing_qc': pacing_qc,
         'connection_qc': connection_qc,
         'motion_qc': motion_qc,
+        'ai_residue_qc': ai_residue_qc,
+        'inspect_frames': inspect_frames,
+        'triage': triage,
         'motion_review': motion_review,
         'rhythm_alignment': rhythm_alignment,
         'contact_sheet': contact_sheet,
@@ -1025,6 +1327,9 @@ def main(argv=None):
     parser.add_argument('--contact-sheet', action='store_true', help='Generate qc_contact_sheet.jpg from cut points and uniform frames (requires --export)')
     parser.add_argument('--visual-qc', action='store_true', help='Inspect sampled export frames for highlight blowout/black frames (also runs with --contact-sheet)')
     parser.add_argument('--motion-review', action='store_true', help='Render compact 360p/15fps motion_review.mp4 with timestamp HUD and cut_strips.jpg (requires --export)')
+    parser.add_argument('--inspect-frames', action='store_true', help='Export full-resolution 1:1 PNG frames for anomalies or dense sampling into inspect_frames/ (requires --export)')
+    parser.add_argument('--dense-step', type=float, default=None, help='Dense sampling step in seconds [0.1, 10.0] for 1:1 inspect_frames export (requires --export)')
+    parser.add_argument('--inspect-max', type=int, default=24, help='Maximum 1:1 inspect PNG frames to export in [1, 120] (default 24)')
     parser.add_argument('--font-check', default=None, help='Optional TTF/OTF/TTC font path to check caption/overlay glyph coverage')
     parser.add_argument('--sheet-frames', type=int, default=16, help='Target frames in [4, 120] for contact sheet (default 16)')
     parser.add_argument('--overlap-tolerance', type=float, default=0.01, help='Tolerance in seconds for source interval overlap check (default 0.01)')

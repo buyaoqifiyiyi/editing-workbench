@@ -37,6 +37,86 @@ def summary(client):
                 rate=rate, tracks=tracks, captions=cues, markers=markers)
 
 
+_CLIP_COMPARE_FIELDS = (
+    'item', 'name', 'gain_db', 'speed_percent', 'reverse', 'maintain_pitch', 'source_in_ticks', 'source_out_ticks',
+)
+
+
+def diff_summary(before, after):
+    """Compare two timeline summaries to verify localized edits did not drift unrelated tracks or spans."""
+    def index_clips(state):
+        return {
+            clip['id']: (track['id'], track['kind'], clip)
+            for track in state['tracks']
+            for clip in track['clips']
+        }
+
+    b_clips = index_clips(before)
+    a_clips = index_clips(after)
+    added = sorted(
+        [{'id': cid, 'track': t, 'kind': k, 'item': c['item'],
+          'start_frame': c['start_frame'], 'end_frame': c['end_frame']}
+         for cid, (t, k, c) in a_clips.items() if cid not in b_clips],
+        key=lambda row: (row['track'], row['start_frame'], row['id']),
+    )
+    removed = sorted(
+        [{'id': cid, 'track': t, 'kind': k, 'item': c['item'],
+          'start_frame': c['start_frame'], 'end_frame': c['end_frame']}
+         for cid, (t, k, c) in b_clips.items() if cid not in a_clips],
+        key=lambda row: (row['track'], row['start_frame'], row['id']),
+    )
+    shifted, modified, unchanged_count = [], [], 0
+    for cid in b_clips.keys() & a_clips.keys():
+        bt, _, bc = b_clips[cid]
+        at, ak, ac = a_clips[cid]
+        if (bt, bc['start_frame'], bc['end_frame']) != (at, ac['start_frame'], ac['end_frame']):
+            entry = {
+                'id': cid, 'track': at, 'kind': ak,
+                'before': [bc['start_frame'], bc['end_frame']],
+                'after': [ac['start_frame'], ac['end_frame']],
+                'delta_start': ac['start_frame'] - bc['start_frame'],
+                'delta_end': ac['end_frame'] - bc['end_frame'],
+            }
+            if bt != at:
+                entry['before_track'] = bt
+            shifted.append(entry)
+        else:
+            changed = [field for field in _CLIP_COMPARE_FIELDS if bc.get(field) != ac.get(field)]
+            if changed:
+                modified.append({'id': cid, 'track': at, 'kind': ak, 'fields': changed})
+            else:
+                unchanged_count += 1
+    shifted.sort(key=lambda row: (row['track'], row['id']))
+    modified.sort(key=lambda row: (row['track'], row['id']))
+    all_tracks = {t['id'] for t in before['tracks']} | {t['id'] for t in after['tracks']}
+    affected = ({row['track'] for row in (*added, *removed, *shifted, *modified)}
+                | {row['before_track'] for row in shifted if 'before_track' in row})
+    sequence_changed = before['sequence'] != after['sequence']
+    duration_delta = after['frames'] - before['frames']
+    captions_changed = before['captions'] != after['captions']
+    markers_changed = before['markers'] != after['markers']
+    return {
+        'sequence_changed': sequence_changed,
+        'before_frames': before['frames'],
+        'after_frames': after['frames'],
+        'duration_delta_frames': duration_delta,
+        'clips': {
+            'added': added,
+            'removed': removed,
+            'shifted': shifted,
+            'modified': modified,
+            'unchanged_count': unchanged_count,
+        },
+        'tracks_affected': sorted(affected),
+        'tracks_unchanged': sorted(all_tracks - affected),
+        'captions_changed': captions_changed,
+        'captions_delta': len(after['captions']) - len(before['captions']),
+        'markers_changed': markers_changed,
+        'markers_delta': len(after['markers']) - len(before['markers']),
+        'timeline_drift': bool(sequence_changed or duration_delta != 0 or shifted or captions_changed),
+    }
+
+
 # Explicit targets avoid selection-dependent edits and prevent file commands inside a batch.
 TEXT_SHORTCUTS = tuple(
     'graphics.' + name for name in (
@@ -504,6 +584,7 @@ def execute(args):
     if editing and revision != args.revision:
         raise ValueError('Source project changed. Read its timeline again.')
     with craft_rpc.CraftMcpClient([film.find_cli(), '--project', project, 'mcp']) as client:
+        before = summary(client) if editing else None
         if editing:
             edits = (json.loads(args.edits) if args.edits.lstrip().startswith('[')
                      else core.read_json(args.edits, unique_keys=True))
@@ -520,7 +601,8 @@ def execute(args):
             client.call_tool('command_run', {'id': 'file.saveAs', 'params': {'path': str(revised)}})
             result.update(project=str(revised), revision=file_hash.sha256(revised), source=str(project),
                           source_revision=revision, edits_applied=len(edits), native_commands=commands,
-                          native_clip_commands=[name for name in commands if name in COMMANDS])
+                          native_clip_commands=[name for name in commands if name in COMMANDS],
+                          diff=diff_summary(before, result))
             if audio_analysis:
                 result['audio_analysis'] = audio_analysis
             if replacements:
