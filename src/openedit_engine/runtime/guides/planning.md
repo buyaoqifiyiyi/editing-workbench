@@ -12,7 +12,7 @@ description: 贯穿选段、表达主张、声画组织、镜头连接、技法�
 OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时长、参数白名单或密文草稿限制：
 
 - **FilmCraft（主剪辑 / 调色 / 字幕 / 导出）**：承接多轨 V/A 时间轴、硬切与转场、变速/倒放、Lumetri 曲线/色轮/HSL/LUT、26 种混合模式、富文本多色重点词高亮、图形与烧录字幕、OTIO/FCPXML 交换与 H.264/HEVC/ProRes 导出，产出可由桌面端直接打开微调的明文 `.fcproj` 工程。
-- **EffectCraft（动效层 / 特效 / 透明叠层）**：所有经本引擎制作的成片（不限片型）默认都要设计动效与视觉表现层次，但**必须严格按片型克制选型**：商业宣传、口播、平面 MG 流优先使用 `overlays[]` 包装配方（如 `title_card`/`lower_third`/`kinetic_ui_title`/`filmstrip_reel` 等）；**影视叙事、抒情 MV、剧情短片**严禁机械套用带硬边框、玻璃卡片底板、英文装饰角标或强压暗底图的 UI 包装盒，改由 **FilmCraft 原生多轨大羽化不规则蒙版（`polygon`/`bezier`/`ellipse` + `feather 120–180px`）+ GPU 有机/亮度 Shader 转场（`luma_highlight`/`luma_shadow`/`organic_diagonal_wipe`/`crystal_prism_dissolve`/低幅 `wind`/`ripple`/`burn`）+ 极克制 `halation_bloom` + 无框纯净文字与 `cinematic_bars`** 承接，长在画面自身光影与构图里。通过 `overlays[]` / `render-overlay` 渲染为 **ProRes 4444 RGBA (.mov, `yuva444p12le`)**，或通过 `effectcraft-exec` 直通调用。
+- **EffectCraft（动效层 / 特效 / 透明叠层）**：所有经本引擎制作的成片（不限片型）默认都要设计动效与视觉表现层次，但**必须严格按片型克制选型**：商业宣传、口播、平面 MG 流优先使用 `overlays[]` 包装配方（如 `title_card`/`lower_third`/`kinetic_ui_title`/`filmstrip_reel` 等）或 HyperFrames 全量组件库/自定义 HTML（`hyperframes-catalog` + `overlays[].html`）；**影视叙事、抒情 MV、剧情短片**严禁机械套用带硬边框、玻璃卡片底板、英文装饰角标或强压暗底图的 UI 包装盒，改由 **FilmCraft 原生多轨大羽化不规则蒙版（`polygon`/`bezier`/`ellipse` + `feather 120–180px`）+ GPU 有机/亮度 Shader 转场（`luma_highlight`/`luma_shadow`/`organic_diagonal_wipe`/`crystal_prism_dissolve`/低幅 `wind`/`ripple`/`burn`）+ 极克制 `halation_bloom` + 无框纯净文字与 `cinematic_bars`** 承接，长在画面自身光影与构图里。通过 `overlays[]` / `render-overlay` 渲染为 **ProRes 4444 RGBA (.mov, `yuva444p12le`)**，或通过 `effectcraft-exec` 直通调用。
 - **FFmpeg 与离线 AI 工具（按需白名单辅助）**：`inspect`、`reference [--detector pyscenedetect]`、`normalize-media`、`mesh-avatar`（真 2D 网格 Live2D 人物驱动）、`music-structure`、`shot-search [--with-motion]`、`motion-analyze`、`sfx [--from-structure]` / `sfx-search`、`interpolate`、`depth`、`shader-fx`、`auto-cut` / `rough-cut` / `auto-reframe` / `matting` / `audio-master` / `beats` / `beat-apply [--use-downbeats]` / `ducking` / `transcribe` / `separate` / `denoise-audio` / `tracking` / `layout-tracks` 及 `audit` 仅按具体创作问题选用（不为了堆技术而强制启用）。例外：人物轮廓清楚的关键镜头默认先试 `matting`（用于抠像破框、遮挡转场和跨镜头延续），检查边缘与 `dropout_warning` 后再决定是否使用，不用时在衔接表写明原因。
 
 单独特效、调色或音频任务只处理相关部分，不强行建立完整主时间轴。
@@ -75,7 +75,7 @@ OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时�
 
 用一句可执行主张说明观众将看到什么变化（例如“由两人的相互回应走向单人空镜”），再选支撑关系、变化与结尾的不同镜头。区分动作展示、关系推进、意象联想与纯视觉节奏，明确全片及各段主导驱动。已有脚本或参考时先落实其意图，不擅自改写用户明确内容。
 
-从真实素材决定进入点、信息顺序、情绪转折与结束位置；段数、高潮、快慢和长度随内容产生。为主视觉建立有素材依据的色彩、形状、空间或文字体系（如 `motion-analyze --make-lut` + FilmCraft Lumetri、`overlays[].recipe` 与明确层级的图形字幕），并在呼应与转折处发展或对比。素材缺少必要因果或结果时调整结构并说明缺口，不用泛化文案补造剧情。
+从真实素材决定进入点、信息顺序、情绪转折与结束位置；段数、高潮、快慢和长度随内容产生。为主视觉建立有素材依据的色彩、形状、空间或文字体系（如 `motion-analyze --make-lut` + FilmCraft Lumetri、`overlays[].recipe` 与明确层级的图形字幕），并在呼应与转折处发展或对比。素材缺少必要因果或结果时调整结构并说明缺口，不用泛化文案补造剧情；若用户授权通过 Google Flow（`gflow`）补充 B-roll 空镜、贴图或首尾帧过渡镜头，按 [Google Flow 联动指南](../references/gflow.md) 核查余额、生成并校验 `.provenance.json` 后入轨。遇到关键实拍素材不清晰、老片低清或 Flow 低分辨率片段需提清时，若用户授权使用 Google Colab 算力额度，按 [Google Colab 云端超分指南](../references/colab-sr.md) 仅裁出选中片段超分并自动关机回收。
 
 完成条件：关键段落各自改变了信息、关系或感受且能指出实际画面依据，相同作用的冗余镜头已有取舍。
 
@@ -105,8 +105,8 @@ OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时�
 
 按纯开源能力与素材条件落实参数：
 
-- **轨道与职责**：主剪辑、Lumetri 调色、`camera_motion` 曲线动效、遮罩、嵌套、多色高亮图形及烧录字幕使用 FilmCraft（有双语歌词/对白时在 `layer_order` 将字幕轨置于常规特效叠层上方）；高阶透明动效、表达式与真 3D 视差使用 EffectCraft `overlays[]`（**18 套** 自适应/Hero 配方含 `velocity_cut`、`whip_transition`、`impact_punch`、`parallax_3d_scene`、`hero_ring_cutout`）或 HyperFrames `overlays[]`（**10 套** 离线数据与活视频 UI 连续画布配方如 `ui_flow_stage`、`kinetic_ui_title`、`viewfinder_hud`，锁定 `ProRes 4444 RGBA`）。写了 `layer_order` 时按列表从下到上逐条叠放（第一项在最底层，背景轨可以排在主镜头轨下面）；主镜头轨不叫 `video` 时在计划顶层写 `main_track`，否则 `audit` 与 `music-fit` 认不到切点。
-- **禁止闭门造车与工具盘点前置**：开工设计任何视觉/运动机制前，必须先核对 `openedit doctor`、全量 `describe_operations` / `capabilities` 与本机已配组件（如 `mesh-avatar`、`hyperframes`、EffectCraft/FilmCraft 原生能力）；**引擎已有专业网格/合成能力时，严禁私自手搓降级替代滤镜**（如用整图 UV 正弦波冒充 Live2D 发丝与眨眼）。
+- **轨道与职责**：主剪辑、Lumetri 调色、`camera_motion` 曲线动效、遮罩、嵌套、多色高亮图形及烧录字幕使用 FilmCraft（有双语歌词/对白时在 `layer_order` 将字幕轨置于常规特效叠层上方）；高阶透明动效、表达式与真 3D 视差使用 EffectCraft `overlays[]`（**18 套** 自适应/Hero 配方含 `velocity_cut`、`whip_transition`、`impact_punch`、`parallax_3d_scene`、`hero_ring_cutout`）；数据图表、UI 演示、动力学排版、WebGL/WebGPU Shader 转场、3D 场景与复杂平面 MG 包装使用 HyperFrames `overlays[]`（`backend: "hyperframes"`），不限于 **10 套** 内置离线配方——可直接通过 `openedit hyperframes-catalog` 检索并安装官方 **448+ 组件与模块库**（覆盖转场、叠层、动态字效、Mock UI/对话/代码演示、图表/地图、WebGPU Shader、3D 等），或编写自定义 HTML/GSAP/Three.js 工程以 `overlays[].html` 接入（锁定 `ProRes 4444 RGBA` 合成进 FilmCraft）。编写自定义 HyperFrames 合成或安装 Catalog 模块前，优先读取本机共享技能 `~/.agents/skills/hyperframes/SKILL.md` 与 `hyperframes-registry/SKILL.md` 遵循时间线契约。写了 `layer_order` 时按列表从下到上逐条叠放（第一项在最底层，背景轨可以排在主镜头轨下面）；主镜头轨不叫 `video` 时在计划顶层写 `main_track`，否则 `audit` 与 `music-fit` 认不到切点。
+- **禁止闭门造车与工具盘点前置**：开工设计任何视觉/运动机制前，必须先核对 `openedit doctor`、全量 `describe_operations` / `capabilities` 与本机已配组件（如 `mesh-avatar`、`hyperframes` / `hyperframes-catalog`、EffectCraft/FilmCraft 原生能力）；**引擎已有专业网格/合成/组件库能力时，严禁私自手搓降级替代滤镜**（如用整图 UV 正弦波冒充 Live2D 发丝与眨眼）。
 - **AI 视效素材前提与适用边界**：`mesh-avatar` 仅用于**正面或微侧半身透明立绘**（90° 纯侧脸保持刚体动效配合 `layer_motion_blur` + `light_wrap`）；`matting` 须检查 `dropout_warning`、擦除与前景完整度；合入 `parallax_3d_scene` 等前景分离合成时，底景板应先剔除原主体/做浅景深洁净化处理并控制相机偏移防“双影重影”；`interpolate` 传入自定义 `--slow-factor` 时使用 `--model auto`（`rife-v4.6`）；`depth` 避开大面积镜面与玻璃反光镜次；`shader-fx`（如 `directionalwarp`、`radial`）须抽帧核对边界拉伸或接缝，优先选用边缘收敛稳定的预设（如 `crosszoom`、`dreamy_zoom`）。
 - **整洁计划与安全轨道复用**：复杂段落可在项目内写 `creative-brief.json` 记录源范围、层职责与起止变化，执行计划 `edit-plan.json` 严格只写允许字段并以整微秒算术防浮点边界重叠；带显式 `layer_order` 的多轨计划可在 `build` 前按 [安全轨道复用](../references/plan-format.md#安全轨道复用) 运行 `openedit layout-tracks` 审阅映射，仅在方便用户在 GUI 微调且画面核查通过时采用新计划，不强求固定轨数，不改动用户已保存工程。
 
@@ -118,7 +118,7 @@ OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时�
 新建、整体重剪或局部修改涉及标题/转场/重点信息时，按片型区分**“UI 包装盒思维”**与**“影像原生审美思维”**：
 
 1. **按片型分流**：
-   - **商业 / 口播 / 科普 / 平面 MG 流**：优先调用配方，不用 PIL 画静态图或普通字幕冒充——片头/章节 → `title_card` / `chapter_opener` / `kinetic_ui_title`；人物地点 → `lower_third`；关键词 → `keyword_callout`；重拍 → `beat_flash` / `impact_punch`；数据进度 → `progress_banner` / HyperFrames `kpi_*`；多图轮播/分屏 → `split_screen_frame` / `pip_card` / `polaroid_grid` / `filmstrip_reel`（注意 `2..5` 格已自动铺满全宽，依然只适合档案/回顾风格）。
+   - **商业 / 口播 / 科普 / 平面 MG 流**：优先调用配方或 HyperFrames 官方组件库（`openedit hyperframes-catalog`），不用 PIL 画静态图或普通字幕冒充——片头/章节 → `title_card` / `chapter_opener` / `kinetic_ui_title`；人物地点 → `lower_third`；关键词 → `keyword_callout`；重拍 → `beat_flash` / `impact_punch`；数据进度/图表/地图 → `progress_banner` / HyperFrames `kpi_*` 或 Catalog 组件；Mock UI/代码演示/WebGPU 转场/3D 动效 → `hyperframes-catalog --add` 装入子目录后以 `overlays[].html` 接入；多图轮播/分屏 → `split_screen_frame` / `pip_card` / `polaroid_grid` / `filmstrip_reel`（注意 `2..5` 格已自动铺满全宽，依然只适合档案/回顾风格）。
    - **抒情 MV / 影视剧情片 / 纯净沉浸混剪**：把**底层可控原生视觉语法**作为一线表现（不把带硬边框/英文角标的 UI 盒硬塞进二次元或实拍银幕）——遵循 **“80% 干净柔叠化或匹配硬切打底 + 20% 有画面/歌词因果的惊艳原生转场”**，只在 8～12 个大乐段切换、时空转换或核心歌词句落点投放 **FilmCraft 原生多轨大羽化不规则蒙版**（0 源重叠接续主轨）与 **GPU `luma_highlight` / `luma_shadow` / `organic_diagonal_wipe` / `crystal_prism_dissolve` / 低幅 `wind` / `ripple` / `burn`**，配合极轻 `halation_bloom`、无框纯净标题文字与随情绪开合的 `cinematic_bars`。
 2. **逐段表态**：在 `creative-brief.json`、`notes` 或 `剪辑交付.md` 里为每个段落写明使用什么叠层配方或原生蒙版/Shader 转场及其因果；某段刻意留白时写明原因（如“长镜对白/抱住哭戏留白，加多余特效会抢戏”）。
 3. **质感来自统一与审美门禁**：全片共用一套主色盘、字体与缓动；字幕与重点信息的阅读优先级高于装饰；预览与 `qc_contact_sheet` 抽帧审美审片不仅查黑屏/爆白/缺字，还须逐一核查：**是否出现与片种气质打架的 UI 盒子、排版是否留白失衡（如窗口只占半边）、以及长剧/歌词曲风是否误塞战斗或打斗画面**。

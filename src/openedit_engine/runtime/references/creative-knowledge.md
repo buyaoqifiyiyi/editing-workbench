@@ -31,6 +31,8 @@ openedit guide reference/creative-knowledge-techniques
 | 想用关键帧曲线、动漫排版、卡点、调色或动效配方 | [已学课程实战总手册](course-techniques-openedit.md) 与 `reference/creative-knowledge-workflows` | [动效配方库](recipes.md)、[文字融景](text-in-scene.md)、[主体与图形](subject-graphic-interleave.md) |
 | 口播一键粗剪、横转竖跟拍、响度母带或快速草稿 | [已学课程实战总手册](course-techniques-openedit.md#声音处理字幕高亮与口播粗剪一条龙) 与 `capabilities` | [竖屏重构图](capabilities.md#auto-reframe)、[一键粗剪](capabilities.md#rough-cut)、[响度母带](capabilities.md#audio-master) |
 | 纪录、产品、解说或旅行等不同片型 | [纪录](styles/documentary.md)、[商业](styles/commercial.md)、[解说](styles/explainer.md)、[Vlog](styles/vlog.md) 中对应段落 | 按实际内容补查声音、文字或连接，不把剧情结构套给所有任务 |
+| 短剧、竖屏微短剧、爽剧或 AI 短剧全流程 | `reference/short-drama`：14条教程+6部9:16真剧实测（前3s钩子、正反打轴线、3–5帧强推、0.2s音效、安全区y轴） | [已学课程实战总手册](course-techniques-openedit.md)、[全链路制片指南](../guides/production.md) |
+| AI 视频提示词穿帮（多手/悬空/遮挡）、成片不吸引人、夹帧漏检或开源拟音/配乐选型 | `reference/ai-video-prompting-and-appeal`：2025–2026 六大官方提示词规范、6 条物理防穿帮红线、商业吸引力与真实声场法则、双级审片/救片与 8 个开源项目对照 | [短剧全流程实战](short-drama.md)、[全链路制片指南](../guides/production.md) |
 | 不确定开源后端能否做、如何校验或预览 | `reference/creative-knowledge-workflows`：工具与证据 | [能力状态](capabilities.md)、[计划格式](plan-format.md)、[剪辑执行流程](../guides/editing.md) |
 | 想追查知识来自哪里、是否真正观看 | `reference/creative-knowledge-sources` | 各主题引用的来源和项目外验收记录 |
 

@@ -51,6 +51,13 @@
 - **矢量图标替代冷门字模符号 & 单轮密检**：胶片播放角标等装饰符号统一采用 `filmstrip_reel` 内置矢量 SVG 路径而非高风险字符（如部分等宽字体缺失 `▶`），导出前先跑 `openedit inspect --contact-sheet --analyze-framing` 读取 `shot_scale`、`aesthetic_score`、`rule_of_thirds_crop` 与 `trim_suggestion` 剪掉首尾冗余滞留帧，再在正式全导前执行 `openedit audit --contact-sheet --visual-qc` 一次筛除过曝、死黑、`pacing_qc` 匀速节拍器、相邻 Oklab 跳变与缺字豆腐块。
 - **UI 级丝滑连续切换、活视频容器 & 动势接力**：需要多个画面/卡片像产品 UI 一样丝滑展开、聚焦与退回时，优先采用 HyperFrames `ui_flow_stage`（**直接传入 `video` + `source_in` 播活视频** + 单世界画布 + 确定性 RK4 弹簧物理 + FLIP 共享元素展开 + 速度耦合 SVG 运动模糊）；克制使用风格匹配的标题而不在非科技/古风/日漫正片强插网页玻璃弹窗。主轨切点优先使用 `clips[].camera_motion`（`whip_out_* -> whip_in_*` / `zoom_*` + 持续微呼吸 `drift` 防死停；缩框透明立绘与虚影请设置 `auto_overscan: false` 搭配温和单向漂移防果冻抽动）或 EffectCraft **`velocity_cut`** 实现速度继承；需要真 Live2D 眨眼、发丝物理飘动、慢呼吸与微转头时，针对**正面或微侧半身透明立绘**直接调用引擎内置 [`openedit mesh-avatar`](../capabilities.md#mesh-avatar)（绝不对整图外缘刷正弦波扭曲），而 **90° 纯侧脸及刚体前景抠像**保持锐利剪影并配合 `shader-fx effect` 的 **`layer_motion_blur`**（进出场甩入模糊）与 **`light_wrap --bg`**（背景亮边光学包裹融光）融入环境；配合 5 级 Mipmap **`deep_glow`** 与 **`shutter_motion_blur`**，并在全导后用 `audit --motion-review` 审阅 `motion_review.mp4`、`cut_strips.jpg` 与 `motion_qc` 扫除冻屏 PPT 段落。
 
+### 高密度炫技漫剪（多格破框 + GPU 着色器群）实战纪律
+
+- **节奏与视觉密度**：面向明确追求强技术表现力的“众柱接力 / 高密度花哨炫技”漫剪，单纯全屏慢切（平均镜头时长 `> 2s`）会显得单薄；应围绕角色/章节组织 **4–9 格动态活视频漫画拼贴**（逐格半拍弹射过冲 + 闪白冲屏 + `6px` 白/彩描边 + 阴影 + 微震屏，交替使用斜切多格、五五分屏对决、`0.3s` 极速闪切与 `3×3` 九格收束墙），并轮换叠加差异化 `shader-fx effect`（`prism_chromatic`、`deep_glow`、`echo_chromatic_snap`、`radial_zoom_blur`、`impact_shake`、`light_sweep`）与不重复的 `shader-fx transition`（`chromatic_split`、`radial`、`swirl`、`luma_highlight`、`crystal_prism_dissolve`、`zoom_in_circles`、`glitch_memories`、`slice_shift`、`directionalwarp`）。
+- **八分音符提前起势转场**：将 `0.30s`（约 `100 BPM` 半拍）GPU 转场置于章节主拍前 `[beat - 0.30, beat]`，让转场收口以 `0.0ms` 精准砸入新角色主拍；拼接缝配 `2` 帧（`0.067s`）`Cross Dissolve` 保证 `hard_cuts == 0`。
+- **“字藏人后”与蒙版/入点构图检查**：`MatAnyone 2` 人物遮挡巨字须实看单帧确认字宽超出人物躯干或披风外缘（必要时拉宽字距/上提字位让首尾字母清晰破出两侧），避免被人物主体完全遮死；三格阶梯 `mask` `hold` 揭示时底轨首格保持满屏托底（勿将首格裁成左三分之一留出大面积黑空并与 `whip` 叠加出黑帧）；高潮火光/能量特效起手前抽帧避开原片首 `0.3s` 黑底星点导入帧。
+- **成品燃曲保持纯净**：配合 [声音、对白与音乐](../creative-knowledge-audio.md)，成品人声或交响燃曲禁堆合成音效，只用纯净原曲校平响度。
+
 文案、排版与技术展示分别判断；类似修订读 [剪辑修订与表达判断](../creative-review.md)。保留明确认可的内容，画面强变化后交还完整动作，认可不提升为兼容、试听或导出验收。
 
 ## 文字作为画面元素

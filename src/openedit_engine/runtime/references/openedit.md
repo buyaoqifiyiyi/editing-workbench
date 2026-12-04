@@ -15,7 +15,7 @@ OpenEdit Engine 将 **ArtCraft FilmCraft**（非线性主剪辑、调色、字�
 ## HyperFrames（可选数据动画与 UI 叠层）
 
 - **定位**：Apache-2.0 纯离线无头 HTML/CSS/SVG/GSAP 数据、UI 连续画布与平面 MG 动画引擎，专门补齐商业广告里的 **KPI 跳字、增长柱状/折线图、参数对比表、进度里程碑**、**单画布共享元素 FLIP + RK4 弹簧物理 UI 切换** 与技术流 **取景器 HUD、四联拍立得+手绘红圈、35mm 胶片卷轴、字体遮罩粒子消散**，输出锁定 **`ProRes 4444 RGBA (.mov, yuva444p12le)`** 后直通 FilmCraft 合成。
-- **使用方式**：在 `edit-plan.json` 的 `overlays[]` 或 `render-overlay --spec` 中声明 `"backend": "hyperframes"`，搭配 10 套商业、UI 连续舞台与技术流配方（`kpi_bar_chart` / `kpi_counter_banner` / `comparison_table` / `milestone_progress` / `viewfinder_hud` / `polaroid_grid` / `filmstrip_reel` / `text_matte_dissolve` / `ui_flow_stage` / `kinetic_ui_title`，其中多卡/胶片/遮罩配方直接支持本地活视频 `video` + `source_in`）或自定义离线 `html`（默认禁止外网请求，复用本机静态 CJK 字体、本地 GSAP 与 `overlay-cache` 缓存）。
+- **使用方式**：在 `edit-plan.json` 的 `overlays[]` 或 `render-overlay --spec` 中声明 `"backend": "hyperframes"`，既可直接选用 10 套内置配方（`kpi_bar_chart` / `kpi_counter_banner` / `comparison_table` / `milestone_progress` / `viewfinder_hud` / `polaroid_grid` / `filmstrip_reel` / `text_matte_dissolve` / `ui_flow_stage` / `kinetic_ui_title`，其中多卡/胶片/遮罩配方直接支持本地活视频 `video` + `source_in`），也可以用 `openedit hyperframes-catalog --query/--add` 从官方 **448+ 组件/模块库** 安装并组合成项目后通过 `overlays[].html` 接入（自动打包 `blocks/`/`components/`/`shaders/` 等全部子目录，自动链接本地 `vendor/gsap.min.js` 与 `vendor/cjk.ttf`，并复用 `overlay-cache` 缓存；若安装模块依赖外网 CDN 资源且允许联网则显式设 `allow_network: true`，否则改写为本地资产）。
 
 ## FilmCraft
 

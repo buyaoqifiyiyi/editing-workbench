@@ -58,10 +58,13 @@
 | 音量避让、FFT 降噪与 EBU R128 响度母带 | `ducking`、`denoise-audio`、`audio-master`（`streaming`/`podcast`/`broadcast` + `--reverb-ir` + `--sidechain` + `--measure-only`） | 自动包络或响度达标等于完成正常速度试听与全片审美验收 |
 | 渲染可复用动效与 Hero 透明配方 | `render-overlay`、`overlays[].recipe`（13 套配方含 `whip_transition` / `impact_punch` / `parallax_3d_scene`，见 [配方与映射](recipes.md)） | 静态 RGBA PNG 通过等于整段成片节奏或叠加审美合格 |
 | 校验、构建与端到端项目质检 | `capabilities`、`validate`、`layout-tracks`、`build [--draft]`、`reverse`、`audit [--contact-sheet]` | 工程构建、`audit` 或全解码通过等于完整连续视听审美通过 |
+| 云端图生 3D 与 Blender 棚拍 HDRI | `colab-3d`（`status`/`usage`/`presets`/`shape` Hunyuan3D-2mini → `.glb` / `render` Blender 4.2 + Poly Haven CC0 HDRI） | 几何生成与预审图通过等于最终视频无穿帮或全片光影匹配 |
 | 查看多帧合成预览与无头导出 | `preview`、`export`（支持 `--draft`/`--scale 0.5`）、`filmcraft-exec` | 离散预览静帧等于连续播放流畅；须结合导出播放核验 |
 | 同一文本、字幕或对话 | `captions`、`graphics.newText`、`rough-cut --karaoke-mode` 与 Subtitle 烧录轨 | 机器转写、词级时间或歌词来源已人工核对 |
 
 ## 场景化工具组合路线
+
+- **零素材 / 少素材商业产品片全链路制片（[全链路制片指南](../guides/production.md)）**：`reference` 量化参考节奏 → `stock` CC0 拟音与 BGM + `music-structure`/`separate` 拆出四分轨 → `gflow image`（`nano2` 单项目锁视觉母版）与 `gflow video --normalize`（先抽密集网格核查原片自带过渡）→ `matting --backend birefnet` 抠单主体喂给 `colab-3d shape`（`Hunyuan3D-2mini`）+ `colab-3d render --mode preview` 验真后统一 Poly Haven HDRI 全渲（并用 `interpolate` 本机 RIFE 2x）→ 1.18x 同缩放切片跑 `velocity_cut` 光学推镜、100px 网格精确校准 HyperFrames SVG 引导线 → `validate` + `build` + `audit` + 确认 `colab-3d status --live` 会话归零。
 
 - **长片 / 动漫情绪 MV（双语歌词与视效节制）**：轻量化关键帧代理 + `shot-search --with-motion` 初筛（复用缓存与局部切点边界）→ 选择性 `normalize-media`（转 8-bit `yuv420p` CFR）→ `music-structure`（乐段/下行拍/Drop）+ `separate` 分离人声配合段级 `transcribe` 与 RMS 气口核实双语歌词（不盲信平台 LRC）→ 按需搭配 `matting` / `depth` / `interpolate --model auto` / `shader-fx` / `overlays[].recipe`（前景入 3D 视差前先洁净/虚化底景防重影）→ 显式 `layer_order`（双语字幕轨置于 `overlay` 之上）按需跑 `layout-tracks` → 先 `build --preview-times` 看图核帧再全分辨率 `export` → `audit --beats ... --contact-sheet`。
 - **高燃 / 技术流混剪**：`normalize-media` → `music-structure`（BPM/下行拍/Drop）→ `shot-search --with-motion`（搜镜并看动势出入方向）→ `matting --backend matanyone2` / `interpolate` / `motion-analyze --make-lut agx_punchy` → `overlays[].recipe`（`whip_transition`、`impact_punch`、`parallax_3d_scene`）+ `sfx --from-structure` → `build` → `audit --beats ... --contact-sheet`。

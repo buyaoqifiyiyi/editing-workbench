@@ -108,7 +108,7 @@ Agent 可用 `paint.presets` 查预设，用 `paint.brushPreset` 按名称选笔
 
 ### 木偶变形与录制
 
-木偶变形的 10 个 `puppet.*` 命令有独立工作台回归。样本给透明图层放置五类图钉，调整网格，按选择删除，设置末端位移、关节延迟跟随及采样轨迹。重开工程验证动作和图钉属性，导出 ProRes 4444 并检查逐帧 Alpha。见[剪辑指南](../src/openedit_engine/runtime/guides/editing.md#让透明图层弯曲和随动)。
+木偶变形的 10 个 `puppet.*` 命令有独立工作台回归。样本给透明图层放置五类图钉，调整网格，按选择删除，设置末端位移、关节延迟跟随及采样轨迹。重开工程验证动作和图钉属性，导出 ProRes 4444 并检查逐帧 Alpha。见[FC 与 EC 原生命令专题手册](../src/openedit_engine/runtime/references/craft-native-cookbook.md#让透明图层弯曲和随动)。
 
 ### 声音幅度与动画关键帧
 

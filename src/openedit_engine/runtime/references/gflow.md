@@ -1,0 +1,36 @@
+# Google Flow（gflow-cli）可选联动指南
+
+用于实拍素材缺少 B-roll 空镜、装饰贴图或相邻镜头缺过渡时，通过本机已安装的 [`gflow-cli`](https://github.com/ffroliva/gflow-cli) 调用用户自己的 Google Flow 账号生成图片或视频，完成 `ffprobe` 校验、可选 CFR 规范化与 `.provenance.json` 来源登记后进入 FilmCraft / EffectCraft 剪辑流程。核心离线剪辑流程不依赖本模块。
+
+## 前置准备
+
+1. **安装 `gflow-cli`**：`uv tool install gflow-cli`（引擎通过 `OPENEDIT_GFLOW_CLI`、`PATH` 或 `~/.local/bin/gflow(.exe)` 自动发现）。
+2. **一次性交互登录**：由用户本人在图形界面终端执行 `gflow auth login --browser chrome`（引擎严禁自动拉起登录弹窗）。
+3. **代理出口一致**：若网络需要代理，确保 `GFLOW_CLI_BROWSER_PROXY` 与 `HTTPS_PROXY` 指向同一个本地代理端口（如 `http://127.0.0.1:7897`），避免同一会话出现双 IP 出口。`openedit gflow status` 会自动检测两项是否对称配置。
+
+## 子命令说明
+
+| 子命令 | 作用 | 是否扣积分/配额 |
+|---|---|---|
+| `status` | 检查 `gflow` 可执行路径、版本与代理配置（加 `--live` 可连带跑 `auth list` 与 `doctor`） | 否（只读） |
+| `credits` | 读取当前账号或全部档案的 Flow Veo 积分余额 | 否（只读） |
+| `models` | 列出支持的图片/视频模型并附带即将停用提醒 | 否（只读） |
+| `image` | 生成 1–4 张图片（无 `--ref` 走 `t2i`，带 `--ref` 走 `i2i`），校验并写入 `.provenance.json` | 计入每日图片配额（不扣 Veo 积分） |
+| `video` | 生成视频（`t2v`/`i2v`/`r2v`），带排他防重发尝试锁；可加 `--normalize` 自动转为 30fps CFR H.264/AAC | **消耗 Veo 积分** |
+| `bridge` | 从本机视频 `--from-video`（及可选 `--to-video`）用 FFmpeg 抽取干净首尾帧 PNG 并推断横竖屏比例；不传 `--prompt` 时仅抽帧 | 不传 `--prompt` 免费；传 `--prompt` 则走 `i2v` **消耗 Veo 积分** |
+
+## 费用、风控与模型建议
+
+- **中文包装与双渠道分工**：`nano2` 适合空镜与材质光影，但密集汉字包装细节易丢笔画；当主体带有复杂中文品名/小字时，优先用对中文包装更稳的 2K 生图渠道（如本机 `rhTV` MCP `Seedream 5.5`）出母版并做 1:1 汉字裁切核验，再把已验真 2K PNG 送入 Flow `video` 做图生视频（`i2v`），避免浪费 Veo 积分在错字素材上。
+- **调用前确认授权**：任何会提交生成（尤其消耗 Veo 积分的 `video` 或带 `--prompt` 的 `bridge`）前，必须先得到用户明确授权，并先用 `credits` 核对余额或通过 `--max-credits` 设上限；不满足条件或中途失败时绝不自动重试。
+- **停用模型替换**：Flow 将于 **2026-12-05** 停用 `omni-flash`、`veo-fast` 与 `veo-quality`；视频优先使用 `veo-lite`（默认）或 `omni-1.2`，图片优先使用 `nano2`（默认）。
+- **输出目录隔离**：`--out` 必须位于引擎源码及 Skills 目录之外；同目录已存在同名成片或 `.provenance.json` 时会拒绝覆盖。
+- **规范化入轨**：FilmCraft 主轨建议对生成的 AI 视频加 `--normalize`（默认 30fps 8-bit `yuv420p` CFR），生成 `.provenance.json` 后随计划一起进入 [素材来源核查](capabilities.md#media-prep) 与 `素材来源.md` 台账。
+- **非官方接口边界**：`gflow-cli` 自动化 Google Flow 网页与私有接口，存在触发风控拦截或因前端改版报错的风险，应控制频率并保留重试决策给用户。
+
+## 实战运维防踩坑守卫（2026-12-04 实测）
+
+1. **跳过启动更新自检防退出码 33**：批处理或命令行调用前预设环境变量 `GFLOW_CLI_UPDATE_CHECK=0`，避免远端更新检测卡顿或非零退出中断流水线。
+2. **所有调用严格串行（禁并发浏览器配置锁）**：多个镜头或图片生成任务必须按队列串行提交，并发调用会直接触发 `ProfileLockedError`。
+3. **迁移宿主模型参数边界**：`veo-lite` 在当前宿主不支持强传 `--duration` / `--resolution`（触发参数校验报错但不扣费，按默认配置提交即可）；需要多图参考锁相与精确 `4s / 16:9` 控制时选用 `omni-1.2`（`--duration 4 --aspect 16:9`）。
+4. **`MediaDownloadError` 免费拉回守卫**：若日志显示 `charged: "yes"` 云端已扣费成片，但因代理波动在 `flow-content.google` 下载阶段报错，**严禁重发 `video` 重新生成**；直接取回回执中的 `media_id`，改用 `gflow data download --out <dir> --json <media_id>` 免费重试拉回本地。

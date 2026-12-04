@@ -13,13 +13,14 @@ metadata:
 
 | 当前任务 | 执行路径 |
 |---|---|
-| 素材/脚本/参考剪辑或明确局部修改 | 先读引擎 `planning`（按分流表判断，每版同步设计剧情与剪辑、先看同款与检索知识、主动创造连接并作对照），局部修改保留已认可部分只动受影响范围，再读 [开源剪辑执行模块](modules/openedit/GUIDE.md) |
+| 从零视频制作 / 少量图片起手做商业片、广告、宣传片（需策划+找材/Flow生镜+云端3D+后期全链路） | 先进入 [全链路视频制片模块](modules/production/GUIDE.md) 并读取引擎 `production`（预算门禁与预审先过，再分流进 `planning` 与 [开源剪辑执行模块](modules/openedit/GUIDE.md)） |
+| 已有成片/实拍素材/脚本/参考剪辑或明确局部修改 | 先读引擎 `planning`（按分流表判断，每版同步设计剧情与剪辑、先看同款与检索知识、主动创造连接并作对照），局部修改保留已认可部分只动受影响范围，再读 [开源剪辑执行模块](modules/openedit/GUIDE.md) |
 | 多轨主剪辑、Lumetri 调色、重点词高亮与字幕、导出 | 由 **FilmCraft** 承接（`.fcproj` + `validate`/`layout-tracks`/`build`/`preview`/`export`/OTIO/FCPXML） |
 | 高级文字动画、图层样式、表达式、308 特效与透明叠层 | 由 **EffectCraft** 编译为锁定 `ProRes 4444 RGBA (.mov)` 透明叠加层合入主轨 |
 | 仅方向建议、要求拆解 | [规划模块](modules/planning/GUIDE.md)，读取引擎 `planning`；只给建议不构建/导出 |
 | 明确维护 Skill/引擎/知识 | [维护模块](modules/maintenance/GUIDE.md)，读取引擎 `maintenance` 后按影响范围执行与验收 |
 
-有本机 MCP（`openedit-engine`）时，先调用 `describe_operations(include_backends=True)` 核对后端状态，按需 `read_guide` 读取 `planning`、`editing`、`capabilities`、`plan-format`、`reference/openedit` 与 `reference/creative-knowledge-workflows`（按场景组合工具路线）。
+有本机 MCP（`openedit-engine`）时，先调用 `describe_operations(include_backends=True)` 核对后端状态，按需 `read_guide` 读取 `production`、`planning`、`editing`、`capabilities`、`plan-format`、`reference/openedit`、`reference/colab-3d` 与 `reference/creative-knowledge-workflows`（按场景组合工具路线）。
 
 新建、整体重剪或解决创意问题时，按 `planning` 先看同款参考（区分真实连续看片与标题封面线索），用 `search_knowledge` 或 CLI `openedit knowledge "具体问题"` 检索已学创作方法并结合 `reference/creative-knowledge-techniques` 的“主动展开候选”作方案对照，再落到选段、切点、主动连接条件、J/L-cut 声桥、节奏与构图；多轨显式 `layer_order` 计划可先 `layout-tracks` 检查安全轨道复用，建议先 `build --preview-times` 或 `--draft` 核帧后再全分辨率导出与 `audit --contact-sheet` 质检。仅在核心目标冲突、不可替代素材缺失或需外部付费/外发服务（如配置自配多模态 `music-edit`）时询问用户，外发 `music-edit review` 前须核对画面与音轨版本及时间段一致；交付时按 `planning` 分别汇报内容表达与技术校验层级。
 
@@ -32,6 +33,7 @@ $enginePython = if ($env:OPENEDIT_ENGINE_PYTHON) { $env:OPENEDIT_ENGINE_PYTHON }
 & $enginePython -m openedit_engine paths
 & $enginePython -m openedit_engine doctor
 & $enginePython -m openedit_engine backends
+& $enginePython -m openedit_engine guide production
 & $enginePython -m openedit_engine guide planning
 & $enginePython -m openedit_engine guide editing
 ```

@@ -31,9 +31,10 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 - **开源后端**：**HyperFrames**（Apache-2.0，无头 Node.js + Chromium 渲染内核；通过 `overlays[].backend: "hyperframes"` 或 `render-overlay --spec` 启用，不替代主时间轴与 EffectCraft）。
 - **已验证能力**：
   - **10 套内置数据、UI 连续画布与技术流 MG 动画配方（全面支持活视频容器）**：商业数据 4 套（`kpi_bar_chart`、`kpi_counter_banner`、`comparison_table`、`milestone_progress`）、UI 丝滑切换 2 套（`ui_flow_stage` 单画布共享元素 FLIP 展开 + RK4 弹簧物理 + 虚拟相机、`kinetic_ui_title` 错峰三联动标题）与技术流平面 MG 4 套（`viewfinder_hud` 取景器 HUD、`polaroid_grid` 拍立得+避让手绘红圈、`filmstrip_reel` 35mm 胶片卷轴、`text_matte_dissolve` 字体遮罩星尘消散）；其中 `ui_flow_stage`、`polaroid_grid`、`filmstrip_reel`、`text_matte_dissolve` 原生支持传入本地活视频 `video` / `fill_video` + `source_in`（构建期自动预裁并同步为静音 H.264 写入 `<video data-start>`，彻底告别 PPT 静图感），并保留 `image` 向后兼容与共享 `theme` 风格令牌（`editorial_scrapbook` / `neon_cyber` / `cinema_clean`）。
-  - **离线自定义 HTML 逃生舱**：支持传入本地 `.html` 项目或内联 HTML/CSS/SVG/GSAP 代码与 `--variables` 参数注入；默认启用纯离线静态检查，自动拦截外部 `http(s)://` 脚本、样式或字体拉取（显式 `allow_network: true` 除外），默认注入本机静态 CJK 字体（`@font-face`）与本地 GSAP。
+  - **官方全量组件与模块库（`hyperframes-catalog`）**：支持直接检索并安装官方 **448+ Block / Component**（转场、叠层、动效字效、Mock UI/对话/代码、图表地图、WebGL/WebGPU Shader、3D 等）：`openedit hyperframes-catalog --query <词> [--tag <标签>] [--type block|component]` 检索，`openedit hyperframes-catalog --add <名称...> --dir <工程目录> [--vars ...]` 自动脚手架初始化并安装到项目目录，同时自动链接本地 `vendor/gsap.min.js` 与 `vendor/cjk.ttf`，随后即可把 `<工程目录>/index.html` 填进 `overlays[].html`（配合 `backend: "hyperframes"`）直接渲染进 FilmCraft。
+  - **自定义 HTML 与完整子目录打包**：支持传入本地 `.html` 项目或内联 HTML/CSS/SVG/GSAP/Three.js 代码与 `--variables` 参数注入；staging 时自动打包 `compositions/`、`blocks/`、`components/`、`assets/`、`vendor/`、`fonts/`、`styles/`、`images/`、`scripts/`、`shaders/`、`lib/` 及同级静态/着色器/配置文件，并在未自带时自动补齐 `vendor/gsap.min.js` 与 `vendor/cjk.ttf`（且 `overlay-cache` 哈希覆盖上述全部子目录）。默认启用纯离线静态检查，自动拦截 `index.html` 与 `compositions/`/`blocks/`/`components/` 内的外部 `http(s)://` 资源（若已安装的 Catalog 模块需从 CDN 加载第三方库且允许联网，可显式设 `allow_network: true` 或改写为本地 `vendor/`）。
   - **严格 Alpha 锁定与质检**：与 EffectCraft 同构导出 **`ProRes 4444 RGBA (.mov, yuva444p12le)`** 直通 FilmCraft 叠加轨，默认先跑 `hyperframes lint --json`（可选 `check: true` 进行布局/WCAG 对比度/首帧空屏检查），并复用内容寻址 `overlay-cache` 与 `ffmpeg -v error -xerror` 严格解码验收。
-- **使用边界**：需本机安装 Node.js (>=22.19) 与 `@hyperframes/cli`（支持隔离装于 `%LOCALAPPDATA%\OpenEditTools\hyperframes` 或 `OPENEDIT_HYPERFRAMES_CLI`）及本地 Chromium/Chrome；渲染过程强制关闭遥测与自动更新，严禁调用交互预览 GUI。
+- **使用边界**：需本机安装 Node.js (>=22.19) 与 `hyperframes` CLI（支持隔离装于 `%LOCALAPPDATA%\OpenEditTools\hyperframes` 或 `OPENEDIT_HYPERFRAMES_CLI`）及本地 Chromium/Chrome；渲染过程强制关闭遥测与自动更新，严禁调用交互预览 GUI。
 
 <a id="filmcraft-grading"></a>
 ## 调色与 Lumetri
@@ -102,7 +103,7 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 <a id="audio-master"></a>
 ## 音频响度母带、卷积混响与侧链闪避（audio-master）
 
-- `audio-master` 基于 FFmpeg 双遍线性 EBU R128 `loudnorm` 与 PCM16 统计，内置 `streaming`（`-14 LUFS / -1.0 dBTP`）、`podcast`（`-16 LUFS / -1.5 dBTP`）与 `broadcast`（`-23 LUFS / -1.0 dBTP`）预设，输出 `mastered.wav` 与 `loudness-report.json`（含前后积分响度、真峰值、削波采样数与 `--measure-only` 只测不写模式）。
+- `audio-master` 基于 FFmpeg 双遍线性 EBU R128 `loudnorm` 与 PCM16 统计，内置 `streaming`（`-14 LUFS / -1.0 dBTP`）、`podcast`（`-16 LUFS / -1.5 dBTP`）与 `broadcast`（`-23 LUFS / -1.0 dBTP`）预设，输出 `mastered.wav` 与 `loudness-report.json`（含前后积分响度、真峰值、削波采样数与 `--measure-only` 只测不写模式），并随 PCM 体检一并报告 **`stereo_width` 立体声宽、`-35 dBFS` 静音空拍占比 `quiet_ratio_pct` 与 `>3.5kHz` 瞬间脆响尖峰 `hf_transient_spikes`** 辅助排查干播单声道与错配拟音。
 - **卷积空间混响与侧链压低**：支持 `--reverb-ir`（内置程序脉冲 `room` / `hall` / `cathedral` / `tunnel` / `plate` 或本地脉冲响应 `.wav` via FFmpeg `afir`）与 `--reverb-wet`，以及 `--sidechain`（经 FFmpeg `sidechaincompress` 由人声/音效触发自动闪避压低背景音，可配 `--sidechain-threshold`/`--sidechain-ratio`/`--sidechain-attack`/`--sidechain-release`）。若自行接入 OpenAIR 等第三方高校声学脉冲文件，需单文件复核其商用授权（默认仅依赖 MIT/CC0/内置算法合成）。
 
 <a id="music-structure"></a>
@@ -177,12 +178,12 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 <a id="project-audit"></a>
 ## 端到端项目质检与联系表（audit）
 
-- 通过 `audit --plan <edit-plan.json> --out <新目录> [--export <成片.mp4>] [--build-dir <build目录>] [--beats <music-structure|beats目录>] [--preset streaming|podcast|broadcast] [--contact-sheet] [--visual-qc] [--motion-review] [--font-check <ttf/ttc>]` 对成品交付执行一键自动化审计：
+- 通过 `audit --plan <edit-plan.json> --out <新目录> [--export <成片.mp4>] [--build-dir <build目录>] [--beats <music-structure|beats目录>] [--preset streaming|podcast|broadcast] [--contact-sheet] [--visual-qc] [--motion-review] [--inspect-frames] [--dense-step 0.25] [--inspect-max 24] [--font-check <ttf/ttc>]` 对成品交付执行一键自动化审计：
   - 主视频轨重复源区间重叠检查（`source_overlaps`）；
   - 成片及 `build-dir/overlays/*/*.mov` 的全流严格解码核验（`ffmpeg -v error -xerror`）；
-  - 双轨响度、真峰值与 0 削波采样体检（复用 `audio-master` EBU R128 指标）；
+  - 双轨响度、真峰值、0 削波采样体检，以及 **`stereo_width` 立体声宽、`-35 dBFS` 静音空拍占比与 `>3.5kHz` 瞬间脆响尖峰提示**（复用 `audio-master` PCM 与 EBU R128 指标）；
   - V1 切点与节拍/Drop 目标的时间偏差统计（中位数/最大值毫秒误差）；
-  - **视觉卫生、动态帧差与字体门禁（`visual_qc` / `pacing_qc` / `motion_qc` / `--motion-review`）**：在生成 `qc_contact_sheet.jpg` 或传入 `--visual-qc` 时顺带抽检高亮过曝占比（`>= 35%` 亮斑告警）、全黑死帧（`>= 95%` 黑帧告警）、相邻采样帧 Oklab 跳变（`max_adjacent_oklab_delta`），并用本地 TTF/TTC `cmap` 校验 `captions`/`overlays` 全字符覆盖率拦截 `[?]` 豆腐块；只要提供 `--export`，自动采样计算 `motion_qc`（`dynamic_ratio` 活跃运动占比、连续 `>= 0.8s` 静态冻屏 `frozen_segments` 告警、V1 切点前后运动能量 `cut_continuity`）；加 `--motion-review` 可额外输出带时间码 HUD 的轻量 **`motion_review.mp4`**（360p/15fps）与 V1 切点前后 `±120ms` 四联爆裂条带 **`cut_strips.jpg`** 用于高速动态审片；
+  - **视觉卫生、AI 原生帧率夹帧扫雷与字体门禁（`visual_qc` / `ai_residue_qc` / `motion_qc` / `--motion-review` / `--inspect-frames`）**：在提供 `--export` 时自动运行原生帧率 `ai_residue_qc`（复用 `media-qc --ai-residue` 检出 **1–2 帧 AI 残帧尖峰、`24→30fps` 复制残帧、内部 AI 切点混合过渡帧、半黑边缘坏帧与首尾起幅/尾帧冻屏安全入出点**），按异常时间点或 `--dense-step` 步长导出 **`inspect_frames/` 原分辨率 1:1 PNG 单帧**，并输出 `REV-15` 四级 **`triage` 处置建议（`trim` / `post_fix` / `keep` / `regenerate`）**；在生成 `qc_contact_sheet.jpg` 或传入 `--visual-qc` 时顺带抽检高亮过曝占比（`>= 35%` 亮斑告警）、全黑死帧（`>= 95%` 黑帧告警）、相邻采样帧 Oklab 跳变（`max_adjacent_oklab_delta`），并用本地 TTF/TTC `cmap` 校验 `captions`/`overlays` 全字符覆盖率拦截 `[?]` 豆腐块；同时采样计算 `motion_qc`（`dynamic_ratio` 活跃运动占比、连续 `>= 0.8s` 静态冻屏 `frozen_segments` 告警、V1 切点前后运动能量 `cut_continuity`）；加 `--motion-review` 可额外输出带时间码 HUD 的轻量 **`motion_review.mp4`**（360p/15fps）与 V1 切点前后 `±120ms` 四联爆裂条带 **`cut_strips.jpg`** 用于高速动态审片；
   - 优先覆盖 V1 切点的 `qc_contact_sheet.jpg` 拼图联系表。
 - **边界**：`audit` 的 `status == "passed"` 仅证明技术数据与指标达标，`continuous_audiovisual_review` 始终标为 `"unverified"`，不替代人类连续看片审美确认。
 
@@ -193,6 +194,31 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 - **核心原理与真实表现**：严格按插画分层补底与骨骼物理驱动——eye 区域按多边形拆出独立眼球层、反混合上下睫毛层并对眼眶补肤色底图实现清晰不涂抹的自然眨眼；头发按“发根锁死（`weight=0`）→ 发梢 4 节点高阻尼弹簧链”独立驱动飘动而不扭曲帽檐、脸部或衣领；头部绕颈椎支点做 `2.5D` 微转头与 `3.2–4.6s` 慢呼吸曲线。
 - **双路径交付与 1080p 直出**：支持**单张正面透明立绘零外发短路径**（`new-project.py` → 网格精准标点 → `build-layers.py` 拆层视觉验收 → `pack-avatar` / `validate-avatar` → `openedit mesh-avatar render --width 1920 --height 1080 --fps 30 --codec prores_4444` 直出锁定 `ProRes 4444 RGBA .mov`，自动发现本机 Chrome/Edge 并通过严格解码核验）以及视频情境变体流程，详情见 [Mesh Avatar 流程与规范](mesh-avatar.md)。
 - **适用边界**：面向正面或微侧半身透明立绘；**90° 纯侧脸或大遮挡转身镜**应保持刚体锐利剪影，改用 `layer_motion_blur` + `light_wrap --bg` 与缓慢单向漂移。
+
+<a id="gflow-media"></a>
+## Google Flow AI 补镜头与首尾帧桥接（gflow，可选）
+
+- 通过 `openedit gflow`（MCP `start_job(operation="gflow", ...)`）按需调用本机已安装并登录的 **`gflow-cli`**，在实拍缺 B-roll 空镜、贴图或缺少相邻镜头过渡时生成图片（Nano Banana 2.1 / Pro / 2 Lite）与视频（Veo 3.1 Lite / Omni 1.2）。
+- **核心联动能力**：
+  - `gflow status / credits / models`：只读核查 CLI 探测、代理一致性、积分余额与即将停用模型提醒；
+  - `gflow image` / `gflow video`：支持文生/图生/参考图生成、`--normalize` 自动转 30fps CFR H.264/AAC（直入 FilmCraft），以及落盘前 `ffprobe` 检验与 `.provenance.json` sidecar 登记（自动进入 `素材来源.md`）；
+  - `gflow bridge`：从本机视频 `--from-video`（及可选 `--to-video`）无损抽取干净 PNG 首尾帧并自动推断横竖屏比例，不传 `--prompt` 时零扣费仅抽帧，传入 `--prompt` 时直接发起 `i2v` 过渡生成。
+- **授权与风控边界**：仅在明确获用户授权且本机完成 `gflow auth login --browser chrome` 后调用；视频生成消耗用户账号 Flow 积分，详细参数与约束见 [Google Flow 联动指南](gflow.md)。
+
+<a id="colab-sr"></a>
+## Google Colab 云端 GPU 超分（colab-sr，可选）
+
+- 通过 `openedit colab-sr`（MCP `start_job(operation="colab-sr", ...)`）按需调用本机已安装并授权的官方 **`google-colab-cli`**，在素材模糊、低清或由 AI 生成的片段分辨率不足时，卸载到用户 Google Colab GPU（T4 / L4 / A100）完成开源超分。
+- **双引擎与剪辑联动机制**：
+  - **Real-ESRGAN（经 MIT `spandrel` 加载官方权重）**：`realesrgan_x4` / `realesrgan_x2`（通用实拍/视频）与 `anime_6b` / `anime_video`（动漫线条），默认用 T4，速度快且最省算力点数；
+  - **SeedVR2（Apache-2.0 扩散视频/图片重建）**：`seedvr2_3b`（默认 L4）/ `seedvr2_7b`（默认 A100），适合极糊老片或压缩严重的低清视频细节重建；
+  - **防爆传与防漏费守卫**：视频先在本地按 `--start` / `--duration` 只裁无声短片段（默认上限 48 MiB）再上传，音频留在本地；超分完自动无损合回原音轨、通过 `ffmpeg -v error -xerror` 严格解码、可选 `--normalize` 转 30fps CFR，并在 `finally` 中强制执行 `colab stop` 自动释放实例，最后写入 `.provenance.json` 融入 `素材来源.md`。详见 [Google Colab 云端超分指南](colab-sr.md)。
+
+<a id="colab-3d"></a>
+## Google Colab 云端图生 3D 与棚拍 HDRI 渲染（colab-3d，可选）
+
+- 通过 `openedit colab-3d`（MCP `start_job(operation="colab-3d", ...)`）调用本机已授权的 **`google-colab-cli`**，完成“单主体参考图 → 1:1 几何外壳（`Hunyuan3D-2mini` `.glb`）→ Blender 4.2 Cycles + Poly Haven CC0 棚拍柔光 HDRI 光追渲染（`preview` / `turntable` / `custom`）”闭环。
+- **内置一致性与防漏费守卫**：自动绕开 Colab Python 3.13 的 `hf-xet` 下载死锁并 `--no-deps` 锁死兼容依赖与重启内核；使用 `Is Camera Ray` 隔离开相机纯黑/纯白背板与 360° 棚拍 HDRI 反射、`max_span` 归一化与 `Smooth(0.50, 18)` 消阶梯；全部临时会话在 `finally` 中强制执行 `colab stop` 并写入 `.provenance.json`，视频自动严格解码与可选 `--normalize`。详见 [Google Colab 云端 3D 渲染指南](colab-3d.md)。
 
 ## 其他扩展能力与验收边界
 

@@ -178,6 +178,7 @@
 | `kinetic_ui_title` | 现代 UI 三联动微交互标题（`blur + scale + y` 微距错峰 + 玻璃衬卡） | `theme`, `title`, `subtitle`, `badge`, `stagger_ms`, `reveal_style` (`blur_scale_y\|clip_wipe\|spring_card`), `spring_stiffness`, `spring_damping`, `glass_card` | 按中英文语义拆词 20–40ms 弹性错峰入场，支持剪贴蒙版展开与克制玻璃卡片 |
 
 - **通用样式与质检参数**：数据动画 4 套配方支持 `accent_color`、`highlight_color`、`bg_color`、`bg_opacity`；UI 连续动效与技术流 6 套 MG 配方支持 `theme`（`editorial_scrapbook` / `neon_cyber` / `cinema_clean`）统配色盘，支持横/竖屏及 4K 按短边自适应缩放，容器配方优先传本地 **`video` + `source_in`**（自动转码预裁为同帧率静音 H.264 进 `assets/` 防冻帧，保留 `image`/`fill_image` 向后兼容）并自动进 `.provenance.json` 溯源与 `overlay-cache` 哈希；设 `"check": true` 可额外执行 `hyperframes check` 布局与 WCAG 对比度核验。
+- **官方全量 Catalog 组件与自定义 HTML 接入（448+ Block / Component）**：除上述 10 套开箱即用配方外，还可用 `openedit hyperframes-catalog --query <关键词> [--tag <标签>]` 搜索官方全部转场、叠层、动态字体、Mock UI、图表地图、WebGL/WebGPU Shader 与 3D 组件，用 `openedit hyperframes-catalog --add <名称...> --dir <工程目录>` 一键初始化并安装，编写/组合 `index.html`（遵循 `~/.agents/skills/hyperframes/SKILL.md` 契约，可引用自动链接的 `vendor/gsap.min.js` 与 `vendor/cjk.ttf`）后在 `overlays[]` 传入 `"backend": "hyperframes", "html": "<工程目录>/index.html"` 即可自动渲染为 `ProRes 4444 RGBA .mov` 合入 FilmCraft 主轨（若所装模块含 CDN 链接需放行时加 `"allow_network": true`）。
 
 ```json
 {
