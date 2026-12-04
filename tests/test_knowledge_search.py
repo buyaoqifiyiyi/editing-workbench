@@ -122,9 +122,9 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             'ai-matting', 'auto-reframe', 'rough-cut', 'audio-master', 'music-structure',
             'sfx-design', 'sfx-search', 'motion-flow', 'interpolate', 'depth-parallax',
             'shot-search', 'shader-fx', 'ducking', 'offline-denoise', 'beat-editing',
-            'offline-tracking', 'project-audit', 'mesh-avatar',
+            'offline-tracking', 'project-audit', 'mesh-avatar', 'gflow-media', 'colab-sr', 'colab-3d',
         )
-        self.assertEqual(len(expected_anchors), 28)
+        self.assertEqual(len(expected_anchors), 31)
         for anchor_id in expected_anchors:
             self.assertIn(f'<a id="{anchor_id}"></a>', text)
         for q in (
@@ -148,6 +148,42 @@ class KnowledgeInterfaceTests(unittest.TestCase):
         self.assertTrue({'capabilities', 'reference/mesh-avatar'}.intersection(l2d_guides), l2d_guides)
         l2d_hints = [h['anchor'] for r in l2d for h in r.get('capability_hints', [])]
         self.assertIn('mesh-avatar', l2d_hints)
+        gf = api.search_knowledge('Google Flow AI补镜头', 5)['results']
+        gf_guides = {r['guide'] for r in gf}
+        self.assertTrue({'capabilities', 'reference/gflow'}.intersection(gf_guides), gf_guides)
+        gf_hints = [h['anchor'] for r in gf for h in r.get('capability_hints', [])]
+        self.assertIn('gflow-media', gf_hints)
+        cs = api.search_knowledge('Colab 视频超分 SeedVR2', 5)['results']
+        cs_guides = {r['guide'] for r in cs}
+        self.assertTrue({'capabilities', 'reference/colab-sr'}.intersection(cs_guides), cs_guides)
+        cs_hints = [h['anchor'] for r in cs for h in r.get('capability_hints', [])]
+        self.assertIn('colab-sr', cs_hints)
+        c3d = api.search_knowledge('Hunyuan3D Blender HDRI 3D渲染', 5)['results']
+        c3d_guides = {r['guide'] for r in c3d}
+        self.assertTrue({'capabilities', 'reference/colab-3d'}.intersection(c3d_guides), c3d_guides)
+        c3d_hints = [h['anchor'] for r in c3d for h in r.get('capability_hints', [])]
+        self.assertIn('colab-3d', c3d_hints)
+        prod = api.search_knowledge('从零做产品片全链路视频制作', 5)['results']
+        prod_guides = {r['guide'] for r in prod}
+        self.assertTrue({'production', 'reference/product-promo'}.intersection(prod_guides), prod_guides)
+        cp = api.search_knowledge('企业宣传片全流程制作', 5)['results']
+        cp_guides = {r['guide'] for r in cp}
+        self.assertIn('reference/corporate-promo', cp_guides)
+        pp = api.search_knowledge('产品宣传片 3C硬件广告', 5)['results']
+        pp_guides = {r['guide'] for r in pp}
+        self.assertIn('reference/product-promo', pp_guides)
+        sd = api.search_knowledge('短剧全流程 竖屏短剧剪辑', 5)['results']
+        sd_guides = {r['guide'] for r in sd}
+        self.assertIn('reference/short-drama', sd_guides)
+        sd_ai = api.search_knowledge('AI短剧 付费卡点 正反打', 5)['results']
+        sd_ai_guides = {r['guide'] for r in sd_ai}
+        self.assertIn('reference/short-drama', sd_ai_guides)
+        self.assertIn('短剧全流程实战', api.read_guide('reference/short-drama'))
+        ap = api.search_knowledge('Seedance 提示词 防穿帮 多手 遮挡', 5)['results']
+        self.assertIn('reference/ai-video-prompting-and-appeal', {r['guide'] for r in ap})
+        ap_appeal = api.search_knowledge('成片吸引力 真实声场 MMAudio ACE-Step 夹帧救片', 5)['results']
+        self.assertIn('reference/ai-video-prompting-and-appeal', {r['guide'] for r in ap_appeal})
+        self.assertIn('AI 视频提示词防穿帮', api.read_guide('reference/ai-video-prompting-and-appeal'))
         self.assertNotIn('character_live25d', json.dumps(l2d, ensure_ascii=False))
         cap_lines = text.splitlines()
         hints = [h for item in api.search_knowledge('ProRes 透明通道动效', 5)['results']
@@ -277,6 +313,39 @@ class KnowledgeInterfaceTests(unittest.TestCase):
         audit_res = api.search_knowledge('openedit audit 质检 联系表', 5)['results']
         audit_hints = {h['anchor'] for r in audit_res for h in r.get('capability_hints', [])}
         self.assertIn('project-audit', audit_hints)
+
+    def test_editing_guide_is_lean_and_craft_cookbook_is_searchable(self):
+        self.assertLess(len(api.read_guide('editing')), 16000)
+        self.assertIn('reference/craft-native-cookbook', api.paths()['guides'])
+        cookbook = api.read_guide('reference/craft-native-cookbook')
+        self.assertIn('让透明图层弯曲和随动', cookbook)
+        for query in ('puppet.addPin', 'camera.stereoRig'):
+            results = api.search_knowledge(query, 3)['results']
+            self.assertIn('reference/craft-native-cookbook', {r['guide'] for r in results}, query)
+
+    def test_editorial_talking_head_and_plan_pitfalls_are_searchable(self):
+        explainer_text = api.read_guide('reference/styles/explainer')
+        self.assertIn('杂志风竖屏精品口播实战纪律', explainer_text)
+        self.assertIn('reference/styles/explainer', {
+            r['guide'] for r in api.search_knowledge('竖屏精品口播 画中画 UI 转场 水印发暗', 5)['results']
+        })
+        self.assertIn('plan-format', {
+            r['guide'] for r in api.search_knowledge('Lumetri saturation 中性值 100 饱和度', 5)['results']
+        })
+
+    def test_keynote_commercial_and_aac_headroom_knowledge_are_searchable(self):
+        self.assertIn('reference/styles/explainer', {
+            r['guide'] for r in api.search_knowledge('横屏发布会口播 遮盖硬字幕 光学转场 camera_motion', 5)['results']
+        })
+        self.assertIn('reference/styles/commercial', {
+            r['guide'] for r in api.search_knowledge('纯 UI 产品发布 OpenMotion WebGL --browser-gpu visual_qc', 5)['results']
+        })
+        self.assertIn('reference/creative-knowledge-audio', {
+            r['guide'] for r in api.search_knowledge('AAC 真峰值 余量 -1.8 dBTP 过冲', 5)['results']
+        })
+        self.assertIn('plan-format', {
+            r['guide'] for r in api.search_knowledge('Cross Dissolve dissolve 转场名 WinError 183', 5)['results']
+        })
 
 
 class KnowledgeMcpTests(unittest.IsolatedAsyncioTestCase):

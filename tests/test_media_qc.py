@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
+
 from openedit_engine.api import RUNTIME
 
 SCRIPTS = str(RUNTIME / 'scripts')
@@ -96,6 +98,78 @@ class MediaQCDecodeTests(unittest.TestCase):
         self.assertEqual(report['checks']['black']['status'], 'not_applicable')
         self.assertEqual(report['checks']['silence']['stream_index'], 1)
         self.assert_spans(report, 'silence', [(0.4, 1.8, True)])
+
+    def _encode_rgb_video(self, frames, name='sample.mkv', fps=24):
+        raw_path = self.root / f'{Path(name).stem}.rgb24'
+        target = self.root / name
+        h, w = frames[0].shape[:2]
+        with open(raw_path, 'wb') as f:
+            for fr in frames:
+                f.write(fr.tobytes())
+        media_qc.core.run([
+            media_qc.core.tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-y',
+            '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{h}', '-r', str(fps), '-i', str(raw_path),
+            '-c:v', 'ffv1', str(target),
+        ], timeout=30)
+        raw_path.unlink(missing_ok=True)
+        return target
+
+    def test_ai_residue_detects_single_double_flash_blend_half_black_and_freezes(self):
+        w, h = 160, 90
+        grad_a = np.tile(np.linspace(25, 195, w, dtype=np.uint8), (h, 1))
+        scene_a = np.stack([grad_a, np.full((h, w), 70, dtype=np.uint8), np.full((h, w), 95, dtype=np.uint8)], axis=-1)
+        scene_b = np.full((h, w, 3), (35, 175, 225), dtype=np.uint8)
+        frames = []
+        for idx in range(56):
+            if idx < 6:
+                fr = scene_a.copy()  # 6-frame head freeze
+            elif idx < 28:
+                fr = np.roll(scene_a, (idx - 5) * 3, axis=1)
+            elif idx == 28:
+                # Exact 50/50 AI internal cut blend frame between scene_a and scene_b
+                prev_a = np.roll(scene_a, 22 * 3, axis=1)
+                fr = ((prev_a.astype(np.float32) + scene_b.astype(np.float32)) * 0.5).astype(np.uint8)
+            elif idx < 50:
+                fr = scene_b.copy()
+                fr[:, (idx * 5) % w:(idx * 5) % w + 10] = (230, 210, 40)
+            else:
+                fr = scene_b.copy()  # 6-frame tail freeze
+            frames.append(fr)
+
+        # Inject 1-frame flash at 12, 2-frame repeated residue at 18..19, and half-black bad frame at 38
+        frames[12][:] = (250, 250, 250)
+        frames[18][:] = (245, 245, 245)
+        frames[19][:] = (245, 245, 245)
+        frames[38][:, w // 2:] = 0
+
+        target = self._encode_rgb_video(frames, 'ai_anomalies.mkv', fps=24)
+        res = media_qc.scan_ai_residue(target)
+        self.assertEqual(res['status'], 'attention')
+        spans = {item['frame']: item['span_frames'] for item in res['residue_frames']}
+        self.assertEqual(spans.get(12), 1)
+        self.assertEqual(spans.get(18), 2)
+        self.assertIn(28, [item['frame'] for item in res['blend_cut_frames']])
+        self.assertIn((38, 'right'), [(item['frame'], item['side']) for item in res['half_black_frames']])
+        self.assertGreaterEqual(res['head_freeze_frames'], 6)
+        self.assertGreaterEqual(res['tail_freeze_frames'], 6)
+        self.assertGreater(res['safe_in_s'], 0.2)
+        self.assertLess(res['safe_out_s'], 52 / 24.0)
+
+        full = media_qc.scan_media(target, ai_residue=True)
+        self.assertEqual(full['status'], 'attention')
+        self.assertEqual(full['checks']['ai_residue']['status'], 'attention')
+
+    def test_ai_residue_clean_motion_has_zero_false_positives(self):
+        w, h = 160, 90
+        grad = np.tile(np.linspace(30, 210, w, dtype=np.uint8), (h, 1))
+        base = np.stack([grad, np.full((h, w), 80, dtype=np.uint8), np.full((h, w), 120, dtype=np.uint8)], axis=-1)
+        frames = [np.roll(base, idx * 3, axis=1) for idx in range(36)]
+        target = self._encode_rgb_video(frames, 'clean_motion.mkv', fps=24)
+        res = media_qc.scan_ai_residue(target)
+        self.assertEqual(res['status'], 'passed')
+        self.assertEqual(res['residue_frames'], [])
+        self.assertEqual(res['blend_cut_frames'], [])
+        self.assertEqual(res['half_black_frames'], [])
 
 
 if __name__ == '__main__':

@@ -196,5 +196,210 @@ class CacheRegressionTests(unittest.TestCase):
             self.assertNotIn('--variables-file', check_args)
 
 
+class CatalogIntegrationTests(unittest.TestCase):
+    def test_api_registers_hyperframes_catalog_and_knowledge_anchor(self):
+        src_root = Path(__file__).resolve().parents[1] / 'src'
+        if str(src_root) not in sys.path:
+            sys.path.insert(0, str(src_root))
+        from openedit_engine import api
+
+        self.assertIn('hyperframes-catalog', api.operations())
+        self.assertIn('hyperframes-catalog', api.OPERATION_SCHEMAS)
+        tokens = api.arguments_from_params(
+            'hyperframes-catalog',
+            {'add': ['flash-through-white'], 'dir': 'C:/tmp/hf-proj', 'force': True},
+        )
+        self.assertEqual(tokens, ['--add', 'flash-through-white', '--dir', 'C:/tmp/hf-proj', '--force'])
+        hits = api.search_knowledge('hyperframes catalog')
+        self.assertTrue(
+            any(h.get('guide') == 'capabilities' and h.get('anchor') == 'hyperframes-data-motion'
+                for h in hits.get('results', [])),
+            hits,
+        )
+
+    def test_stage_validate_and_cache_key_cover_catalog_subdirs(self):
+        with tempfile.TemporaryDirectory(prefix='oe-hf-cat-') as tmp:
+            root = Path(tmp)
+            proj = root / 'proj'
+            (proj / 'blocks' / 'fx').mkdir(parents=True)
+            (proj / 'components').mkdir(parents=True)
+            (proj / 'shaders').mkdir(parents=True)
+            entry = proj / 'index.html'
+            entry.write_text('<!doctype html><html><body>ok</body></html>', encoding='utf-8')
+            block_html = proj / 'blocks' / 'fx' / 'index.html'
+            block_html.write_text('<div>local</div>', encoding='utf-8')
+            (proj / 'components' / 'helper.js').write_text('export const x = 1;', encoding='utf-8')
+            (proj / 'shaders' / 'wipe.glsl').write_text('void main() {}', encoding='utf-8')
+
+            spec = {'name': 'c', 'duration': 1.0, 'backend': 'hyperframes', 'html': str(entry)}
+            validated = hb.validate_overlay_spec(dict(spec))
+            self.assertEqual(Path(validated['html']), entry.resolve())
+
+            cli = root / 'cli.mjs'
+            cli.write_text('//cli', encoding='utf-8')
+            gsap = root / 'gsap.min.js'
+            gsap.write_text('//gsap', encoding='utf-8')
+            font = root / 'cjk.ttf'
+            font.write_bytes(b'\x00\x01\x00\x00')
+
+            staged = root / 'staged'
+            hb._stage_project(staged, validated, width=640, height=360, fps=30, duration=1.0, gsap_file=gsap, font_file=font)
+            self.assertTrue((staged / 'blocks' / 'fx' / 'index.html').is_file())
+            self.assertTrue((staged / 'components' / 'helper.js').is_file())
+            self.assertTrue((staged / 'shaders' / 'wipe.glsl').is_file())
+            self.assertTrue((staged / 'vendor' / 'gsap.min.js').is_file())
+            self.assertTrue((staged / 'vendor' / 'cjk.ttf').is_file())
+
+            kw = dict(width=640, height=360, fps=30.0, duration=1.0, render_video=False,
+                      preview_time=0.5, gpu=False, quality='draft', generated_files=None,
+                      font_file=font, gsap_file=gsap)
+            k1 = hb._overlay_cache_key(str(cli), validated, **kw)
+            block_html.write_text('<div>changed</div>', encoding='utf-8')
+            k2 = hb._overlay_cache_key(str(cli), validated, **kw)
+            self.assertNotEqual(k1, k2)
+
+            block_html.write_text('<script src="https://cdn.example.com/lib.js"></script>', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                hb.validate_overlay_spec({'name': 'c', 'duration': 1.0, 'backend': 'hyperframes', 'html': str(entry)})
+            hb.validate_overlay_spec({
+                'name': 'c', 'duration': 1.0, 'backend': 'hyperframes',
+                'html': str(entry), 'allow_network': True,
+            })
+
+    def test_catalog_search_and_add_validation(self):
+        class FakeResult:
+            def __init__(self, stdout):
+                self.returncode = 0
+                self.stdout = stdout
+                self.stderr = ''
+
+        with tempfile.TemporaryDirectory(prefix='oe-hf-cli-') as tmp:
+            root = Path(tmp)
+            cli = root / 'cli.mjs'
+            cli.write_text('//cli', encoding='utf-8')
+            gsap = root / 'gsap.min.js'
+            gsap.write_text('//gsap', encoding='utf-8')
+            font = root / 'cjk.ttf'
+            font.write_bytes(b'\x00\x01\x00\x00')
+
+            calls = []
+
+            def fake_run(args, *, env, timeout=60, check=True):
+                calls.append(list(args))
+                if 'catalog' in args and '--query' in args:
+                    return FakeResult(json.dumps({'total': 3, 'results': [{'name': 'a'}, {'name': 'b'}, {'name': 'c'}]}))
+                if 'catalog' in args:
+                    return FakeResult(json.dumps([{'name': 'x'}, {'name': 'y'}]))
+                if 'init' in args:
+                    p = Path(args[args.index('init') + 1])
+                    p.mkdir(parents=True, exist_ok=True)
+                    (p / 'index.html').write_text('<html></html>', encoding='utf-8')
+                    return FakeResult('')
+                if 'add' in args:
+                    return FakeResult(json.dumps({'installed': ['flash-through-white']}))
+                return FakeResult('{}')
+
+            with patch.object(hb, 'find_cli', return_value=str(cli)), \
+                 patch.object(hb, '_cli_command', return_value=['node', str(cli)]), \
+                 patch.object(hb, '_subprocess_env', return_value={}), \
+                 patch.object(hb, '_run_hf', side_effect=fake_run), \
+                 patch.object(hb.runtime_paths, 'discover_hyperframes_gsap', return_value=str(gsap)), \
+                 patch.object(hb.runtime_paths, 'discover_cjk_font_file', return_value=str(font)):
+                res_dict = hb.catalog_search(query='wipe', limit=2)
+                self.assertEqual(res_dict['total'], 3)
+                self.assertEqual(res_dict['returned'], 2)
+
+                res_list = hb.catalog_search(tag='transition', limit=1)
+                self.assertEqual(res_list['total'], 2)
+                self.assertEqual(res_list['returned'], 1)
+
+                proj = root / 'my_proj'
+                added = hb.catalog_add(['flash-through-white'], str(proj), variables={'speed': 1.2}, force=True)
+                self.assertEqual(added['status'], 'ok')
+                self.assertTrue((proj / 'vendor' / 'gsap.min.js').is_file())
+                self.assertTrue((proj / 'vendor' / 'cjk.ttf').is_file())
+                add_cmd = next(c for c in calls if 'add' in c)
+                self.assertIn('--force', add_cmd)
+                self.assertIn('--vars', add_cmd)
+
+                for bad in ('--evil', '../escape', 'bad name', ''):
+                    with self.assertRaises(ValueError):
+                        hb.catalog_add([bad], str(proj))
+
+    def test_extra_fonts_validation_staging_and_cache_invalidation(self):
+        import runtime_core as core
+
+        with tempfile.TemporaryDirectory(prefix='oe-hf-fonts-') as tmp:
+            root = Path(tmp)
+            cli = root / 'cli.mjs'
+            cli.write_text('//cli', encoding='utf-8')
+            gsap = root / 'gsap.min.js'
+            gsap.write_text('//gsap', encoding='utf-8')
+            main_font = root / 'brush.ttf'
+            main_font.write_bytes(b'\x00\x01\x00\x00main')
+            serif_font = root / 'serif.ttf'
+            serif_font.write_bytes(b'\x00\x01\x00\x00serif1')
+            html_file = root / 'index.html'
+            html_file.write_text('<div>multi</div>', encoding='utf-8')
+
+            spec = hb.validate_overlay_spec({
+                'name': 'multi',
+                'duration': 1.0,
+                'backend': 'hyperframes',
+                'html': str(html_file),
+                'font_path': str(main_font),
+                'fonts': {'serif': 'serif.ttf'},
+            }, base_dir=root)
+            self.assertEqual(spec['fonts']['serif'], str(serif_font.resolve()))
+
+            staged = root / 'staged'
+            hb._stage_project(staged, spec, width=1920, height=1080, fps=30, duration=1.0,
+                              gsap_file=gsap, font_file=main_font)
+            staged_serif = staged / 'vendor' / 'fonts' / 'serif.ttf'
+            self.assertTrue(staged_serif.is_file())
+            self.assertEqual(staged_serif.read_bytes(), b'\x00\x01\x00\x00serif1')
+
+            kw = dict(width=1920, height=1080, fps=30.0, duration=1.0, render_video=False,
+                      preview_time=0.5, gpu=False, quality='draft', generated_files=None,
+                      font_file=main_font, gsap_file=gsap)
+            k1 = hb._overlay_cache_key(str(cli), spec, **kw)
+            serif_font.write_bytes(b'\x00\x01\x00\x00serif2')
+            k2 = hb._overlay_cache_key(str(cli), spec, **kw)
+            self.assertNotEqual(k1, k2)
+
+            # Reject bad alias, missing file, disallowed extension, and effectcraft misuse
+            for bad_fonts in (
+                {'bad alias': 'serif.ttf'},
+                {'../evil': 'serif.ttf'},
+                {'missing': 'nope.ttf'},
+                {'badext': 'index.html'},
+                {},
+            ):
+                with self.assertRaises(ValueError):
+                    hb.validate_overlay_spec({
+                        'name': 'bad', 'duration': 1.0, 'backend': 'hyperframes',
+                        'html': str(html_file), 'fonts': bad_fonts,
+                    }, base_dir=root)
+
+            plan_path = root / 'plan.json'
+            plan_path.write_text(json.dumps({
+                'schema_version': 2,
+                'name': 'font_gate_test',
+                'canvas': {'width': 320, 'height': 180, 'fps': 30},
+                'clips': [{'path': 'index.html', 'start': 0.0, 'duration': 1.0}],
+                'overlays': [{
+                    'name': 'ec_bad', 'backend': 'effectcraft', 'start': 0.0, 'duration': 1.0,
+                    'fonts': {'serif': 'serif.ttf'},
+                    'layers': [{'type': 'text', 'text': 'hi'}],
+                }],
+            }), encoding='utf-8')
+            with patch.object(core, 'probe', return_value={
+                'kind': 'image', 'width': 320, 'height': 180, 'fps': 0.0, 'duration': 0.0,
+                'has_video': True, 'has_audio': False, 'vfr': False,
+            }):
+                with self.assertRaisesRegex(ValueError, 'hyperframes'):
+                    core.validate_plan(str(plan_path))
+
+
 if __name__ == '__main__':
     unittest.main()

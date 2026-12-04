@@ -24,7 +24,7 @@ class EngineInterfaceTests(unittest.TestCase):
             command = api.command_for(name, ['--help'])
             self.assertEqual(command[0], sys.executable)
             self.assertTrue(Path(command[1]).is_file(), name)
-        for name in ('reference/styles/anime-mix', 'reference/music-edit'):
+        for name in ('reference/styles/anime-mix', 'reference/music-edit', 'production', 'reference/colab-3d'):
             self.assertIn(name, api.paths()['guides'])
             self.assertTrue(api.read_guide(name).strip(), name)
 
@@ -51,11 +51,11 @@ class EngineInterfaceTests(unittest.TestCase):
                      'separate', 'tracking', 'tracking-apply', 'auto-cut', 'matting',
                      'auto-reframe', 'rough-cut', 'audio-master', 'sfx', 'sfx-search',
                      'music-structure', 'motion-analyze', 'interpolate', 'depth',
-                     'shot-search', 'shader-fx', 'stock', 'mesh-avatar', 'audit', 'bootstrap',
-                     'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover', 'craft-tools', 'craft-cli', 'craft-session', 'effectcraft-layout'):
+                     'shot-search', 'shader-fx', 'stock', 'gflow', 'colab-sr', 'colab-3d', 'mesh-avatar', 'audit', 'bootstrap',
+                     'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover', 'craft-tools', 'craft-cli', 'craft-session', 'effectcraft-layout', 'hyperframes-catalog'):
             self.assertIn(name, schemas)
         self.assertEqual(set(schemas), set(api.operations()))
-        self.assertEqual(len(schemas), 60)
+        self.assertEqual(len(schemas), 64)
         self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'project': 'cut.ecproj'}),
                          ['--backend', 'effectcraft', '--project', 'cut.ecproj'])
         self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'bridge_port': 9278}),
@@ -91,8 +91,8 @@ class EngineInterfaceTests(unittest.TestCase):
                                      '--out', 'o.json', '--backend', 'filmcraft', '--width', '1920'])
 
         valid_cases = [
-            ('media-qc', {'input': 'cut.mp4', 'min_freeze': 1, 'silence_db': -45},
-             ['--input', 'cut.mp4', '--min-freeze', '1', '--silence-db=-45']),
+            ('media-qc', {'input': 'cut.mp4', 'min_freeze': 1, 'silence_db': -45, 'ai_residue': True},
+             ['--input', 'cut.mp4', '--min-freeze', '1', '--silence-db=-45', '--ai-residue']),
             ('layout-tracks', {'plan': 'p.json', 'out': 'out.json'},
              ['--plan', 'p.json', '--out', 'out.json']),
             ('denoise-audio', {'input': 'in.wav', 'duration': 2.5, 'noise_floor': -45, 'reduction': 12, 'out': 'o'},
@@ -189,14 +189,29 @@ class EngineInterfaceTests(unittest.TestCase):
              ['--out', 'lut2_out', '--make-lut', 'opendrt_filmic', '--lut-size', '33']),
             ('motion-analyze', {'out': 'lut3_out', 'make_lut': 'match_reference', 'match_reference': 'ref.png', 'match_strength': 0.8},
              ['--out', 'lut3_out', '--make-lut', 'match_reference', '--match-reference', 'ref.png', '--match-strength', '0.8']),
-            ('audit', {'plan': 'p.json', 'out': 'au2_out', 'export': 'final.mp4', 'visual_qc': True, 'motion_review': True, 'font_check': 'simhei.ttf'},
-             ['--plan', 'p.json', '--out', 'au2_out', '--export', 'final.mp4', '--visual-qc', '--motion-review', '--font-check', 'simhei.ttf']),
+            ('audit', {'plan': 'p.json', 'out': 'au2_out', 'export': 'final.mp4', 'visual_qc': True, 'motion_review': True, 'inspect_frames': True, 'dense_step': 0.25, 'inspect_max': 12, 'font_check': 'simhei.ttf'},
+             ['--plan', 'p.json', '--out', 'au2_out', '--export', 'final.mp4', '--visual-qc', '--motion-review', '--inspect-frames', '--dense-step', '0.25', '--inspect-max', '12', '--font-check', 'simhei.ttf']),
             ('shader-fx', {'subcommand': 'transition', 'from': 'a.mp4', 'to': 'b.mp4', 'out': 'tr_lh', 'preset': 'luma_highlight', 'duration': 0.8},
              ['transition', '--from', 'a.mp4', '--to', 'b.mp4', '--out', 'tr_lh', '--preset', 'luma_highlight', '--duration', '0.8']),
             ('shader-fx', {'subcommand': 'transition', 'from': 'a.mp4', 'to': 'b.mp4', 'out': 'tr_cpd', 'preset': 'crystal_prism_dissolve', 'duration': 0.9},
              ['transition', '--from', 'a.mp4', '--to', 'b.mp4', '--out', 'tr_cpd', '--preset', 'crystal_prism_dissolve', '--duration', '0.9']),
             ('shader-fx', {'subcommand': 'transition', 'from': 'a.mp4', 'to': 'b.mp4', 'out': 'tr_vb', 'preset': 'venetian_blinds', 'duration': 0.6},
              ['transition', '--from', 'a.mp4', '--to', 'b.mp4', '--out', 'tr_vb', '--preset', 'venetian_blinds', '--duration', '0.6']),
+            ('gflow', {'subcommand': 'status', 'live': True}, ['status', '--live']),
+            ('gflow', {'subcommand': 'image', 'prompt': 'neon street', 'out': 'img_out', 'ref': ['a.png', 'b.png'], 'model': 'nano2', 'aspect': '16:9', 'count': 2, 'dry_run': True},
+             ['image', '--prompt', 'neon street', '--out', 'img_out', '--ref', 'a.png', '--ref', 'b.png', '--model', 'nano2', '--aspect', '16:9', '--count', '2', '--dry-run']),
+            ('gflow', {'subcommand': 'video', 'prompt': 'camera dolly', 'out': 'vid_out', 'model': 'veo-lite', 'aspect': '16:9', 'duration': 4, 'max_credits': 20, 'normalize': True, 'dry_run': True},
+             ['video', '--prompt', 'camera dolly', '--out', 'vid_out', '--model', 'veo-lite', '--aspect', '16:9', '--duration', '4', '--max-credits', '20', '--normalize', '--dry-run']),
+            ('gflow', {'subcommand': 'bridge', 'from_video': 'a.mp4', 'to_video': 'b.mp4', 'out': 'br_out', 'prompt': 'smooth match', 'normalize': True},
+             ['bridge', '--from-video', 'a.mp4', '--to-video', 'b.mp4', '--out', 'br_out', '--prompt', 'smooth match', '--normalize']),
+            ('colab-sr', {'subcommand': 'status', 'live': True}, ['status', '--live']),
+            ('colab-sr', {'subcommand': 'upscale', 'input': 'blurry.mp4', 'out': 'sr_out', 'backend': 'seedvr2', 'model': 'seedvr2_3b', 'resolution': 1080, 'gpu': 'L4', 'start': 1.5, 'duration': 4.0, 'normalize': True, 'dry_run': True},
+             ['upscale', '--input', 'blurry.mp4', '--out', 'sr_out', '--backend', 'seedvr2', '--model', 'seedvr2_3b', '--resolution', '1080', '--gpu', 'L4', '--start', '1.5', '--duration', '4.0', '--normalize', '--dry-run']),
+            ('colab-3d', {'subcommand': 'presets'}, ['presets']),
+            ('colab-3d', {'subcommand': 'shape', 'input': 'solo.png', 'out': 'shape_out', 'gpu': 'L4', 'steps': 30, 'octree_resolution': 320, 'dry_run': True},
+             ['shape', '--input', 'solo.png', '--out', 'shape_out', '--gpu', 'L4', '--steps', '30', '--octree-resolution', '320', '--dry-run']),
+            ('colab-3d', {'subcommand': 'render', 'out': 'r_out', 'mode': 'turntable', 'mesh': 'a.glb', 'hdri': 'studio_small_09', 'backdrop': 'dark', 'frames': 60, 'normalize': True, 'dry_run': True},
+             ['render', '--out', 'r_out', '--mode', 'turntable', '--mesh', 'a.glb', '--hdri', 'studio_small_09', '--backdrop', 'dark', '--frames', '60', '--normalize', '--dry-run']),
         ]
         for op, params, expected_tokens in valid_cases:
             with self.subTest(op=op):
@@ -209,6 +224,15 @@ class EngineInterfaceTests(unittest.TestCase):
             ('reverse', {}),
             ('tracking', {'input': 'a.mp4', 'bbox': [1, 2, 3], 'duration': 1.0, 'out': 'o'}),
             ('stock', {'subcommand': 'search'}),
+            ('gflow', {'subcommand': 'unknown'}),
+            ('gflow', {'subcommand': 'image', 'out': 'o'}),
+            ('gflow', {'subcommand': 'video', 'prompt': 'x', 'out': 'o', 'aspect': '1:1'}),
+            ('colab-sr', {'subcommand': 'unknown'}),
+            ('colab-sr', {'subcommand': 'upscale', 'out': 'o'}),
+            ('colab-sr', {'subcommand': 'upscale', 'input': 'a.mp4', 'out': 'o', 'gpu': 'RTX4090'}),
+            ('colab-3d', {'subcommand': 'unknown'}),
+            ('colab-3d', {'subcommand': 'shape', 'out': 'o'}),
+            ('colab-3d', {'subcommand': 'render', 'out': 'o', 'hdri': 'bogus_hdr'}),
             ('mesh-avatar', {'subcommand': 'unknown'}),
             ('validate', 'not-a-dict'),
             ('validate', {}),
