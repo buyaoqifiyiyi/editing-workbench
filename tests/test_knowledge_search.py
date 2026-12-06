@@ -122,9 +122,9 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             'ai-matting', 'auto-reframe', 'rough-cut', 'audio-master', 'music-structure',
             'sfx-design', 'sfx-search', 'motion-flow', 'interpolate', 'depth-parallax',
             'shot-search', 'shader-fx', 'ducking', 'offline-denoise', 'beat-editing',
-            'offline-tracking', 'project-audit', 'mesh-avatar', 'gflow-media', 'colab-sr', 'colab-3d',
+            'offline-tracking', 'project-audit', 'mesh-avatar', 'gflow-media', 'colab-sr', 'colab-3d', 'manim-animation', 'sam2-segmentation', 'music-gen',
         )
-        self.assertEqual(len(expected_anchors), 31)
+        self.assertEqual(len(expected_anchors), 34)
         for anchor_id in expected_anchors:
             self.assertIn(f'<a id="{anchor_id}"></a>', text)
         for q in (
@@ -184,6 +184,20 @@ class KnowledgeInterfaceTests(unittest.TestCase):
         ap_appeal = api.search_knowledge('成片吸引力 真实声场 MMAudio ACE-Step 夹帧救片', 5)['results']
         self.assertIn('reference/ai-video-prompting-and-appeal', {r['guide'] for r in ap_appeal})
         self.assertIn('AI 视频提示词防穿帮', api.read_guide('reference/ai-video-prompting-and-appeal'))
+        manim_hits = api.search_knowledge('manim 数学公式动画', 5)['results']
+        self.assertTrue({'capabilities', 'reference/manim'}.intersection({r['guide'] for r in manim_hits}), manim_hits)
+        self.assertIn('manim-animation', [h['anchor'] for r in manim_hits for h in r.get('capability_hints', [])])
+        collage_hits = api.search_knowledge('报纸拼贴 三闸门 collage-broll', 5)['results']
+        self.assertTrue({'reference/collage-broll', 'reference/recipes', 'reference/gflow'}.intersection({r['guide'] for r in collage_hits}), collage_hits)
+        for q, expected_guide in (
+            ('Magic UI Bento Animated Beam', 'reference/launch-choreography'),
+            ('聚光灯 spotlight_reveal', 'reference/recipes'),
+            ('K线 candlestick_chart', 'reference/recipes'),
+            ('发布片编排 hyperframes-launches', 'reference/launch-choreography'),
+            ('网感口播 证据型 B-roll 两两对比', 'reference/styles/explainer'),
+        ):
+            hits = api.search_knowledge(q, 5)['results']
+            self.assertIn(expected_guide, {r['guide'] for r in hits}, (q, hits))
         self.assertNotIn('character_live25d', json.dumps(l2d, ensure_ascii=False))
         cap_lines = text.splitlines()
         hints = [h for item in api.search_knowledge('ProRes 透明通道动效', 5)['results']
@@ -346,6 +360,42 @@ class KnowledgeInterfaceTests(unittest.TestCase):
         self.assertIn('plan-format', {
             r['guide'] for r in api.search_knowledge('Cross Dissolve dissolve 转场名 WinError 183', 5)['results']
         })
+
+    def test_slimmed_guides_stay_within_lean_budgets_and_cases_are_searchable(self):
+        byte_budgets = {
+            'planning': 18000,
+            'editing': 14000,
+            'production': 10000,
+            'reference/product-promo': 16000,
+            'reference/corporate-promo': 17000,
+            'reference/styles/anime-mix': 20000,
+        }
+        for name, max_bytes in byte_budgets.items():
+            with self.subTest(guide=name):
+                size = len(api.read_guide(name).encode('utf-8'))
+                self.assertLessEqual(size, max_bytes, f'{name} exceeded lean budget: {size} > {max_bytes}')
+
+        for query, expected_guide in (
+            ('古井贡酒 SONIQ X1 玄金游龙 商业片基线', 'reference/cases/commercial-cases'),
+            ('来伊份 陈四姨 罗曼 智能工厂 企业宣传片基线', 'reference/cases/corporate-cases'),
+            ('Departures 抒情MV 拉片复盘', 'reference/cases/creative-cases'),
+            ('复盘 三层消化 代码与门禁', 'maintenance'),
+            ('镜面穿镜 双区玻璃融合 毛玻璃标签', 'reference/styles/commercial'),
+            ('frosted_glass_tag 毛玻璃穿搭', 'reference/recipes'),
+            ('冬日试衣镜 穿镜变装 4K', 'reference/cases/commercial-cases'),
+            ('简单抽卡 复杂手搓 portal_mirror_composite', 'planning'),
+            ('残影分身 ghost_clone_echo match_cut_mask_wipe', 'reference/recipes'),
+            ('丁达尔光束 长虹玻璃 折射 anamorphic_whip', 'capabilities'),
+            ('AE 图表编辑器 速度曲线 过冲 滞空感', 'reference/ae-motion-craft'),
+            ('EffectCraft 表达式 wiggle valueAtTime loopOut 轨道遮罩', 'reference/ae-motion-craft'),
+            ('3D 摄像机 空对象绑骨 光感合成 投影紧贴', 'reference/ae-motion-craft'),
+            ('DeepFilterNet 神经降噪', 'capabilities'),
+            ('SAM 2 任意物体蒙版 追踪', 'reference/sam2'),
+            ('ACE-Step 1.5 原创配乐', 'reference/music-gen'),
+            ('WhisperX 强制对齐 说话人分离', 'capabilities'),
+        ):
+            hits = api.search_knowledge(query, 5)['results']
+            self.assertIn(expected_guide, {r['guide'] for r in hits}, (query, hits))
 
 
 class KnowledgeMcpTests(unittest.IsolatedAsyncioTestCase):

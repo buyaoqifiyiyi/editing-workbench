@@ -169,7 +169,8 @@ class OverlayCacheTests(unittest.TestCase):
         import runtime_core as core
 
         self.assertTrue({'whip_transition', 'velocity_cut', 'impact_punch', 'parallax_3d_scene',
-                         'hero_ring_cutout', 'editorial_card'} <= overlay_recipes.list_recipes().keys())
+                         'hero_ring_cutout', 'editorial_card', 'frosted_glass_tag',
+                         'portal_mirror_composite', 'ghost_clone_echo', 'match_cut_mask_wipe'} <= overlay_recipes.list_recipes().keys())
         with tempfile.TemporaryDirectory(prefix='oe-hero-recipes-') as tmp:
             root = Path(tmp)
             a = root / 'a.png'
@@ -253,6 +254,62 @@ class OverlayCacheTests(unittest.TestCase):
             self.assertEqual(ring_out['overlay_video']['pix_fmt'], 'yuva444p12le')
             self.assertEqual(ring_out['overlay_video']['strict_decode'], 'passed')
 
+            # frosted_glass_tag renders transparent-exterior frosted pill with light/dark modes & auto width
+            import overlay_recipes
+            fg_short = overlay_recipes.expand_recipe({
+                'name': 'fg_s', 'duration': 1.5, 'recipe': 'frosted_glass_tag',
+                'params': {'title': '短标', 'corner': 'top_left'},
+            }, width=1080, height=1920)
+            fg_long = overlay_recipes.expand_recipe({
+                'name': 'fg_l', 'duration': 1.5, 'recipe': 'frosted_glass_tag',
+                'params': {'title': '极长冬季高定大毛领穿搭标题测试', 'kicker': 'LOOK 04', 'theme_mode': 'dark', 'corner': 'bottom_right'},
+            }, width=1080, height=1920)
+            bg_short_w = [l for l in fg_short['layers'] if l['name'] == 'fg_glass_bg'][0]['size'][0]
+            bg_long_w = [l for l in fg_long['layers'] if l['name'] == 'fg_glass_bg'][0]['size'][0]
+            self.assertGreater(bg_long_w, bg_short_w)
+            fg_out = effectcraft_backend.build_overlay({
+                'name': 'fg_real', 'width': 540, 'height': 960, 'fps': 30, 'duration': 1.2,
+                'recipe': 'frosted_glass_tag',
+                'params': {'kicker': 'LOOK 01 · A/W', 'title': '紫貂绒外套', 'swatch_color': '#5E2A4A', 'corner': 'top_left'},
+            }, root / 'fg_out', render_video=False, preview_time=0.6, use_cache=False)
+            with Image.open(fg_out['preview_png']).convert('RGBA') as fg_im:
+                self.assertEqual(fg_im.getpixel((520, 940))[3], 0)
+                self.assertGreater(fg_im.getpixel((135, 130))[3], 120)
+
+            # portal_mirror_composite splits inside-glass fusion & clean outside cutout via real track mattes
+            portal_out = effectcraft_backend.build_overlay({
+                'name': 'portal_real', 'width': 320, 'height': 180, 'fps': 30, 'duration': 0.8,
+                'recipe': 'portal_mirror_composite',
+                'params': {'background': str(b), 'foreground': str(fg), 'mode': 'enter', 'reflection': True, 'sheen': True},
+            }, root / 'portal_out', render_video=True, preview_time=0.1, use_cache=False)
+            self.assertEqual(portal_out['overlay_video']['pix_fmt'], 'yuva444p12le')
+            self.assertEqual(portal_out['overlay_video']['strict_decode'], 'passed')
+            with Image.open(portal_out['preview_png']).convert('RGBA') as portal_im:
+                self.assertGreater(portal_im.getpixel((160, 90))[0], 50)
+
+            # ghost_clone_echo builds transparent stepped clone trail behind hero cutout
+            echo_out = effectcraft_backend.build_overlay({
+                'name': 'echo_real', 'width': 320, 'height': 180, 'fps': 30, 'duration': 0.8,
+                'recipe': 'ghost_clone_echo',
+                'params': {'foreground': str(fg), 'clones': 3, 'spread_x': 24.0},
+            }, root / 'echo_out', render_video=True, preview_time=0.4, use_cache=False)
+            self.assertEqual(echo_out['overlay_video']['pix_fmt'], 'yuva444p12le')
+            self.assertEqual(echo_out['overlay_video']['strict_decode'], 'passed')
+            with Image.open(echo_out['preview_png']).convert('RGBA') as echo_im:
+                self.assertEqual(echo_im.getpixel((8, 8))[3], 0)
+                self.assertGreater(echo_im.getpixel((160, 90))[3], 200)
+
+            # match_cut_mask_wipe blends A->B with diagonal wipe & seam sheen
+            mcw_out = effectcraft_backend.build_overlay({
+                'name': 'mcw_real', 'width': 320, 'height': 180, 'fps': 30, 'duration': 0.6,
+                'recipe': 'match_cut_mask_wipe',
+                'params': {'clip_a': str(a), 'clip_b': str(b), 'direction': 'left_to_right', 'edge_glow_opacity': 25.0},
+            }, root / 'mcw_out', render_video=True, preview_time=0.3, use_cache=False)
+            self.assertEqual(mcw_out['overlay_video']['strict_decode'], 'passed')
+            with Image.open(mcw_out['preview_png']).convert('RGBA') as mcw_im:
+                self.assertGreater(mcw_im.getpixel((40, 90))[2], 140)
+                self.assertGreater(mcw_im.getpixel((280, 90))[0], 140)
+
 
 class OpenEditCliVersionTests(unittest.TestCase):
     def test_openedit_engine_version_and_no_legacy_shim_package(self):
@@ -300,7 +357,7 @@ class HyperFramesOverlayTests(unittest.TestCase):
     def test_hyperframes_recipe_validation_isolation_and_cache_key(self):
         import runtime_core as core
 
-        self.assertEqual(len(hyperframes_backend.list_recipes()), 10)
+        self.assertEqual(len(hyperframes_backend.list_recipes()), 14)
         with tempfile.TemporaryDirectory(prefix='oe-hf-val-') as tmp:
             root = Path(tmp)
             bg = root / 'bg.png'
@@ -364,17 +421,51 @@ class HyperFramesOverlayTests(unittest.TestCase):
                     'recipe': 'kinetic_ui_title',
                     'params': {'theme': 'neon_cyber', 'badge': 'CH.01', 'title': '丝滑切换标题', 'subtitle': 'RK4 Spring UI'},
                 },
+                {
+                    'name': 'hf_bento', 'backend': 'hyperframes', 'track': 'V12', 'start': 13.2, 'duration': 1.5,
+                    'recipe': 'magic_bento_beam',
+                    'params': {
+                        'theme': 'neon_cyber', 'title': 'AI 视频工作流',
+                        'nodes': [{'label': '转写锚点', 'highlight': True}, {'label': '光束流转'}],
+                    },
+                },
+                {
+                    'name': 'hf_spot', 'backend': 'hyperframes', 'track': 'V13', 'start': 14.7, 'duration': 1.2,
+                    'recipe': 'spotlight_reveal',
+                    'params': {'theme': 'cinema_clean', 'title': '聚光灯聚焦标题', 'subtitle': 'Damped Swing'},
+                },
+                {
+                    'name': 'hf_kline', 'backend': 'hyperframes', 'track': 'V14', 'start': 15.9, 'duration': 1.5,
+                    'recipe': 'candlestick_chart',
+                    'params': {
+                        'title': '季度走势实测', 'symbol': 'OPENEDIT',
+                        'candles': [
+                            {'label': 'D1', 'open': 100, 'high': 108, 'low': 96, 'close': 105},
+                            {'label': 'D2', 'open': 105, 'high': 112, 'low': 102, 'close': 103},
+                            {'label': 'D3', 'open': 103, 'high': 118, 'low': 101, 'close': 116},
+                            {'label': 'D4', 'open': 116, 'high': 124, 'low': 114, 'close': 122},
+                        ],
+                    },
+                },
+                {
+                    'name': 'hf_col', 'backend': 'hyperframes', 'track': 'V15', 'start': 17.4, 'duration': 1.5,
+                    'recipe': 'editorial_collage_card',
+                    'params': {
+                        'title': '杂志拼贴简报', 'kicker': 'ISSUE 04',
+                        'items': [{'caption': '核心证据图', 'image': 'bg.png'}, {'caption': '概念剪报'}],
+                    },
+                },
             ]
             plan_path = root / 'plan.json'
             core.write_json(plan_path, {
                 'schema_version': 2,
                 'name': 'hf-val',
                 'canvas': {'width': 640, 'height': 360, 'fps': 30},
-                'clips': [{'path': str(bg), 'start': 0.0, 'duration': 13.5, 'volume': 0.0}],
+                'clips': [{'path': str(bg), 'start': 0.0, 'duration': 19.0, 'volume': 0.0}],
                 'overlays': valid_specs,
             })
             norm_plan, _, _ = core.validate_plan(plan_path)
-            self.assertEqual(len(norm_plan['overlays']), 10)
+            self.assertEqual(len(norm_plan['overlays']), 14)
             prov_records = core.provenance(norm_plan)
             self.assertTrue(any(r.get('local_path') == str(bg.resolve()) for r in prov_records))
 

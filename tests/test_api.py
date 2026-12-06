@@ -52,10 +52,10 @@ class EngineInterfaceTests(unittest.TestCase):
                      'auto-reframe', 'rough-cut', 'audio-master', 'sfx', 'sfx-search',
                      'music-structure', 'motion-analyze', 'interpolate', 'depth',
                      'shot-search', 'shader-fx', 'stock', 'gflow', 'colab-sr', 'colab-3d', 'mesh-avatar', 'audit', 'bootstrap',
-                     'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover', 'craft-tools', 'craft-cli', 'craft-session', 'effectcraft-layout', 'hyperframes-catalog'):
+                     'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover', 'craft-tools', 'craft-cli', 'craft-session', 'effectcraft-layout', 'hyperframes-catalog', 'manim', 'sam2', 'music-gen'):
             self.assertIn(name, schemas)
         self.assertEqual(set(schemas), set(api.operations()))
-        self.assertEqual(len(schemas), 64)
+        self.assertEqual(len(schemas), 67)
         self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'project': 'cut.ecproj'}),
                          ['--backend', 'effectcraft', '--project', 'cut.ecproj'])
         self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'bridge_port': 9278}),
@@ -189,14 +189,20 @@ class EngineInterfaceTests(unittest.TestCase):
              ['--out', 'lut2_out', '--make-lut', 'opendrt_filmic', '--lut-size', '33']),
             ('motion-analyze', {'out': 'lut3_out', 'make_lut': 'match_reference', 'match_reference': 'ref.png', 'match_strength': 0.8},
              ['--out', 'lut3_out', '--make-lut', 'match_reference', '--match-reference', 'ref.png', '--match-strength', '0.8']),
-            ('audit', {'plan': 'p.json', 'out': 'au2_out', 'export': 'final.mp4', 'visual_qc': True, 'motion_review': True, 'inspect_frames': True, 'dense_step': 0.25, 'inspect_max': 12, 'font_check': 'simhei.ttf'},
-             ['--plan', 'p.json', '--out', 'au2_out', '--export', 'final.mp4', '--visual-qc', '--motion-review', '--inspect-frames', '--dense-step', '0.25', '--inspect-max', '12', '--font-check', 'simhei.ttf']),
+            ('audit', {'plan': 'p.json', 'out': 'au2_out', 'export': 'final.mp4', 'visual_qc': True, 'motion_review': True, 'review_sheets': True, 'review_fps': 12, 'inspect_frames': True, 'dense_step': 0.25, 'inspect_max': 12, 'font_check': 'simhei.ttf'},
+             ['--plan', 'p.json', '--out', 'au2_out', '--export', 'final.mp4', '--visual-qc', '--motion-review', '--review-sheets', '--review-fps', '12', '--inspect-frames', '--dense-step', '0.25', '--inspect-max', '12', '--font-check', 'simhei.ttf']),
             ('shader-fx', {'subcommand': 'transition', 'from': 'a.mp4', 'to': 'b.mp4', 'out': 'tr_lh', 'preset': 'luma_highlight', 'duration': 0.8},
              ['transition', '--from', 'a.mp4', '--to', 'b.mp4', '--out', 'tr_lh', '--preset', 'luma_highlight', '--duration', '0.8']),
             ('shader-fx', {'subcommand': 'transition', 'from': 'a.mp4', 'to': 'b.mp4', 'out': 'tr_cpd', 'preset': 'crystal_prism_dissolve', 'duration': 0.9},
              ['transition', '--from', 'a.mp4', '--to', 'b.mp4', '--out', 'tr_cpd', '--preset', 'crystal_prism_dissolve', '--duration', '0.9']),
             ('shader-fx', {'subcommand': 'transition', 'from': 'a.mp4', 'to': 'b.mp4', 'out': 'tr_vb', 'preset': 'venetian_blinds', 'duration': 0.6},
              ['transition', '--from', 'a.mp4', '--to', 'b.mp4', '--out', 'tr_vb', '--preset', 'venetian_blinds', '--duration', '0.6']),
+            ('shader-fx', {'subcommand': 'transition', 'from': 'a.mp4', 'to': 'b.mp4', 'out': 'tr_aw', 'preset': 'anamorphic_whip', 'duration': 0.5},
+             ['transition', '--from', 'a.mp4', '--to', 'b.mp4', '--out', 'tr_aw', '--preset', 'anamorphic_whip', '--duration', '0.5']),
+            ('shader-fx', {'subcommand': 'effect', 'input': 'a.mp4', 'out': 'fx_gr', 'preset': 'god_rays', 'alpha': True},
+             ['effect', '--input', 'a.mp4', '--out', 'fx_gr', '--preset', 'god_rays', '--alpha']),
+            ('shader-fx', {'subcommand': 'effect', 'input': 'a.mp4', 'out': 'fx_gl', 'preset': 'glass_refraction', 'alpha': True},
+             ['effect', '--input', 'a.mp4', '--out', 'fx_gl', '--preset', 'glass_refraction', '--alpha']),
             ('gflow', {'subcommand': 'status', 'live': True}, ['status', '--live']),
             ('gflow', {'subcommand': 'image', 'prompt': 'neon street', 'out': 'img_out', 'ref': ['a.png', 'b.png'], 'model': 'nano2', 'aspect': '16:9', 'count': 2, 'dry_run': True},
              ['image', '--prompt', 'neon street', '--out', 'img_out', '--ref', 'a.png', '--ref', 'b.png', '--model', 'nano2', '--aspect', '16:9', '--count', '2', '--dry-run']),
@@ -212,6 +218,25 @@ class EngineInterfaceTests(unittest.TestCase):
              ['shape', '--input', 'solo.png', '--out', 'shape_out', '--gpu', 'L4', '--steps', '30', '--octree-resolution', '320', '--dry-run']),
             ('colab-3d', {'subcommand': 'render', 'out': 'r_out', 'mode': 'turntable', 'mesh': 'a.glb', 'hdri': 'studio_small_09', 'backdrop': 'dark', 'frames': 60, 'normalize': True, 'dry_run': True},
              ['render', '--out', 'r_out', '--mode', 'turntable', '--mesh', 'a.glb', '--hdri', 'studio_small_09', '--backdrop', 'dark', '--frames', '60', '--normalize', '--dry-run']),
+            ('manim', {'subcommand': 'status'}, ['status']),
+            ('manim', {'subcommand': 'render', 'script': 's.py', 'scene': 'Demo', 'out': 'm_out', 'quality': 'h', 'fps': 30, 'transparent': True, 'dry_run': True},
+             ['render', '--script', 's.py', '--scene', 'Demo', '--out', 'm_out', '--quality', 'h', '--fps', '30', '--transparent', '--dry-run']),
+            ('captions', {'plan': 'p.json', 'srt': 'c.srt', 'timebase': 'source', 'index': [0], 'strip_trailing_periods': True, 'out': 'cap_plan.json'},
+             ['p.json', '--srt', 'c.srt', '--timebase', 'source', '--index', '0', '--out', 'cap_plan.json', '--strip-trailing-periods']),
+            ('audio-master', {'input': 'a.wav', 'out': 'am_aac_out', 'preset': 'streaming_aac'},
+             ['--input', 'a.wav', '--out', 'am_aac_out', '--preset', 'streaming_aac']),
+            ('audit', {'plan': 'p.json', 'out': 'au_aac_out', 'preset': 'streaming_aac'},
+             ['--plan', 'p.json', '--out', 'au_aac_out', '--preset', 'streaming_aac']),
+            ('denoise-audio', {'input': 'talk.wav', 'duration': 5.0, 'backend': 'deepfilternet', 'post_filter': True, 'atten_lim_db': 80, 'out': 'dn_out'},
+             ['--input', 'talk.wav', '--duration', '5.0', '--backend', 'deepfilternet', '--post-filter', '--atten-lim-db', '80', '--out', 'dn_out']),
+            ('transcribe', {'input': 'talk.wav', 'out': 'tr_wx', 'language': 'zh', 'align': True, 'diarize': True, 'hf_token_env': 'HF_TOKEN'},
+             ['--input', 'talk.wav', '--out', 'tr_wx', '--language', 'zh', '--align', '--diarize', '--hf-token-env', 'HF_TOKEN']),
+            ('sam2', {'subcommand': 'status'}, ['status']),
+            ('sam2', {'subcommand': 'segment', 'input': 'clip.mp4', 'out': 'sam_out', 'points': '100,120:1', 'model_size': 'tiny', 'dry_run': True},
+             ['segment', '--input', 'clip.mp4', '--out', 'sam_out', '--points', '100,120:1', '--model-size', 'tiny', '--dry-run']),
+            ('music-gen', {'subcommand': 'presets'}, ['presets']),
+            ('music-gen', {'subcommand': 'generate', 'out': 'mg_out', 'preset': 'tech_launch', 'duration': 20, 'bpm': 124, 'backend': 'colab', 'dry_run': True},
+             ['generate', '--out', 'mg_out', '--preset', 'tech_launch', '--duration', '20', '--bpm', '124', '--backend', 'colab', '--dry-run']),
         ]
         for op, params, expected_tokens in valid_cases:
             with self.subTest(op=op):
@@ -238,6 +263,11 @@ class EngineInterfaceTests(unittest.TestCase):
             ('validate', {}),
             ('validate', {'plan': 'p.json', 'extra': '1'}),
             ('validate', {'plan': 'p\x00.json'}),
+            ('denoise-audio', {'input': 'a.wav', 'duration': 2.0, 'backend': 'invalid', 'out': 'o'}),
+            ('sam2', {'subcommand': 'unknown'}),
+            ('sam2', {'subcommand': 'segment', 'out': 'o'}),
+            ('music-gen', {'subcommand': 'unknown'}),
+            ('music-gen', {'subcommand': 'generate', 'out': 'o', 'backend': 'bogus'}),
             ('inspect', {'input': 'a', 'out': 'b', 'frames': 1.5}),
             ('reference', {'input': 'a', 'out': 'b', 'start': float('nan')}),
             ('preview', {'project': 'p.fcproj', 'out': 'o', 'times': []}),
