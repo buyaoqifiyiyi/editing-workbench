@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -27,6 +28,8 @@ COMPUTE_TYPES = ('int8', 'int8_float32', 'float32')
 COMPUTE_TYPES_CUDA = ('float16', 'int8_float16', 'int8', 'float32')
 MODEL_CACHES = (('models--Systran--faster-whisper-base', 145217532),
                 ('models--Systran--faster-whisper-tiny', 75538270))
+_WHISPERX_WORKER = Path(__file__).resolve().with_name('whisperx_worker.py')
+_NO_WIN = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
 
 
 def decode(path):
@@ -189,6 +192,90 @@ def word_cues(segments, duration):
     return cues
 
 
+def _write_pcm16_wav(wav_path, samples_f32, rate=RATE):
+    pcm = np.clip(np.round(samples_f32 * 32768.0), -32768, 32767).astype('<i2')
+    with wave.open(str(wav_path), 'wb') as handle:
+        handle.setparams((1, 2, int(rate), 0, 'NONE', 'not compressed'))
+        handle.writeframes(pcm.tobytes())
+
+
+def _run_whisperx_worker(whisperx_py, wav_path, seg_in_path, seg_out_path, *, language, device, align_model=None, diarize=False, hf_token_env='HF_TOKEN'):
+    cmd = [
+        str(whisperx_py), str(_WHISPERX_WORKER),
+        '--audio', str(wav_path),
+        '--segments-in', str(seg_in_path),
+        '--segments-out', str(seg_out_path),
+        '--language', str(language),
+        '--device', str(device),
+    ]
+    if align_model:
+        cmd.extend(['--align-model', str(align_model)])
+    if diarize:
+        cmd.append('--diarize')
+        cmd.extend(['--hf-token-env', str(hf_token_env or 'HF_TOKEN')])
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+        timeout=1800, creationflags=_NO_WIN,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or '').strip()[-1500:]
+        raise RuntimeError(f'WhisperX worker failed (exit {proc.returncode}): {detail}')
+    return json.loads(Path(seg_out_path).read_text(encoding='utf-8'))
+
+
+def _reconcile_aligned_words(orig_text, raw_words, seg_start, seg_end, global_prev_end):
+    """Map WhisperX aligned words back onto orig_text with monotonic, positive-duration intervals."""
+    if not raw_words or not orig_text.strip():
+        return []
+    rebuilt = []
+    cursor = 0
+    for idx, rw in enumerate(raw_words):
+        if not isinstance(rw, dict):
+            continue
+        token = str(rw.get('word') or '')
+        stripped = token.strip()
+        if not stripped:
+            continue
+        pos = orig_text.find(stripped, cursor)
+        if pos == -1:
+            pos = orig_text.lower().find(stripped.lower(), cursor)
+        if pos == -1:
+            return []
+        end_pos = pos + len(stripped)
+        if not rebuilt and pos > 0:
+            chunk_text = orig_text[:end_pos]
+        else:
+            chunk_text = orig_text[cursor:end_pos]
+        cursor = end_pos
+        s = float(rw.get('start') if rw.get('start') is not None else seg_start)
+        e = float(rw.get('end') if rw.get('end') is not None else max(s + 0.01, seg_end))
+        prob = rw.get('probability', rw.get('score', 0.85))
+        prob = max(0.0, min(1.0, float(0.85 if prob is None else prob)))
+        entry = {'word': chunk_text, 'start': s, 'end': e, 'probability': round(prob, 4)}
+        if rw.get('speaker'):
+            entry['speaker'] = str(rw['speaker'])
+        rebuilt.append(entry)
+    if not rebuilt:
+        return []
+    if cursor < len(orig_text):
+        rebuilt[-1]['word'] = rebuilt[-1]['word'] + orig_text[cursor:]
+    if ''.join(w['word'] for w in rebuilt) != orig_text:
+        return []
+
+    prev = max(seg_start, global_prev_end if global_prev_end is not None else seg_start)
+    for idx, w in enumerate(rebuilt):
+        remain = len(rebuilt) - idx
+        max_end = max(seg_end - 0.001 * (remain - 1), prev + 0.001)
+        s = max(prev, min(w['start'], max_end - 0.001))
+        e = max(s + 0.001, min(w['end'], seg_end))
+        if idx == len(rebuilt) - 1:
+            e = max(s + 0.001, min(max(e, w['end']), seg_end))
+        w['start'] = round(s, 3)
+        w['end'] = round(e, 3)
+        prev = w['end']
+    return rebuilt
+
+
 def run_transcription(args, *, allow_segment_fallback=False):
     source = Path(os.path.expanduser(os.path.expandvars(args.input))).resolve()
     if not source.is_file():
@@ -207,14 +294,33 @@ def run_transcription(args, *, allow_segment_fallback=False):
         raise ValueError(f'--compute-type must be one of {COMPUTE_TYPES} on CPU')
     if args.language != 'auto' and not re.fullmatch(r'[a-z]{2,3}', args.language):
         raise ValueError("--language must be 'auto' or a two-to-three letter code such as zh or en")
-    want_words = getattr(args, 'word_timestamps', False)
-    if type(want_words) is not bool:
+    want_words = bool(getattr(args, 'word_timestamps', False))
+    if type(getattr(args, 'word_timestamps', False)) is not bool and hasattr(args, 'word_timestamps'):
         raise ValueError('--word-timestamps must be a boolean')
+    use_align = bool(getattr(args, 'align', False))
+    use_diarize = bool(getattr(args, 'diarize', False))
+    if use_align:
+        want_words = True
     task = getattr(args, 'task', 'transcribe')
     if task not in ('transcribe', 'translate'):
         raise ValueError('--task must be transcribe or translate')
-    if task == 'translate' and want_words:
-        raise ValueError('English translation uses segment timestamps. Omit --word-timestamps.')
+    if task == 'translate' and (want_words or use_align or use_diarize):
+        raise ValueError('English translation uses segment timestamps. Omit --word-timestamps, --align, and --diarize.')
+
+    whisperx_py = None
+    hf_token_env = getattr(args, 'hf_token_env', 'HF_TOKEN') or 'HF_TOKEN'
+    if use_align or use_diarize:
+        whisperx_py = runtime_paths.discover_whisperx_python()
+        if whisperx_py is None:
+            raise ValueError(
+                'WhisperX isolated Python environment was not found; install whisperx under '
+                '%LOCALAPPDATA%\\OpenEditTools\\venvs\\whisperx or set OPENEDIT_WHISPERX_PYTHON.'
+            )
+        if use_diarize and not os.environ.get(hf_token_env, '').strip():
+            raise ValueError(
+                f'Speaker diarization requires a HuggingFace read token in env var {hf_token_env!r} '
+                '(and accepting pyannote/speaker-diarization-3.1 model terms on HuggingFace).'
+            )
     source_hash = sha256(source) if want_words else None
 
     model_dir = resolve_model(args.model)
@@ -254,6 +360,48 @@ def run_transcription(args, *, allow_segment_fallback=False):
                               'probability': round(word.probability, 4)} for word in segment.words or []]
         segments.append(item)
     infer_seconds = time.perf_counter() - started
+    alignment_mode = 'model_segment'
+    speakers_summary = []
+    if (use_align or use_diarize) and segments:
+        align_lang = args.language if args.language != 'auto' else info.language
+        with tempfile.TemporaryDirectory(prefix='openedit-wx-') as wx_tmp:
+            wx_dir = Path(wx_tmp)
+            wx_wav = wx_dir / 'audio_16k.wav'
+            wx_in = wx_dir / 'segments_in.json'
+            wx_out = wx_dir / 'segments_out.json'
+            _write_pcm16_wav(wx_wav, audio, RATE)
+            wx_in.write_text(json.dumps({'segments': segments}, ensure_ascii=False), encoding='utf-8')
+            wx_res = _run_whisperx_worker(
+                whisperx_py, wx_wav, wx_in, wx_out,
+                language=align_lang,
+                device=actual_device,
+                align_model=getattr(args, 'align_model', None),
+                diarize=use_diarize,
+                hf_token_env=hf_token_env,
+            )
+        wx_segs = wx_res.get('segments') or []
+        prev_word_end = None
+        seen_speakers = {}
+        for idx, orig in enumerate(segments):
+            matched = wx_segs[idx] if idx < len(wx_segs) else {}
+            if matched.get('speaker'):
+                spk = str(matched['speaker'])
+                orig['speaker'] = spk
+                seen_speakers[spk] = seen_speakers.get(spk, 0) + 1
+            if use_align:
+                rw = matched.get('words') or []
+                rebuilt = _reconcile_aligned_words(
+                    orig['text'], rw, float(orig['start']), float(orig['end']), prev_word_end,
+                )
+                if rebuilt:
+                    orig['words'] = rebuilt
+                    prev_word_end = rebuilt[-1]['end']
+        if use_align:
+            alignment_mode = 'whisperx_forced_alignment'
+        speakers_summary = [{'speaker': k, 'segment_count': v} for k, v in sorted(seen_speakers.items())]
+    elif want_words:
+        alignment_mode = 'faster_whisper_word_estimates'
+
     text_all = ''.join(segment['text'] for segment in segments).strip()
     words = []
     word_timing_warning = None
@@ -265,7 +413,7 @@ def run_transcription(args, *, allow_segment_fallback=False):
                 raise
             word_timing_warning = str(error)
             for segment in segments:
-                del segment['words']
+                segment.pop('words', None)
     if want_words and sha256(source) != source_hash:
         raise ValueError('Source changed during word transcription; no transcript will be delivered')
     has_word_timings = want_words and word_timing_warning is None
@@ -274,13 +422,22 @@ def run_transcription(args, *, allow_segment_fallback=False):
     (out / 'transcript.json').write_text(json.dumps({'segments': segments, 'textAll': text_all},
                                                     ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
     (out / 'transcript.txt').write_text(''.join(
-        f"[{segment['start']:8.3f} → {segment['end']:8.3f}] {segment['text']}\n" for segment in segments),
+        (f"[{segment['start']:8.3f} → {segment['end']:8.3f}] [{segment['speaker']}] {segment['text']}\n"
+         if segment.get('speaker') else
+         f"[{segment['start']:8.3f} → {segment['end']:8.3f}] {segment['text']}\n")
+        for segment in segments),
         encoding='utf-8')
     cues = srt_text(segments)
     if cues:
         (out / '字幕.srt').write_text(cues + '\n', encoding='utf-8')
     if words:
         (out / '词级字幕.srt').write_text(srt_text(words) + '\n', encoding='utf-8')
+    if use_diarize:
+        (out / 'speakers.json').write_text(json.dumps({
+            'speakers': speakers_summary,
+            'segments': [{'id': s['id'], 'start': s['start'], 'end': s['end'],
+                          'speaker': s.get('speaker'), 'text': s['text']} for s in segments],
+        }, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
 
     report = {
         'status': 'passed',
@@ -299,6 +456,7 @@ def run_transcription(args, *, allow_segment_fallback=False):
         'params': {'language': args.language, 'task': task, 'beam_size': args.beam_size, 'vad_filter': not args.no_vad,
                    'device': actual_device, 'compute_type': compute_type, 'threads': args.threads,
                    'condition_on_previous_text': True, 'word_timestamps': has_word_timings,
+                   'alignment_mode': alignment_mode, 'align': use_align, 'diarize': use_diarize,
                    'level': 'word' if has_word_timings else 'segment'},
         'info': {'language': info.language, 'language_probability': round(info.language_probability, 6),
                  **({'target_language': 'en'} if task == 'translate' else {}),
@@ -308,15 +466,20 @@ def run_transcription(args, *, allow_segment_fallback=False):
                   'first_segment_start': segments[0]['start'] if segments else None,
                   'last_segment_end': segments[-1]['end'] if segments else None,
                   'infer_seconds': round(infer_seconds, 3),
-                  'realtime_factor': round(infer_seconds / info.duration, 4) if info.duration else None},
+                  'realtime_factor': round(infer_seconds / info.duration, 4) if info.duration else None,
+                  **({'speaker_count': len(speakers_summary)} if use_diarize else {})},
         'segments': segments,
+        'speakers': speakers_summary if use_diarize else None,
         'text_all': text_all,
         'files': {path.name: path.stat().st_size for path in sorted(out.iterdir())},
         'boundaries': [
             f'{actual_device.upper()} {compute_type} execution; weights and faster-whisper are caller-supplied and never downloaded here.',
             'Segment text is machine output: no human correction, no punctuation or wording cleanup.',
-            ('Word intervals are model alignment estimates, not forced alignment or guaranteed character timing; zero/overlapping words are refused.'
-             if has_word_timings else 'Timings are the model\'s segment boundaries.'),
+            ('Phoneme-level forced alignment via WhisperX (BSD-2-Clause); check wav2vec2 alignment model card if using non-default languages.'
+             if alignment_mode == 'whisperx_forced_alignment'
+             else ('Word intervals are model alignment estimates, not forced alignment or guaranteed character timing; zero/overlapping words are refused.'
+                   if has_word_timings else 'Timings are the model\'s segment boundaries.')),
+            *(('Speaker diarization uses pyannote via WhisperX (CC-BY-4.0 weights / HF gated terms).',) if use_diarize else ()),
             'Set --no-vad to keep non-speech regions; with VAD on, silent stretches produce no cues at all.',
             'files lists the artifacts written beside the report; transcript-report.json itself is not listed.',
         ],
@@ -351,7 +514,15 @@ def main(argv=None):
     parser.add_argument('--threads', type=int, default=0, help='0 leaves the thread count to the runtime')
     parser.add_argument('--no-vad', action='store_true', help='disable the voice-activity filter')
     parser.add_argument('--word-timestamps', action='store_true',
-                        help='Include validated model word intervals and 词级字幕.srt; not forced alignment or per-character timing')
+                        help='Include validated model word intervals and 词级字幕.srt; not forced alignment unless --align is passed')
+    parser.add_argument('--align', action='store_true',
+                        help='Run WhisperX wav2vec2 phoneme-level forced alignment (implies --word-timestamps)')
+    parser.add_argument('--diarize', action='store_true',
+                        help='Run WhisperX + pyannote speaker diarization (requires HF token env var)')
+    parser.add_argument('--align-model', default=None,
+                        help='Optional WhisperX alignment model name or local path')
+    parser.add_argument('--hf-token-env', default='HF_TOKEN',
+                        help='Environment variable name holding HF token for --diarize (default HF_TOKEN)')
     parser.add_argument('--max-seconds', type=float, default=None, help='transcribe only the first N seconds')
     parser.add_argument('--verbose', action='store_true', help='progress on stderr')
     args = parser.parse_args(argv)

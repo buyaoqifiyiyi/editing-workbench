@@ -2,13 +2,16 @@
 import argparse
 from collections import defaultdict
 import json
+import math
 import os
 from pathlib import Path
+import re
 import shutil
 import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -18,6 +21,8 @@ import file_hash
 import media_qc
 import runtime_core as core
 import runtime_paths
+
+DEFAULT_REVIEW_FPS = 12.0
 
 _TEXT_PARAM_KEYS = frozenset({
     'title', 'subtitle', 'text', 'label', 'sublabel', 'badge', 'period',
@@ -639,13 +644,16 @@ def _build_contact_sheet(export_path, v1_clips, total_dur, sheet_frames, out_pat
     return {'path': str(out_path), 'frames': len(picked), 'times': [round(t, 3) for t in picked]}
 
 
-def _analyze_motion_qc(export_path, v1_clips, total_dur):
-    """Sample 10fps grayscale energy via FFmpeg pipe to flag static frozen spans and cut momentum."""
+def _analyze_motion_qc(export_path, v1_clips, total_dur, sample_fps=DEFAULT_REVIEW_FPS):
+    """Sample grayscale energy at review_fps (default 12fps) to flag frozen spans and cut momentum."""
+    sample_fps = float(sample_fps or DEFAULT_REVIEW_FPS)
+    dt = 1.0 / sample_fps
+    min_frozen_frames = max(2, int(round(0.8 * sample_fps)))
     ffmpeg = core.tool('ffmpeg')
     cmd = [
         ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin',
         '-i', str(export_path),
-        '-vf', 'fps=10,scale=160:90,format=gray',
+        '-vf', f'fps={sample_fps:g},scale=160:90,format=gray',
         '-f', 'rawvideo', '-pix_fmt', 'gray', '-',
     ]
     proc = subprocess.run(
@@ -660,7 +668,7 @@ def _analyze_motion_qc(export_path, v1_clips, total_dur):
     n_frames = len(raw) // frame_bytes
     if n_frames < 2:
         return {
-            'sample_fps': 10.0,
+            'sample_fps': round(sample_fps, 3),
             'sampled_frames': int(n_frames),
             'mean_motion_energy': 0.0,
             'p90_motion_energy': 0.0,
@@ -682,33 +690,34 @@ def _analyze_motion_qc(export_path, v1_clips, total_dur):
                 run_start = idx
         elif run_start is not None:
             length = idx - run_start
-            if length >= 8:
+            if length >= min_frozen_frames:
                 frozen.append({
-                    'start': round(run_start * 0.1, 2),
-                    'end': round((idx + 1) * 0.1, 2),
-                    'duration': round(length * 0.1, 2),
+                    'start': round(run_start * dt, 2),
+                    'end': round((idx + 1) * dt, 2),
+                    'duration': round(length * dt, 2),
                     'mean_diff': round(float(np.mean(diffs[run_start:idx])), 3),
                 })
             run_start = None
     if run_start is not None:
         length = len(diffs) - run_start
-        if length >= 8:
+        if length >= min_frozen_frames:
             frozen.append({
-                'start': round(run_start * 0.1, 2),
-                'end': round((len(diffs) + 1) * 0.1, 2),
-                'duration': round(length * 0.1, 2),
+                'start': round(run_start * dt, 2),
+                'end': round((len(diffs) + 1) * dt, 2),
+                'duration': round(length * dt, 2),
                 'mean_diff': round(float(np.mean(diffs[run_start:])), 3),
             })
 
     dur = max(0.1, float(total_dur))
+    win = max(2, int(round(0.25 * sample_fps)))
     cut_continuity = []
     for clip in v1_clips[1:]:
         t_cut = float(clip['start'])
         if not (0.2 <= t_cut <= max(0.2, dur - 0.25)):
             continue
-        c_idx = int(round(t_cut * 10.0))
-        pre_sl = diffs[max(0, c_idx - 3):max(0, c_idx - 1)]
-        post_sl = diffs[min(len(diffs), c_idx + 1):min(len(diffs), c_idx + 3)]
+        c_idx = int(round(t_cut * sample_fps))
+        pre_sl = diffs[max(0, c_idx - win):max(0, c_idx - 1)]
+        post_sl = diffs[min(len(diffs), c_idx + 1):min(len(diffs), c_idx + win)]
         pre_e = round(float(np.mean(pre_sl)), 3) if pre_sl.size else 0.0
         post_e = round(float(np.mean(post_sl)), 3) if post_sl.size else 0.0
         jump_e = round(float(diffs[min(len(diffs) - 1, max(0, c_idx - 1))]), 3)
@@ -733,7 +742,7 @@ def _analyze_motion_qc(export_path, v1_clips, total_dur):
         notes.append('low_motion_continuity_around_cuts')
 
     return {
-        'sample_fps': 10.0,
+        'sample_fps': round(sample_fps, 3),
         'sampled_frames': int(n_frames),
         'mean_motion_energy': round(float(np.mean(diffs)), 3),
         'p90_motion_energy': round(float(np.percentile(diffs, 90)), 3),
@@ -744,12 +753,143 @@ def _analyze_motion_qc(export_path, v1_clips, total_dur):
     }
 
 
-def _build_motion_review_artifacts(export_path, v1_clips, total_dur, out_dir, has_audio):
-    """Render compact 360p/15fps motion_review.mp4 with timestamp HUD plus cut_strips.jpg burst sheet."""
+def _read_exact_bytes(stream, size):
+    buf = bytearray()
+    while len(buf) < size:
+        chunk = stream.read(size - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _build_per_second_review_sheets(export_path, total_dur, out_dir, review_fps=DEFAULT_REVIEW_FPS):
+    """Stream video at review_fps (default 12fps) and emit one 4x3 contact sheet JPEG per second."""
+    review_fps = float(review_fps or DEFAULT_REVIEW_FPS)
+    frames_per_sheet = max(1, int(round(review_fps)))
+    cols = 4
+    rows = max(1, math.ceil(frames_per_sheet / cols))
+
+    info = core.probe(export_path)
+    src_w = max(1, int(info.get('width') or 1920))
+    src_h = max(1, int(info.get('height') or 1080))
+    if src_w >= src_h:
+        tile_w = 320
+        tile_h = max(90, (round(tile_w * src_h / float(src_w)) // 2) * 2)
+    else:
+        tile_w = 240
+        tile_h = max(120, min(432, (round(tile_w * src_h / float(src_w)) // 2) * 2))
+
+    sheets_dir = out_dir / 'review_sheets'
+    sheets_dir.mkdir(parents=True, exist_ok=True)
+    banner_h, header_h, pad = 28, 22, 6
+    canvas_w = cols * (tile_w + pad) + pad
+    canvas_h = banner_h + rows * (tile_h + header_h + pad) + pad
+
+    try:
+        pil_font = ImageFont.truetype('C:/Windows/Fonts/consola.ttf', 13)
+        banner_font = ImageFont.truetype('C:/Windows/Fonts/consola.ttf', 14)
+    except Exception:
+        pil_font = ImageFont.load_default()
+        banner_font = pil_font
+
+    ffmpeg = core.tool('ffmpeg')
+    cmd = [
+        ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin',
+        '-i', str(export_path),
+        '-vf', f'fps={review_fps:g},scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease,pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2',
+        '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-',
+    ]
+    frame_bytes = tile_w * tile_h * 3
+    sheets = []
+    total_frames = 0
+
+    def _flush_sheet(sec_idx, batch):
+        sheet_path = sheets_dir / f'sec_{sec_idx:03d}.jpg'
+        canvas = Image.new('RGB', (canvas_w, canvas_h), (16, 18, 24))
+        draw = ImageDraw.Draw(canvas)
+        start_s = batch[0][0]
+        end_s = batch[-1][0]
+        draw.rectangle([0, 0, canvas_w, banner_h], fill=(24, 29, 39))
+        draw.text(
+            (pad, 6),
+            f'sec {sec_idx:03d} | {start_s:.3f}s - {end_s:.3f}s | {review_fps:g}fps (1s/{len(batch)}f)',
+            fill=(235, 242, 255), font=banner_font,
+        )
+        for k, (ts, im) in enumerate(batch):
+            r, c = divmod(k, cols)
+            x0 = pad + c * (tile_w + pad)
+            y0 = banner_h + pad + r * (tile_h + header_h + pad)
+            canvas.paste(im, (x0, y0 + header_h))
+            draw.rectangle([x0, y0 + header_h, x0 + tile_w - 1, y0 + header_h + tile_h - 1], outline=(65, 76, 96))
+            draw.rectangle([x0, y0, x0 + tile_w - 1, y0 + header_h - 2], fill=(28, 32, 42))
+            draw.text((x0 + 6, y0 + 4), f'{ts:.3f}s #{k + 1}/{frames_per_sheet}', fill=(240, 245, 255), font=pil_font)
+        canvas.save(sheet_path, quality=88)
+        sheets.append({
+            'second': sec_idx,
+            'start_s': round(start_s, 3),
+            'end_s': round(end_s, 3),
+            'frames': len(batch),
+            'path': str(sheet_path),
+        })
+
+    with tempfile.TemporaryFile(mode='w+b') as err_log:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=err_log,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+        )
+        batch = []
+        sec_idx = 0
+        try:
+            while True:
+                raw_frame = _read_exact_bytes(proc.stdout, frame_bytes)
+                if len(raw_frame) < frame_bytes:
+                    break
+                ts = total_frames / review_fps
+                im = Image.frombytes('RGB', (tile_w, tile_h), raw_frame)
+                batch.append((ts, im))
+                total_frames += 1
+                if len(batch) >= frames_per_sheet:
+                    _flush_sheet(sec_idx, batch)
+                    sec_idx += 1
+                    batch = []
+            if batch:
+                _flush_sheet(sec_idx, batch)
+            if proc.stdout:
+                proc.stdout.close()
+            rc = proc.wait(timeout=180)
+        except Exception:
+            proc.kill()
+            proc.wait()
+            raise
+        if rc != 0:
+            err_log.seek(0)
+            err_text = err_log.read().decode('utf-8', errors='replace').strip()
+            raise RuntimeError(f'review_sheets extraction failed (exit {rc}): {err_text}')
+
+    return {
+        'dir': str(sheets_dir),
+        'fps': round(review_fps, 3),
+        'seconds_per_sheet': 1.0,
+        'frames_per_sheet': frames_per_sheet,
+        'grid': f'{cols}x{rows}',
+        'tile_size': [tile_w, tile_h],
+        'duration_s': round(float(total_dur or 0.0), 3),
+        'sheet_count': len(sheets),
+        'total_frames': total_frames,
+        'sheets': sheets,
+    }
+
+
+def _build_motion_review_artifacts(export_path, v1_clips, total_dur, out_dir, has_audio, review_fps=DEFAULT_REVIEW_FPS, review_sheets=None):
+    """Render compact 360p/12fps motion_review.mp4 with timestamp HUD plus cut_strips.jpg burst sheet."""
+    review_fps = float(review_fps or DEFAULT_REVIEW_FPS)
     ffmpeg = core.tool('ffmpeg')
     review_mp4 = out_dir / 'motion_review.mp4'
 
-    vf_parts = ['fps=15', 'scale=640:360:force_original_aspect_ratio=decrease', 'pad=640:360:(ow-iw)/2:(oh-ih)/2']
+    vf_parts = [f'fps={review_fps:g}', 'scale=640:360:force_original_aspect_ratio=decrease', 'pad=640:360:(ow-iw)/2:(oh-ih)/2']
     font_file = Path('C:/Windows/Fonts/consola.ttf')
     if not font_file.is_file():
         font_file = runtime_paths.discover_cjk_font_file()
@@ -838,7 +978,7 @@ def _build_motion_review_artifacts(export_path, v1_clips, total_dur, out_dir, ha
             'bytes': review_mp4.stat().st_size,
             'width': 640,
             'height': 360,
-            'fps': 15.0,
+            'fps': round(review_fps, 3),
             'strict_decode': dec_status,
         },
         'cut_strips': {
@@ -846,6 +986,7 @@ def _build_motion_review_artifacts(export_path, v1_clips, total_dur, out_dir, ha
             'cuts': [round(t, 3) for t in cut_times],
             'offsets_ms': [round(o * 1000) for o in offsets],
         },
+        'review_sheets': review_sheets,
     }
 
 
@@ -855,7 +996,7 @@ def _export_inspect_frames(export_path, out_dir, times_with_reasons, max_frames,
     sorted_pts = sorted((max(0.0, min(dur - 0.005, float(t))), reason) for t, reason in times_with_reasons)
     merged = []
     for ts, reason in sorted_pts:
-        if merged and abs(ts - merged[-1][0]) < 0.05:
+        if merged and abs(ts - merged[-1][0]) < 0.03:
             if reason not in merged[-1][1]:
                 merged[-1][1].append(reason)
         else:
@@ -886,7 +1027,86 @@ def _export_inspect_frames(export_path, out_dir, times_with_reasons, max_frames,
     return {'dir': str(inspect_dir), 'count': len(exported), 'frames': exported}
 
 
-def _build_triage(strict_decode, overlaps, ai_residue_qc, audio_qc, visual_qc, connection_qc):
+def _analyze_caption_qc(plan):
+    """Audit graphic caption frame-rounding collisions, trailing Chinese periods, and pace outliers."""
+    fps = float((plan.get('canvas') or {}).get('fps') or 30.0)
+    captions = plan.get('captions') or []
+    by_track = defaultdict(list)
+    trailing_period_indices = []
+    pace_items = []
+
+    for idx, cap in enumerate(captions):
+        if not isinstance(cap, dict):
+            continue
+        text = str(cap.get('text') or '')
+        if text.rstrip().endswith('。'):
+            trailing_period_indices.append(idx)
+        start = float(cap.get('start') or 0.0)
+        duration = float(cap.get('duration') or 0.0)
+        if cap.get('kind') != 'subtitle':
+            track = str(cap.get('track') or 'captions')
+            by_track[track].append((start, idx, duration))
+        if duration >= 0.3 and text.strip():
+            units = len(re.findall(r'[\u4e00-\u9fff]|[A-Za-z0-9]+', text))
+            if units > 0:
+                pace_items.append({
+                    'index': idx,
+                    'start': round(start, 3),
+                    'duration': round(duration, 3),
+                    'cps': round(units / duration, 2),
+                    'sample': text.strip()[:36],
+                })
+
+    frame_collisions = []
+    for track, items in sorted(by_track.items()):
+        items.sort(key=lambda item: (item[0], item[1]))
+        for (sa, idx_a, dur_a), (sb, idx_b, _dur_b) in zip(items, items[1:]):
+            end_frame_a = round((sa + dur_a) * fps)
+            start_frame_b = round(sb * fps)
+            if start_frame_b <= end_frame_a:
+                frame_collisions.append({
+                    'track': track,
+                    'index_a': idx_a,
+                    'index_b': idx_b,
+                    'end_frame_a': end_frame_a,
+                    'start_frame_b': start_frame_b,
+                    'gap_s': round(sb - (sa + dur_a), 4),
+                })
+
+    median_cps = None
+    pace_outliers = []
+    if len(pace_items) >= 4:
+        median_cps = round(statistics.median(item['cps'] for item in pace_items), 2)
+        thresh = max(7.0, median_cps * 1.6)
+        for item in pace_items:
+            if item['cps'] > thresh:
+                pace_outliers.append({**item, 'median_cps': median_cps})
+
+    advisories = []
+    if trailing_period_indices:
+        advisories.append(
+            f'{len(trailing_period_indices)} caption(s) end with Chinese full-stop period (。); '
+            'use captions --strip-trailing-periods for clean commercial subtitles.'
+        )
+    if pace_outliers:
+        advisories.append(
+            f'{len(pace_outliers)} caption(s) exceed speaking pace threshold (median {median_cps} u/s); '
+            'check VO segment for rushed delivery or cramped duration.'
+        )
+
+    return {
+        'total_captions': len(captions),
+        'frame_collisions': frame_collisions,
+        'trailing_period_count': len(trailing_period_indices),
+        'trailing_period_indices': trailing_period_indices,
+        'median_cps': median_cps,
+        'pace_outliers': pace_outliers,
+        'advisories': advisories,
+        'pass_qc': len(frame_collisions) == 0,
+    }
+
+
+def _build_triage(strict_decode, overlaps, ai_residue_qc, audio_qc, visual_qc, connection_qc, caption_qc=None):
     """Classify findings into REV-15 4-tier rescue actions: trim / post_fix / keep / regenerate."""
     trim_items = []
     post_fix_items = []
@@ -1012,6 +1232,14 @@ def _build_triage(strict_decode, overlaps, ai_residue_qc, audio_qc, visual_qc, c
             'action': 'review bare hard cuts for J/L audio bridge or visual reaction anchor',
         })
 
+    if caption_qc and caption_qc.get('frame_collisions'):
+        post_fix_items.append({
+            'severity': 'major',
+            'kind': 'graphic_caption_frame_collision',
+            'count': len(caption_qc['frame_collisions']),
+            'action': 'snap graphic captions to frame grid with >=1 frame gap between adjacent items on the same track',
+        })
+
     if regen_items:
         recommended = 'regenerate'
     elif post_fix_items and trim_items:
@@ -1041,10 +1269,12 @@ def run_audit(args):
     if not 4 <= sheet_frames <= 120:
         raise ValueError(f'--sheet-frames must be in [4, 120], got {sheet_frames}')
     inspect_max = int(getattr(args, 'inspect_max', 24))
-    if not 1 <= inspect_max <= 120:
-        raise ValueError(f'--inspect-max must be in [1, 120], got {inspect_max}')
+    if not 1 <= inspect_max <= 360:
+        raise ValueError(f'--inspect-max must be in [1, 360], got {inspect_max}')
     raw_dense_step = getattr(args, 'dense_step', None)
-    dense_step = core.number(raw_dense_step, 'dense_step', 0.1, 10.0) if raw_dense_step is not None else None
+    dense_step = core.number(raw_dense_step, 'dense_step', 0.05, 10.0) if raw_dense_step is not None else None
+    raw_review_fps = getattr(args, 'review_fps', None)
+    review_fps = core.number(raw_review_fps, 'review_fps', 1.0, 30.0) if raw_review_fps is not None else DEFAULT_REVIEW_FPS
 
     export_path = None
     if args.export:
@@ -1064,6 +1294,8 @@ def run_audit(args):
         raise ValueError('--visual-qc requires --export <media_file>')
     if getattr(args, 'motion_review', False) and export_path is None:
         raise ValueError('--motion-review requires --export <media_file>')
+    if getattr(args, 'review_sheets', False) and export_path is None:
+        raise ValueError('--review-sheets requires --export <media_file>')
     if getattr(args, 'inspect_frames', False) and export_path is None:
         raise ValueError('--inspect-frames requires --export <media_file>')
     if dense_step is not None and export_path is None:
@@ -1192,12 +1424,13 @@ def run_audit(args):
     contact_sheet = None
     motion_qc = None
     motion_review = None
+    review_sheets = None
     ai_residue_qc = None
     inspect_frames = None
     frame_metrics = []
     if export_path is not None and export_probe and export_probe.get('has_video'):
         eff_dur = export_probe.get('duration') or timeline_dur
-        motion_qc = _analyze_motion_qc(export_path, v1_clips, eff_dur)
+        motion_qc = _analyze_motion_qc(export_path, v1_clips, eff_dur, sample_fps=review_fps)
         ai_residue_qc = media_qc.scan_ai_residue(export_path)
         if ai_residue_qc.get('residue_frames'):
             r_times = ', '.join(f'{x["time_s"]:.2f}s' for x in ai_residue_qc['residue_frames'][:4])
@@ -1218,9 +1451,14 @@ def run_audit(args):
                 export_path, v1_clips, eff_dur,
                 sheet_frames, out_dir / '_tmp_visual_qc',
             )
+        if getattr(args, 'motion_review', False) or getattr(args, 'review_sheets', False):
+            review_sheets = _build_per_second_review_sheets(
+                export_path, eff_dur, out_dir, review_fps=review_fps,
+            )
         if getattr(args, 'motion_review', False):
             motion_review = _build_motion_review_artifacts(
                 export_path, v1_clips, eff_dur, out_dir, bool(export_probe.get('has_audio')),
+                review_fps=review_fps, review_sheets=review_sheets,
             )
 
     blowout_frames = [m for m in frame_metrics if m['is_blowout']]
@@ -1259,6 +1497,14 @@ def run_audit(args):
     pacing_qc = _analyze_pacing_qc(v1_clips)
     connection_qc = _analyze_connection_qc(plan, v1_clips, (motion_qc or {}).get('cut_continuity'))
     attention_reasons.extend(connection_qc['warnings'])
+    caption_qc = _analyze_caption_qc(plan)
+    if caption_qc['frame_collisions']:
+        first_c = caption_qc['frame_collisions'][0]
+        attention_reasons.append(
+            f'Detected {len(caption_qc["frame_collisions"])} graphic caption frame-rounding collision(s) '
+            f'(e.g. track {first_c["track"]} #{first_c["index_a"]}->#{first_c["index_b"]} '
+            f'f{first_c["end_frame_a"]} vs f{first_c["start_frame_b"]}).'
+        )
 
     if export_path is not None and export_probe and export_probe.get('has_video'):
         eff_dur = float(export_probe.get('duration') or timeline_dur or 0.0)
@@ -1283,7 +1529,7 @@ def run_audit(args):
         if inspect_targets:
             inspect_frames = _export_inspect_frames(export_path, out_dir, inspect_targets, inspect_max, eff_dur)
 
-    triage = _build_triage(strict_decode, overlaps, ai_residue_qc, audio_qc, visual_qc, connection_qc)
+    triage = _build_triage(strict_decode, overlaps, ai_residue_qc, audio_qc, visual_qc, connection_qc, caption_qc)
 
     report = {
         'status': 'attention' if attention_reasons else 'passed',
@@ -1299,11 +1545,13 @@ def run_audit(args):
         'visual_qc': visual_qc,
         'pacing_qc': pacing_qc,
         'connection_qc': connection_qc,
+        'caption_qc': caption_qc,
         'motion_qc': motion_qc,
         'ai_residue_qc': ai_residue_qc,
         'inspect_frames': inspect_frames,
         'triage': triage,
         'motion_review': motion_review,
+        'review_sheets': review_sheets,
         'rhythm_alignment': rhythm_alignment,
         'contact_sheet': contact_sheet,
         'attention_reasons': attention_reasons,
@@ -1326,10 +1574,12 @@ def main(argv=None):
     parser.add_argument('--preset', choices=tuple(audio_master.PRESETS), default='streaming', help='Audio loudness target preset (default streaming)')
     parser.add_argument('--contact-sheet', action='store_true', help='Generate qc_contact_sheet.jpg from cut points and uniform frames (requires --export)')
     parser.add_argument('--visual-qc', action='store_true', help='Inspect sampled export frames for highlight blowout/black frames (also runs with --contact-sheet)')
-    parser.add_argument('--motion-review', action='store_true', help='Render compact 360p/15fps motion_review.mp4 with timestamp HUD and cut_strips.jpg (requires --export)')
+    parser.add_argument('--motion-review', action='store_true', help='Render compact 360p/12fps motion_review.mp4 with timestamp HUD, cut_strips.jpg, and 1s/12f review_sheets (requires --export)')
+    parser.add_argument('--review-sheets', action='store_true', help='Generate 1-second 4x3 (12fps default) contact sheets under review_sheets/sec_NNN.jpg (requires --export)')
+    parser.add_argument('--review-fps', type=float, default=DEFAULT_REVIEW_FPS, help='Frame rate in [1.0, 30.0] for motion_qc, motion_review.mp4, and per-second review sheets (default 12)')
     parser.add_argument('--inspect-frames', action='store_true', help='Export full-resolution 1:1 PNG frames for anomalies or dense sampling into inspect_frames/ (requires --export)')
-    parser.add_argument('--dense-step', type=float, default=None, help='Dense sampling step in seconds [0.1, 10.0] for 1:1 inspect_frames export (requires --export)')
-    parser.add_argument('--inspect-max', type=int, default=24, help='Maximum 1:1 inspect PNG frames to export in [1, 120] (default 24)')
+    parser.add_argument('--dense-step', type=float, default=None, help='Dense sampling step in seconds [0.05, 10.0] for 1:1 inspect_frames export (requires --export)')
+    parser.add_argument('--inspect-max', type=int, default=24, help='Maximum 1:1 inspect PNG frames to export in [1, 360] (default 24)')
     parser.add_argument('--font-check', default=None, help='Optional TTF/OTF/TTC font path to check caption/overlay glyph coverage')
     parser.add_argument('--sheet-frames', type=int, default=16, help='Target frames in [4, 120] for contact sheet (default 16)')
     parser.add_argument('--overlap-tolerance', type=float, default=0.01, help='Tolerance in seconds for source interval overlap check (default 0.01)')

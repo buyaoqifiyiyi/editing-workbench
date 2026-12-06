@@ -56,6 +56,9 @@ CHECKS = {
     'speed_ramp': ('speed_ramp_self_check.py', 'out'),
     'sticker': ('sticker_self_check.py', 'out'),
     'hyperframes': ('hyperframes_self_check.py', 'out'),
+    'manim': ('manim_render_self_check.py', 'out'),
+    'sam2': ('sam2_self_check.py', 'out'),
+    'music_gen': ('music_gen_self_check.py', 'out'),
     'audit_project': ('audit_project_self_check.py', 'out'),
 }
 

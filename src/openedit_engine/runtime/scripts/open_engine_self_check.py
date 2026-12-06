@@ -47,7 +47,7 @@ class _FakeEffectCraft:
                 return {'items': ['item_1'], 'errors': []}
             elif cmd in ('layer.newText', 'layer.newSolid', 'layer.newShape', 'layer.newCamera', 'layer.addItem'):
                 return {'layer': f'L_{len(self.calls)}'}
-            elif cmd == 'layer.addMask':
+            elif cmd in ('layer.addMask', 'mask.new'):
                 return {'mask': 1}
             return {'ok': True}
         if name == 'save_project':
@@ -515,7 +515,9 @@ class OpenEngineTests(unittest.TestCase):
                 'cinematic_bars', 'progress_banner', 'chapter_opener',
                 'pip_card', 'split_screen_frame', 'wipe_transition',
                 'whip_transition', 'velocity_cut', 'impact_punch', 'parallax_3d_scene',
-                'hero_ring_cutout', 'editorial_card', 'kinetic_text', 'line_draw',
+                'hero_ring_cutout', 'editorial_card', 'frosted_glass_tag',
+                'portal_mirror_composite', 'ghost_clone_echo', 'match_cut_mask_wipe',
+                'kinetic_text', 'line_draw',
             },
         )
         sample_specs = [
@@ -582,6 +584,22 @@ class OpenEngineTests(unittest.TestCase):
             ('hero_ring_cutout', (1920, 1080), {
                 'name': 'r_ring', 'duration': 1.2, 'recipe': 'hero_ring_cutout',
                 'params': {'foreground': str(self.v2), 'theme': 'editorial_scrapbook', 'ring_count': 2, 'title': 'HERO'},
+            }),
+            ('frosted_glass_tag', (1080, 1920), {
+                'name': 'r_frosted', 'duration': 1.5, 'recipe': 'frosted_glass_tag',
+                'params': {'kicker': 'LOOK 01 · A/W', 'title': '紫貂绒外套', 'swatch_color': '#5E2A4A', 'theme_mode': 'light', 'corner': 'top_left'},
+            }),
+            ('portal_mirror_composite', (1080, 1920), {
+                'name': 'r_portal', 'duration': 1.5, 'recipe': 'portal_mirror_composite',
+                'params': {'background': str(self.v1), 'foreground': str(self.v2), 'mode': 'enter'},
+            }),
+            ('ghost_clone_echo', (1080, 1920), {
+                'name': 'r_echo', 'duration': 1.2, 'recipe': 'ghost_clone_echo',
+                'params': {'foreground': str(self.v2), 'background': str(self.v1), 'clones': 3},
+            }),
+            ('match_cut_mask_wipe', (1920, 1080), {
+                'name': 'r_mcwipe', 'duration': 0.9, 'recipe': 'match_cut_mask_wipe',
+                'params': {'clip_a': str(self.v1), 'clip_b': str(self.v2), 'direction': 'left_to_right'},
             }),
         ]
         all_calls = []

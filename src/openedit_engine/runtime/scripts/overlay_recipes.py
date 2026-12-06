@@ -1,4 +1,5 @@
 """Declarative, resolution-adaptive EffectCraft motion-graphics recipe registry and compiler."""
+import math
 from pathlib import Path
 import re
 
@@ -26,6 +27,9 @@ RECIPE_PATH_PARAMS = {
     'impact_punch': ('clip',),
     'parallax_3d_scene': ('background', 'foreground'),
     'hero_ring_cutout': ('foreground', 'background'),
+    'portal_mirror_composite': ('background', 'foreground'),
+    'ghost_clone_echo': ('foreground', 'background'),
+    'match_cut_mask_wipe': ('clip_a', 'clip_b', 'wiper'),
 }
 HERO_MOTION_BLUR_RECIPES = frozenset(RECIPE_PATH_PARAMS)
 
@@ -181,6 +185,20 @@ def _text_visual_units(text):
     for ch in text:
         total += 1.0 if ord(ch) > 127 else 0.58
     return max(2.0, total)
+
+
+def _hex_to_rgb01(value):
+    return [round(int(value[i:i + 2], 16) / 255.0, 4) for i in (1, 3, 5)]
+
+
+def _lerp_hex(hex_a, hex_b, t):
+    u = max(0.0, min(1.0, float(t)))
+    cols = []
+    for i in (1, 3, 5):
+        va = int(hex_a[i:i + 2], 16)
+        vb = int(hex_b[i:i + 2], 16)
+        cols.append(round(va + (vb - va) * u))
+    return f'#{cols[0]:02X}{cols[1]:02X}{cols[2]:02X}'
 
 
 def _fade_out_keys(duration, end_fade, *, start_op=100.0):
@@ -516,6 +534,106 @@ def _validate_params(recipe_name, raw_params, duration):
         p['margin_ratio'] = _check_num(p.get('margin_ratio', 0.08), 'params.margin_ratio', 0.04, 0.20)
         p['animate_in'] = _check_num(p.get('animate_in', min(0.28, round(duration * 0.25, 3))), 'params.animate_in', 0.05, min(1.5, duration))
         p['glow'] = _check_bool(p.get('glow', False), 'params.glow')
+    elif recipe_name == 'frosted_glass_tag':
+        p['title'] = _check_text(p.get('title'), 'params.title', 80)
+        p['kicker'] = _check_text(p['kicker'], 'params.kicker', 60, allow_empty=True) if p.get('kicker') is not None else ''
+        p['swatch_color'] = _check_hex(p.get('swatch_color', '#6082A8'), 'params.swatch_color')
+        theme_mode = str(p.get('theme_mode', 'light'))
+        if theme_mode not in ('light', 'dark'):
+            raise ValueError("params.theme_mode must be 'light' or 'dark'")
+        p['theme_mode'] = theme_mode
+        corner = str(p.get('corner', 'top_left'))
+        if corner not in ('top_left', 'top_right', 'bottom_left', 'bottom_right', 'custom'):
+            raise ValueError("params.corner must be top_left, top_right, bottom_left, bottom_right, or custom")
+        p['corner'] = corner
+        if 'position' in p and p['position'] is not None:
+            pos = p['position']
+            if not isinstance(pos, list) or len(pos) != 2:
+                raise ValueError('params.position must be [nx, ny]')
+            p['position'] = [
+                _check_num(pos[0], 'params.position[0]', 0.08, 0.92),
+                _check_num(pos[1], 'params.position[1]', 0.08, 0.92),
+            ]
+        elif corner == 'custom':
+            raise ValueError("params.position is required when params.corner == 'custom'")
+        else:
+            p['position'] = None
+        p['tilt_deg'] = _check_num(p.get('tilt_deg', -1.8), 'params.tilt_deg', -12.0, 12.0)
+        p['animate_in'] = _check_num(p.get('animate_in', min(0.26, round(duration * 0.25, 3))), 'params.animate_in', 0.0, min(1.5, duration))
+        p['animate_out'] = _check_num(p.get('animate_out', min(0.18, round(duration * 0.20, 3))), 'params.animate_out', 0.0, min(1.5, duration))
+    elif recipe_name == 'portal_mirror_composite':
+        for key in ('background', 'foreground'):
+            if key not in p or p[key] is None:
+                raise ValueError(f'overlay recipe portal_mirror_composite requires params.{key}')
+            p[key] = _check_media_path(p[key], f'params.{key}')
+        default_quad = [[0.22, 0.10], [0.78, 0.10], [0.78, 0.90], [0.22, 0.90]]
+        raw_quad = p.get('portal_quad', default_quad)
+        if not isinstance(raw_quad, list) or len(raw_quad) < 3 or len(raw_quad) > 12:
+            raise ValueError('params.portal_quad must be an array of 3..12 [nx, ny] points in [0, 1]')
+        norm_quad = []
+        for idx, pt in enumerate(raw_quad):
+            if not isinstance(pt, list) or len(pt) != 2:
+                raise ValueError(f'params.portal_quad[{idx}] must be [nx, ny]')
+            norm_quad.append([
+                _check_num(pt[0], f'params.portal_quad[{idx}][0]', 0.0, 1.0),
+                _check_num(pt[1], f'params.portal_quad[{idx}][1]', 0.0, 1.0),
+            ])
+        p['portal_quad'] = norm_quad
+        mode = str(p.get('mode', 'enter'))
+        if mode not in ('enter', 'exit'):
+            raise ValueError("params.mode must be 'enter' or 'exit'")
+        p['mode'] = mode
+        c_start = _check_num(p.get('cross_start', round(duration * 0.25, 4)), 'params.cross_start', 0.0, duration)
+        c_end = _check_num(p.get('cross_end', round(duration * 0.75, 4)), 'params.cross_end', c_start, duration)
+        if duration >= 0.1 and c_end <= c_start + 0.02:
+            raise ValueError('params.cross_end must exceed params.cross_start by at least 0.02s')
+        p['cross_start'] = c_start
+        p['cross_end'] = c_end
+        p['feather_px'] = _check_num(p.get('feather_px', 14.0), 'params.feather_px', 0.0, 60.0)
+        p['glass_tint'] = _check_hex(p.get('glass_tint', '#B8D6E8'), 'params.glass_tint')
+        p['glass_tint_amount'] = _check_num(p.get('glass_tint_amount', 22.0), 'params.glass_tint_amount', 0.0, 100.0)
+        p['glass_blur'] = _check_num(p.get('glass_blur', 2.5), 'params.glass_blur', 0.0, 30.0)
+        p['reflection'] = _check_bool(p.get('reflection', True), 'params.reflection')
+        p['sheen'] = _check_bool(p.get('sheen', True), 'params.sheen')
+    elif recipe_name == 'ghost_clone_echo':
+        if 'foreground' not in p or p['foreground'] is None:
+            raise ValueError('overlay recipe ghost_clone_echo requires params.foreground')
+        p['foreground'] = _check_media_path(p['foreground'], 'params.foreground')
+        if p.get('background') is not None and str(p['background']).strip():
+            p['background'] = _check_media_path(p['background'], 'params.background')
+        else:
+            p['background'] = None
+        p['clones'] = _check_int(p.get('clones', 4), 'params.clones', 2, 6)
+        p['step_delay'] = _check_num(p.get('step_delay', 0.06), 'params.step_delay', 0.02, 0.30)
+        p['spread_x'] = _check_num(p.get('spread_x', 28.0), 'params.spread_x', -220.0, 220.0)
+        p['spread_y'] = _check_num(p.get('spread_y', 0.0), 'params.spread_y', -160.0, 160.0)
+        p['scale_step'] = _check_num(p.get('scale_step', -3.0), 'params.scale_step', -12.0, 12.0)
+        p['tint_color'] = _check_hex(p.get('tint_color', '#38BDF8'), 'params.tint_color')
+        p['secondary_color'] = _check_hex(p.get('secondary_color', '#A855F7'), 'params.secondary_color')
+        bm = p.get('blend_mode', 'Screen')
+        if bm not in ('Screen', 'Add', 'Normal'):
+            raise ValueError("params.blend_mode must be 'Screen', 'Add', or 'Normal'")
+        p['blend_mode'] = bm
+        p['peak_opacity'] = _check_num(p.get('peak_opacity', 64.0), 'params.peak_opacity', 15.0, 95.0)
+        p['glow'] = _check_bool(p.get('glow', True), 'params.glow')
+    elif recipe_name == 'match_cut_mask_wipe':
+        for key in ('clip_a', 'clip_b'):
+            if key not in p or p[key] is None:
+                raise ValueError(f'overlay recipe match_cut_mask_wipe requires params.{key}')
+            p[key] = _check_media_path(p[key], f'params.{key}')
+        if p.get('wiper') is not None and str(p['wiper']).strip():
+            p['wiper'] = _check_media_path(p['wiper'], 'params.wiper')
+        else:
+            p['wiper'] = None
+        direction = str(p.get('direction', 'left_to_right'))
+        if direction not in ('left_to_right', 'right_to_left', 'bottom_to_top', 'top_to_bottom'):
+            raise ValueError('params.direction must be left_to_right, right_to_left, bottom_to_top, or top_to_bottom')
+        p['direction'] = direction
+        p['angle_deg'] = _check_num(p.get('angle_deg', 12.0), 'params.angle_deg', -45.0, 45.0)
+        p['feather_px'] = _check_num(p.get('feather_px', 28.0), 'params.feather_px', 2.0, 120.0)
+        p['edge_glow_color'] = _check_hex(p.get('edge_glow_color', '#FFFFFF'), 'params.edge_glow_color')
+        p['edge_glow_opacity'] = _check_num(p.get('edge_glow_opacity', 22.0), 'params.edge_glow_opacity', 0.0, 80.0)
+        p['zoom_bridge'] = _check_num(p.get('zoom_bridge', 4.5), 'params.zoom_bridge', 0.0, 18.0)
     return p
 
 
@@ -2158,6 +2276,480 @@ def _expand_editorial_card(p, w, h, dur):
     return layers
 
 
+def _rot_pt(cx, cy, dx, dy, deg):
+    rad = math.radians(deg)
+    c, s = math.cos(rad), math.sin(rad)
+    return [round(cx + dx * c - dy * s, 2), round(cy + dx * s + dy * c, 2)]
+
+
+def _expand_frosted_glass_tag(p, w, h, dur):
+    unit = min(w, h)
+    has_kicker = bool(p['kicker'])
+    t_sz = round(max(18.0, min(72.0, unit * (0.0255 if has_kicker else 0.0235))))
+    k_sz = round(max(12.0, t_sz * 0.64))
+    dot_d = round(max(8.0, t_sz * 0.50), 1)
+    dot_lead = round(dot_d * 2.1, 1)
+    txt_left_off = round(dot_d * 3.4, 1)
+
+    text_w = max(
+        _text_visual_units(p['title']) * t_sz,
+        (_text_visual_units(p['kicker']) * k_sz) if has_kicker else 0.0,
+    )
+    box_w = round(min(w * 0.72, max(unit * 0.20, txt_left_off + text_w + t_sz * 1.25)), 1)
+    box_h = round((t_sz * 2.30 + k_sz * 1.55) if has_kicker else (t_sz * 2.55), 1)
+
+    corner = p['corner']
+    if corner == 'custom' and p['position']:
+        cx, cy = w * p['position'][0], h * p['position'][1]
+    elif corner == 'top_left':
+        cx = max(box_w * 0.5 + w * 0.05, w * 0.21)
+        cy = max(box_h * 0.5 + h * 0.08, h * 0.125)
+    elif corner == 'top_right':
+        cx = min(w - box_w * 0.5 - w * 0.05, w * 0.79)
+        cy = max(box_h * 0.5 + h * 0.08, h * 0.125)
+    elif corner == 'bottom_left':
+        cx = max(box_w * 0.5 + w * 0.05, w * 0.22)
+        cy = min(h - box_h * 0.5 - h * 0.12, h * 0.78)
+    else:
+        cx = min(w - box_w * 0.5 - w * 0.05, w * 0.78)
+        cy = min(h - box_h * 0.5 - h * 0.12, h * 0.78)
+    cx, cy = round(cx, 2), round(cy, 2)
+
+    dark = p['theme_mode'] == 'dark'
+    bg_fill = '#16181E' if dark else '#FFFFFF'
+    bg_op = 66.0 if dark else 74.0
+    rim_col = '#FFFFFF'
+    rim_op = 48.0 if dark else 92.0
+    outer_col = '#94A3B8' if dark else '#64748B'
+    outer_op = 22.0 if dark else 28.0
+    title_col = '#F8FAFC' if dark else '#18202C'
+    kicker_col = '#CBD5E1' if dark else '#475569'
+    tilt = p['tilt_deg']
+
+    ain = p['animate_in']
+    aout = p['animate_out']
+    op_keys = []
+    if ain > 0.01 and dur > ain + 0.05:
+        op_keys.extend([{'time': 0.0, 'value': 0.0}, {'time': ain, 'value': 100.0}])
+    else:
+        op_keys.append({'time': 0.0, 'value': 100.0})
+    if aout > 0.01 and dur > ain + aout + 0.05:
+        op_keys.extend([{'time': round(dur - aout, 4), 'value': 100.0}, {'time': round(dur, 4), 'value': 0.0}])
+    op_keys = _clamp_monotone_keys(op_keys, dur)
+
+    dy_float = round(max(8.0, unit * 0.011), 1)
+
+    def _motion_kfs(px, py):
+        kfs = [{'path': 'transform/opacity', 'keys': op_keys, 'interpolation': 'easeOut'}]
+        if ain > 0.01 and dur > ain + 0.05:
+            pos_keys = [{'time': 0.0, 'value': [px, round(py + dy_float, 2)]}, {'time': ain, 'value': [px, py]}]
+            if aout > 0.01 and dur > ain + aout + 0.05:
+                pos_keys.extend([
+                    {'time': round(dur - aout, 4), 'value': [px, py]},
+                    {'time': round(dur, 4), 'value': [px, round(py - dy_float * 0.55, 2)]},
+                ])
+            kfs.append({'path': 'transform/position', 'keys': _clamp_monotone_keys(pos_keys, dur), 'interpolation': 'easyEaseOut'})
+        return kfs
+
+    left_edge = -box_w * 0.5
+    dot_pos = _rot_pt(cx, cy, left_edge + dot_lead, 0.0, tilt)
+    kicker_pos = _rot_pt(cx, cy, left_edge + txt_left_off, round(-t_sz * 0.34, 2), tilt)
+    title_dy = round(t_sz * 0.68, 2) if has_kicker else round(t_sz * 0.34, 2)
+    title_pos = _rot_pt(cx, cy, left_edge + txt_left_off, title_dy, tilt)
+    rim_w = max(1.5, round(unit * 0.0015, 2))
+
+    layers = [
+        {
+            'type': 'shape',
+            'kind': 'rounded',
+            'name': 'fg_glass_outer_rim',
+            'size': [round(box_w + 2.0, 1), round(box_h + 2.0, 1)],
+            'position': [cx, cy],
+            'rotation': tilt,
+            'fillType': 'none',
+            'fillOpacity': 0.0,
+            'stroke': outer_col,
+            'strokeOpacity': outer_op,
+            'strokeWidth': max(1.5, rim_w),
+            'styles': ['dropShadow'],
+            'keyframes': _motion_kfs(cx, cy),
+        },
+        {
+            'type': 'shape',
+            'kind': 'rounded',
+            'name': 'fg_glass_bg',
+            'size': [box_w, box_h],
+            'position': [cx, cy],
+            'rotation': tilt,
+            'fill': bg_fill,
+            'fillOpacity': bg_op,
+            'stroke': rim_col,
+            'strokeOpacity': rim_op,
+            'strokeWidth': rim_w,
+            'keyframes': _motion_kfs(cx, cy),
+        },
+        {
+            'type': 'shape',
+            'kind': 'ellipse',
+            'name': 'fg_glass_dot',
+            'size': [dot_d, dot_d],
+            'position': dot_pos,
+            'rotation': tilt,
+            'fill': p['swatch_color'],
+            'fillOpacity': 95.0,
+            'stroke': '#FFFFFF',
+            'strokeOpacity': 82.0,
+            'strokeWidth': max(1.0, round(unit * 0.001, 2)),
+            'keyframes': _motion_kfs(dot_pos[0], dot_pos[1]),
+        },
+    ]
+    if has_kicker:
+        layers.append({
+            'type': 'text',
+            'name': 'fg_glass_kicker',
+            'text': p['kicker'],
+            'size': k_sz,
+            'color': kicker_col,
+            'stroke': False,
+            'stroke_width': 0.0,
+            'justify': 'left',
+            'position': kicker_pos,
+            'rotation': tilt,
+            'keyframes': _motion_kfs(kicker_pos[0], kicker_pos[1]),
+        })
+    layers.append({
+        'type': 'text',
+        'name': 'fg_glass_title',
+        'text': p['title'],
+        'size': t_sz,
+        'color': title_col,
+        'stroke': False,
+        'stroke_width': 0.0,
+        'justify': 'left',
+        'position': title_pos,
+        'rotation': tilt,
+        'keyframes': _motion_kfs(title_pos[0], title_pos[1]),
+    })
+    return layers
+
+
+def _expand_portal_mirror_composite(p, w, h, dur):
+    cx, cy = round(w * 0.5, 2), round(h * 0.5, 2)
+    scale_u = min(w, h) / 1080.0
+    poly_px = [[round(nx * w, 2), round(ny * h, 2)] for nx, ny in p['portal_quad']]
+    fpx = round(p['feather_px'] * scale_u, 2)
+    is_enter = p['mode'] == 'enter'
+    t0 = round(p['cross_start'], 4)
+    t1 = round(p['cross_end'], 4)
+    tr, tg, tb = _hex_to_rgb01(p['glass_tint'])
+    dur_r = round(dur, 4)
+
+    def _matte(name):
+        return {
+            'type': 'solid',
+            'name': name,
+            'color': '#FFFFFF',
+            'masks': [{'vertices': poly_px, 'closed': True, 'mode': 'add', 'feather': fpx, 'featherFalloff': 'smooth'}],
+        }
+
+    layers = [
+        {
+            'type': 'footage',
+            'name': 'portal_bg_plate',
+            'path': p['background'],
+            'time': 0.0,
+            'out': dur_r,
+            'position': [cx, cy],
+        }
+    ]
+
+    if p['reflection']:
+        refl_op = (
+            [{'time': 0.0, 'value': 28.0}, {'time': t0, 'value': 26.0}, {'time': t1, 'value': 10.0}, {'time': dur_r, 'value': 6.0}]
+            if is_enter
+            else [{'time': 0.0, 'value': 6.0}, {'time': t0, 'value': 12.0}, {'time': t1, 'value': 28.0}, {'time': dur_r, 'value': 22.0}]
+        )
+        layers.append({
+            'type': 'footage',
+            'name': 'portal_reflection',
+            'path': p['foreground'],
+            'time': 0.0,
+            'out': dur_r,
+            'position': [cx, cy],
+            'scale': [-96.0, 96.0],
+            'blend_mode': 'Screen',
+            'effects': [
+                {'name': 'ec.color.tint', 'values': {
+                    'black': [round(tr * 0.25, 4), round(tg * 0.25, 4), round(tb * 0.25, 4), 1.0],
+                    'white': [tr, tg, tb, 1.0],
+                    'amount': 35.0,
+                }},
+            ],
+            'track_matte': {'layer': 'portal_matte_refl', 'kind': 'alpha'},
+            'keyframes': [{'path': 'transform/opacity', 'interpolation': 'easyEase', 'keys': _clamp_monotone_keys(refl_op, dur_r)}],
+        })
+        layers.append(_matte('portal_matte_refl'))
+
+    in_fx = [
+        {'name': 'ec.color.tint', 'values': {
+            'black': [round(tr * 0.15, 4), round(tg * 0.15, 4), round(tb * 0.15, 4), 1.0],
+            'white': [tr, tg, tb, 1.0],
+            'amount': round(p['glass_tint_amount'], 2),
+        }},
+    ]
+    if p['glass_blur'] > 0.1:
+        in_fx.append({'name': 'ec.blur.gaussian', 'values': {'blurriness': round(p['glass_blur'], 2), 'dimensions': 0, 'repeatEdge': False}})
+    in_op = (
+        [{'time': 0.0, 'value': 92.0}, {'time': t0, 'value': 88.0}, {'time': t1, 'value': 0.0}]
+        if is_enter
+        else [{'time': 0.0, 'value': 0.0}, {'time': t0, 'value': 22.0}, {'time': t1, 'value': 92.0}]
+    )
+    in_sc = (
+        [{'time': 0.0, 'value': [100.0, 100.0]}, {'time': t1, 'value': [93.0, 93.0]}]
+        if is_enter
+        else [{'time': t0, 'value': [93.0, 93.0]}, {'time': dur_r, 'value': [100.0, 100.0]}]
+    )
+    layers.append({
+        'type': 'footage',
+        'name': 'portal_actor_inside',
+        'path': p['foreground'],
+        'time': 0.0,
+        'out': dur_r,
+        'position': [cx, cy],
+        'motion_blur': True,
+        'effects': in_fx,
+        'track_matte': {'layer': 'portal_matte_in', 'kind': 'alpha'},
+        'keyframes': [
+            {'path': 'transform/opacity', 'interpolation': 'easyEase', 'keys': _clamp_monotone_keys(in_op, dur_r)},
+            {'path': 'transform/scale', 'interpolation': 'easyEaseOut', 'keys': _clamp_monotone_keys(in_sc, dur_r)},
+        ],
+    })
+    layers.append(_matte('portal_matte_in'))
+
+    out_op = (
+        [{'time': 0.0, 'value': 100.0}, {'time': t0, 'value': 98.0}, {'time': t1, 'value': 0.0}]
+        if is_enter
+        else [{'time': 0.0, 'value': 0.0}, {'time': t0, 'value': 18.0}, {'time': t1, 'value': 100.0}]
+    )
+    layers.append({
+        'type': 'footage',
+        'name': 'portal_actor_outside',
+        'path': p['foreground'],
+        'time': 0.0,
+        'out': dur_r,
+        'position': [cx, cy],
+        'motion_blur': True,
+        'track_matte': {'layer': 'portal_matte_out', 'kind': 'alphaInverted'},
+        'keyframes': [{'path': 'transform/opacity', 'interpolation': 'easyEase', 'keys': _clamp_monotone_keys(out_op, dur_r)}],
+    })
+    layers.append(_matte('portal_matte_out'))
+
+    if p['sheen']:
+        t_mid = round((t0 + t1) * 0.5, 4)
+        sheen_op = _clamp_monotone_keys([
+            {'time': t0, 'value': 0.0},
+            {'time': t_mid, 'value': 26.0},
+            {'time': t1, 'value': 0.0},
+        ], dur_r)
+        layers.append({
+            'type': 'solid',
+            'name': 'portal_glass_sheen',
+            'color': '#E6F4FF',
+            'blend_mode': 'Screen',
+            'effects': [{'name': 'Linear Wipe', 'values': {'completion': 100.0, 'angle': -35.0, 'feather': round(60.0 * scale_u, 1)}}],
+            'track_matte': {'layer': 'portal_matte_sheen', 'kind': 'alpha'},
+            'keyframes': [
+                {'path': 'effects/#1/completion', 'interpolation': 'easyEase', 'keys': _clamp_monotone_keys([
+                    {'time': t0, 'value': 100.0},
+                    {'time': t1, 'value': 0.0},
+                ], dur_r)},
+                {'path': 'transform/opacity', 'interpolation': 'easyEase', 'keys': sheen_op},
+            ],
+        })
+        layers.append(_matte('portal_matte_sheen'))
+
+    return layers
+
+
+def _expand_ghost_clone_echo(p, w, h, dur):
+    cx, cy = round(w * 0.5, 2), round(h * 0.5, 2)
+    scale_u = min(w, h) / 1080.0
+    dur_r = round(dur, 4)
+    layers = []
+    if p['background']:
+        layers.append({
+            'type': 'footage',
+            'name': 'echo_bg_plate',
+            'path': p['background'],
+            'time': 0.0,
+            'out': dur_r,
+            'position': [cx, cy],
+        })
+
+    n = p['clones']
+    for k in range(n, 0, -1):
+        t_start = round(min(max(0.0, dur_r - 0.05), k * p['step_delay']), 4)
+        col = _lerp_hex(p['tint_color'], p['secondary_color'], (k - 1) / max(1, n - 1))
+        tr, tg, tb = _hex_to_rgb01(col)
+        op = round(max(8.0, p['peak_opacity'] * (0.72 ** (k - 1))), 2)
+        sc = round(max(40.0, min(180.0, 100.0 + k * p['scale_step'])), 2)
+        dx = round(k * p['spread_x'] * scale_u, 2)
+        dy = round(k * p['spread_y'] * scale_u, 2)
+        fan_t = round(min(dur_r, t_start + min(0.24, dur_r * 0.28)), 4)
+        hold_t = round(min(dur_r - 0.02, max(fan_t + 0.02, dur_r * 0.80)), 4)
+        fx = [
+            {'name': 'ec.color.tint', 'values': {
+                'black': [round(tr * 0.22, 4), round(tg * 0.22, 4), round(tb * 0.28, 4), 1.0],
+                'white': [tr, tg, tb, 1.0],
+                'amount': 82.0,
+            }},
+            {'name': 'ec.blur.gaussian', 'values': {'blurriness': round(k * 1.4, 2), 'dimensions': 0, 'repeatEdge': False}},
+        ]
+        if p['glow']:
+            fx.append({'name': 'ec.stylize.glow', 'values': {'based': 1, 'threshold': 45.0, 'radius': 18.0, 'intensity': 0.95}})
+        op_keys = _clamp_monotone_keys([
+            {'time': 0.0, 'value': 0.0},
+            {'time': max(0.005, round(t_start + 0.03, 4)), 'value': op},
+            {'time': hold_t, 'value': round(op * 0.85, 2)},
+            {'time': dur_r, 'value': 0.0},
+        ], dur_r)
+        layers.append({
+            'type': 'footage',
+            'name': f'echo_clone_{k}',
+            'path': p['foreground'],
+            'time': t_start,
+            'in': t_start,
+            'out': dur_r,
+            'position': [cx, cy],
+            'scale': [sc, sc],
+            'blend_mode': p['blend_mode'],
+            'motion_blur': True,
+            'effects': fx,
+            'keyframes': [
+                {'path': 'transform/position', 'interpolation': 'easyEaseOut', 'keys': _clamp_monotone_keys([
+                    {'time': t_start, 'value': [cx, cy]},
+                    {'time': fan_t, 'value': [round(cx + dx, 2), round(cy + dy, 2)]},
+                ], dur_r)},
+                {'path': 'transform/opacity', 'interpolation': 'easyEase', 'keys': op_keys},
+            ],
+        })
+
+    layers.append({
+        'type': 'footage',
+        'name': 'echo_hero_fg',
+        'path': p['foreground'],
+        'time': 0.0,
+        'out': dur_r,
+        'position': [cx, cy],
+        'scale': [100.0, 100.0],
+        'opacity': 100.0,
+        'motion_blur': True,
+    })
+    return layers
+
+
+def _expand_match_cut_mask_wipe(p, w, h, dur):
+    cx, cy = round(w * 0.5, 2), round(h * 0.5, 2)
+    scale_u = min(w, h) / 1080.0
+    dur_r = round(dur, 4)
+    base_map = {'left_to_right': -90.0, 'right_to_left': 90.0, 'bottom_to_top': 0.0, 'top_to_bottom': 180.0}
+    wipe_angle = round(base_map[p['direction']] + p['angle_deg'], 2)
+    feather = round(p['feather_px'] * scale_u, 2)
+    zb = round(100.0 + p['zoom_bridge'], 2)
+
+    sweep_pts = {
+        'left_to_right': ([round(-w * 0.12, 2), cy], [round(w * 1.12, 2), cy]),
+        'right_to_left': ([round(w * 1.12, 2), cy], [round(-w * 0.12, 2), cy]),
+        'bottom_to_top': ([cx, round(h * 1.12, 2)], [cx, round(-h * 0.12, 2)]),
+        'top_to_bottom': ([cx, round(-h * 0.12, 2)], [cx, round(h * 1.12, 2)]),
+    }
+    start_pt, end_pt = sweep_pts[p['direction']]
+
+    layers = [
+        {
+            'type': 'footage',
+            'name': 'wipe_clip_a',
+            'path': p['clip_a'],
+            'time': 0.0,
+            'out': dur_r,
+            'position': [cx, cy],
+            'motion_blur': True,
+            'keyframes': [
+                {'path': 'transform/scale', 'interpolation': 'easyEaseIn', 'keys': _clamp_monotone_keys([
+                    {'time': 0.0, 'value': [100.0, 100.0]},
+                    {'time': dur_r, 'value': [zb, zb]},
+                ], dur_r)},
+            ],
+        },
+        {
+            'type': 'footage',
+            'name': 'wipe_clip_b',
+            'path': p['clip_b'],
+            'time': 0.0,
+            'out': dur_r,
+            'position': [cx, cy],
+            'motion_blur': True,
+            'effects': [{'name': 'Linear Wipe', 'values': {'completion': 100.0, 'angle': wipe_angle, 'feather': feather}}],
+            'keyframes': [
+                {'path': 'effects/#1/completion', 'interpolation': 'easyEase', 'keys': _clamp_monotone_keys([
+                    {'time': 0.0, 'value': 100.0},
+                    {'time': dur_r, 'value': 0.0},
+                ], dur_r)},
+                {'path': 'transform/scale', 'interpolation': 'easyEaseOut', 'keys': _clamp_monotone_keys([
+                    {'time': 0.0, 'value': [zb, zb]},
+                    {'time': dur_r, 'value': [100.0, 100.0]},
+                ], dur_r)},
+            ],
+        },
+    ]
+
+    if p['edge_glow_opacity'] > 0.5:
+        seam_rot = round(p['angle_deg'] + (0.0 if p['direction'] in ('left_to_right', 'right_to_left') else 90.0), 2)
+        t_mid = round(dur_r * 0.5, 4)
+        layers.append({
+            'type': 'shape',
+            'kind': 'rect',
+            'name': 'wipe_seam_sheen',
+            'size': [max(16.0, round(48.0 * scale_u, 1)), round(max(w, h) * 1.5, 1)],
+            'position': start_pt,
+            'rotation': seam_rot,
+            'fill': p['edge_glow_color'],
+            'fillOpacity': 85.0,
+            'blend_mode': 'Screen',
+            'effects': [{'name': 'ec.blur.gaussian', 'values': {'blurriness': 22.0, 'dimensions': 0, 'repeatEdge': False}}],
+            'keyframes': [
+                {'path': 'transform/position', 'interpolation': 'easyEase', 'keys': _clamp_monotone_keys([
+                    {'time': 0.0, 'value': start_pt},
+                    {'time': dur_r, 'value': end_pt},
+                ], dur_r)},
+                {'path': 'transform/opacity', 'interpolation': 'easyEase', 'keys': _clamp_monotone_keys([
+                    {'time': 0.0, 'value': 0.0},
+                    {'time': t_mid, 'value': round(p['edge_glow_opacity'], 2)},
+                    {'time': dur_r, 'value': 0.0},
+                ], dur_r)},
+            ],
+        })
+
+    if p['wiper']:
+        layers.append({
+            'type': 'footage',
+            'name': 'wipe_foreground_wiper',
+            'path': p['wiper'],
+            'time': 0.0,
+            'out': dur_r,
+            'position': start_pt,
+            'motion_blur': True,
+            'keyframes': [
+                {'path': 'transform/position', 'interpolation': 'easyEase', 'keys': _clamp_monotone_keys([
+                    {'time': 0.0, 'value': start_pt},
+                    {'time': dur_r, 'value': end_pt},
+                ], dur_r)},
+            ],
+        })
+
+    return layers
+
+
 RECIPES = {
     'title_card': {
         'description': 'Centered rounded backdrop + accent line + main/subtitle text with wipe reveal, highlights, and drop shadow.',
@@ -2430,6 +3022,72 @@ RECIPES = {
             'glow': 'bool outer border glow (default false)',
         },
         'builder': _expand_editorial_card,
+    },
+    'frosted_glass_tag': {
+        'description': 'Restrained editorial frosted-glass outfit/topic pill with quiet-luxury color swatch dot, thin specular rim, auto width anti-clipping, and light/dark modes.',
+        'params': {
+            'title': 'required str (<=80)',
+            'kicker': 'optional str uppercase/code kicker (<=60)',
+            'swatch_color': 'hex color outfit dot (default #6082A8)',
+            'theme_mode': 'light | dark (default light)',
+            'corner': 'top_left | top_right | bottom_left | bottom_right | custom (default top_left)',
+            'position': 'optional [nx, ny] normalized coords in [0.08..0.92] when corner=custom',
+            'tilt_deg': '-12..12 tilt degrees (default -1.8)',
+            'animate_in': '0..1.5 fade+slide enter seconds (default 0.26)',
+            'animate_out': '0..1.5 fade+lift exit seconds (default 0.18)',
+        },
+        'builder': _expand_frosted_glass_tag,
+    },
+    'portal_mirror_composite': {
+        'description': 'Two-zone mirror/doorway portal composite splitting interior cool glass fusion from clean exterior subject with synced reflection and glass sheen.',
+        'params': {
+            'background': 'required local clean plate video/image path',
+            'foreground': 'required local RGBA/ProRes 4444 subject cutout path',
+            'portal_quad': 'optional 3..12 [nx, ny] normalized coords in [0, 1] defining the glass opening polygon',
+            'mode': 'enter | exit (default enter)',
+            'cross_start': '0..duration local crossfade start seconds (default 0.25*duration)',
+            'cross_end': 'cross_start..duration local crossfade end seconds (default 0.75*duration)',
+            'feather_px': '0..60 boundary feather px at 1080p (default 14)',
+            'glass_tint': 'hex tint for interior glass fusion (default #B8D6E8)',
+            'glass_tint_amount': '0..100 tint mix strength (default 22)',
+            'glass_blur': '0..30 subtle glass diffusion blur (default 2.5)',
+            'reflection': 'bool synced horizontal-flipped mirror reflection (default true)',
+            'sheen': 'bool sweeping specular glass sheen across portal opening (default true)',
+        },
+        'builder': _expand_portal_mirror_composite,
+    },
+    'ghost_clone_echo': {
+        'description': 'Stepped chromatic time/motion echo clones fanning out behind a crisp RGBA hero subject cutout.',
+        'params': {
+            'foreground': 'required local RGBA/ProRes 4444 subject cutout path',
+            'background': 'optional local background plate path',
+            'clones': '2..6 trailing echo copies (default 4)',
+            'step_delay': '0.02..0.30 seconds offset per echo step (default 0.06)',
+            'spread_x': '-220..220 horizontal offset px at 1080p per clone (default 28)',
+            'spread_y': '-160..160 vertical offset px at 1080p per clone (default 0)',
+            'scale_step': '-12..12 percent scale delta per clone (default -3)',
+            'tint_color': 'hex color for first echo trail (default #38BDF8)',
+            'secondary_color': 'hex color blended toward trailing clone (default #A855F7)',
+            'blend_mode': 'Screen | Add | Normal (default Screen)',
+            'peak_opacity': '15..95 opacity percent for nearest clone (default 64)',
+            'glow': 'bool subtle bloom on echo trails (default true)',
+        },
+        'builder': _expand_ghost_clone_echo,
+    },
+    'match_cut_mask_wipe': {
+        'description': 'Directional diagonal wipe with matched subtle zoom bridge, soft glowing seam sheen, and optional foreground wiper pass-through.',
+        'params': {
+            'clip_a': 'required local outgoing clip/image path',
+            'clip_b': 'required local incoming clip/image path',
+            'wiper': 'optional local RGBA/ProRes 4444 passing foreground subject/pillar path',
+            'direction': 'left_to_right | right_to_left | bottom_to_top | top_to_bottom (default left_to_right)',
+            'angle_deg': '-45..45 diagonal edge tilt degrees (default 12)',
+            'feather_px': '2..120 wipe edge feather px at 1080p (default 28)',
+            'edge_glow_color': 'hex optical seam sheen color (default #FFFFFF)',
+            'edge_glow_opacity': '0..80 seam sheen peak opacity (default 22)',
+            'zoom_bridge': '0..18 percent subtle continuous scale bridge (default 4.5)',
+        },
+        'builder': _expand_match_cut_mask_wipe,
     },
 }
 

@@ -206,6 +206,14 @@ def execute(args):
     imported.sort(key=lambda cue: editor.us(cue['start']))
     if not imported:
         raise ValueError('No complete transcript segment intersects the selected source range')
+    text_modified = False
+    if getattr(args, 'strip_trailing_periods', False):
+        for cue in imported:
+            raw = cue.get('text', '')
+            cleaned = re.sub(r'。+$', '', raw.rstrip())
+            if cleaned and cleaned != raw:
+                cue['text'] = cleaned
+                text_modified = True
     existing = plan.setdefault('captions', [])
     if not isinstance(existing, list):
         raise ValueError('captions must be an array')
@@ -227,7 +235,7 @@ def execute(args):
     return {'status': 'passed', 'output_plan': str(output), 'imported_captions': len(imported),
             'selected_group': args.group, 'selected_index': indices[0] if len(indices) == 1 else None,
             'selected_indices': indices, 'mappings': mappings, 'track': args.track,
-            'source_modified': False, 'text_modified': False, 'plan_validation': 'passed',
+            'source_modified': False, 'text_modified': text_modified, 'plan_validation': 'passed',
             'input_format': 'srt' if srt_path else 'transcript',
             'level': level,
             'timebase': timebase if srt_path else 'source',
@@ -265,6 +273,8 @@ def main(argv=None):
     parser.add_argument('--karaoke-joiner', help='Separator for SRT units (default one space; use empty string for Chinese); model text preserves original separators')
     parser.add_argument('--level', choices=('segment', 'word'), default='segment',
                         help='word requires original word-timestamp transcript; without karaoke mode it makes one editable cue per word')
+    parser.add_argument('--strip-trailing-periods', action='store_true',
+                        help='Strip trailing Chinese full-stop periods (。) from imported captions for commercial styling')
     args = parser.parse_args(argv)
     try:
         editor.emit(execute(args))

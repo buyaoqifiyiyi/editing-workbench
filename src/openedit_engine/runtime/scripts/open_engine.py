@@ -83,10 +83,17 @@ def doctor():
     hf_font = runtime_paths.discover_cjk_font_file()
     hf_browser = runtime_paths.discover_chromium_browser()
     mesh_avatar_info = runtime_paths.discover_mesh_avatar_studio()
+    manim_exe = runtime_paths.discover_manim_cli()
+    latex_info = runtime_paths.discover_latex_tools()
+    df_exe = runtime_paths.discover_deepfilter_cli()
+    sam2_py = runtime_paths.discover_sam2_python()
+    sam2_ckpt = runtime_paths.discover_model('sam2')
+    sam2_ckpt_ok = bool(sam2_ckpt is not None and sam2_ckpt.is_file())
+    acestep_py = runtime_paths.discover_acestep_python()
+    colab_exe = runtime_paths.discover_colab_cli()
+    whisperx_py = runtime_paths.discover_whisperx_python()
 
     return {
-        'status': 'ready' if ready else 'incomplete',
-        'ready': ready,
         'python': core.py(),
         'python_version': sys.version.split()[0],
         'runtime_root': str(core.SKILL_ROOT),
@@ -103,10 +110,40 @@ def doctor():
             'license': 'Apache-2.0',
         },
         'mesh_avatar': mesh_avatar_info,
+        'manim': {
+            'available': manim_exe is not None,
+            'path': str(manim_exe) if manim_exe else None,
+            'latex_available': latex_info['available'],
+            'license': 'MIT',
+        },
+        'deepfilternet': {
+            'available': df_exe is not None,
+            'path': str(df_exe) if df_exe else None,
+            'license': 'MIT / Apache-2.0',
+        },
+        'sam2': {
+            'available': bool(sam2_py and sam2_ckpt_ok),
+            'worker_python': str(sam2_py) if sam2_py else None,
+            'checkpoint': str(sam2_ckpt) if sam2_ckpt_ok else None,
+            'license': 'Apache-2.0 (facebookresearch/sam2)',
+        },
+        'music_gen': {
+            'available_local': acestep_py is not None,
+            'available_colab': colab_exe is not None,
+            'worker_python': str(acestep_py) if acestep_py else None,
+            'license': 'MIT (ACE-Music/ACE-Step-1.5)',
+        },
+        'whisperx': {
+            'available': whisperx_py is not None,
+            'worker_python': str(whisperx_py) if whisperx_py else None,
+            'license': 'BSD-2-Clause (alignment) + CC-BY-4.0 optional pyannote diarization',
+        },
         'local_models': runtime_paths.discover_local_models(),
         'optional_ai_packages': optional,
         'instructions': instructions,
         'warnings': warnings,
+        'status': 'ready' if ready else 'incomplete',
+        'ready': ready,
         'license_profile': 'open_source_only (core); optional tools and weights use their respective licenses',
     }
 
@@ -164,7 +201,7 @@ def capabilities(query=None, live=False):
             'interpolate (rife-ncnn-vulkan Vulkan slow-mo/interpolation & FFmpeg minterpolate + deband)',
             'depth (Video Depth Anything CUDA / Depth Anything V2 ONNX: depth maps, DoF bokeh, ProRes 4444 parallax layers)',
             'shot-search (Google SigLIP 2 ONNX / histogram: offline bilingual CN/EN natural-language video shot search)',
-            'shader-fx (headless ModernGL OpenGL 3.3: 23 GL-Transitions MIT & 28 ISF shaders incl. luma_highlight/luma_shadow/organic_diagonal_wipe/crystal_prism_dissolve/halftone_print/mirror_tile/light_wrap/layer_motion_blur/deep_glow/shutter_motion_blur/duotone_grade/color_pop/neon_strobe/dot_grid_backdrop/echo_chromatic_snap -> MP4 or ProRes 4444 .mov)',
+            'shader-fx (headless ModernGL OpenGL 3.3: 24 GL-Transitions MIT & 30 ISF shaders incl. luma_highlight/luma_shadow/organic_diagonal_wipe/crystal_prism_dissolve/anamorphic_whip/god_rays/glass_refraction/halftone_print/mirror_tile/light_wrap/layer_motion_blur/deep_glow/shutter_motion_blur/duotone_grade/color_pop/neon_strobe/dot_grid_backdrop/echo_chromatic_snap -> MP4 or ProRes 4444 .mov)',
             'auto-reframe (PySceneDetect + OpenCV YuNet face / saliency smooth pan -> editable 9:16 plan)',
             'rough-cut (one-command auto-cut -> faster-whisper -> clip-clamped/karaoke captions)',
             'audio-master (two-pass FFmpeg EBU R128 loudnorm + afir convolution reverb + sidechaincompress + clipping QC)',
@@ -172,10 +209,12 @@ def capabilities(query=None, live=False):
             'motion-analyze (NeuFlow v2 ONNX / OpenCV Farneback active-flow + OpenColorIO 2.6 AgX/ACES/OpenDRT/Oklab-MKL match_reference 3D .cube LUTs)',
             'auto-cut (Silero VAD ONNX + FFmpeg silencedetect rough cut, optional --gpu)',
             'matting (MatAnyone 2 temporal / RVM / BiRefNet / RMBG ONNX -> ProRes 4444 RGBA .mov, optional --gpu/--target-fps/--defringe/--clean-color-holes/--bottom-feather)',
-            'beats / beat-apply (librosa)', 'transcribe (faster-whisper CPU/CUDA)', 'separate (Demucs ONNX CPU/CUDA)',
-            'denoise-audio (FFT)', 'ducking', 'captions / karaoke', 'tracking / tracking-apply (OpenCV CSRT)',
+            'sam2 (Meta SAM 2 Apache-2.0 point/box arbitrary-object video segmentation -> ProRes 4444 RGBA .mov + mask.mp4 + tracking.json)',
+            'music-gen (ACE-Step 1.5 MIT commercial-ready royalty-free music generation via local CUDA venv or Google Colab GPU)',
+            'beats / beat-apply (librosa)', 'transcribe (faster-whisper CPU/CUDA + optional WhisperX --align forced alignment & --diarize speaker labels)', 'separate (Demucs ONNX CPU/CUDA)',
+            'denoise-audio (DeepFilterNet neural speech denoise + FFT fallback)', 'ducking', 'captions / karaoke', 'tracking / tracking-apply (OpenCV CSRT)',
             'reverse', 'practice-compare', 'inspect (--contact-sheet --analyze-framing shot_scale/aesthetic_score/rule_of_thirds_crop/trim_suggestion)', 'reference (editing_rhythm ASL/palette/shot_scale)', 'normalize-media (FFmpeg single & batch VFR/Hi10P -> CFR)',
-            'audit (end-to-end project QA: overlap check, strict decode, EBU R128 loudness QC, visual_qc blowout/black/Oklab continuity/font glyph gate, pacing_qc, motion_qc frozen-span/cut-continuity telemetry, --motion-review 360p/15fps HUD + cut_strips.jpg, beat delta, contact sheet)',
+            'audit (end-to-end project QA: overlap check, strict decode, EBU R128 loudness QC, visual_qc blowout/black/Oklab continuity/font glyph gate, pacing_qc, motion_qc 12fps frozen-span/cut-continuity telemetry, --motion-review 360p/12fps HUD + cut_strips.jpg + 1s/12f review_sheets, beat delta, contact sheet)',
         ],
     }
     if live:

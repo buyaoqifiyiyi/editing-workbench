@@ -71,7 +71,7 @@ def check(root):
 
     # 3. Models catalog & validation guards.
     md = colab_sr.cmd_models(Args())
-    assert 'realesrgan_x4' in md['models'] and 'seedvr2_3b' in md['models']
+    assert 'realesrgan_x4' in md['models'] and 'realesrgan_general_x4v3' in md['models'] and 'seedvr2_3b' in md['models']
     _refuses(lambda: colab_sr.cmd_upscale(Args(
         input=str(src_img), out=str(root / 'bad-mix'), backend='seedvr2', model='realesrgan_x4', dry_run=True
     )))
@@ -85,10 +85,15 @@ def check(root):
     dry_re = colab_sr.cmd_upscale(Args(
         input=str(src_img), out=str(root / 'dry-re'), backend='realesrgan', model='realesrgan_x2', dry_run=True
     ))
+    dry_re_v3 = colab_sr.cmd_upscale(Args(
+        input=str(src_img), out=str(root / 'dry-re-v3'), backend='realesrgan', model='realesrgan_general_x4v3',
+        scale=2.0, dry_run=True
+    ))
     dry_sv = colab_sr.cmd_upscale(Args(
         input=str(src_img), out=str(root / 'dry-sv'), backend='seedvr2', model='seedvr2_3b', dry_run=True
     ))
     assert dry_re['status'] == 'dry_run' and dry_re['gpu'] == 'T4'
+    assert dry_re_v3['status'] == 'dry_run' and dry_re_v3['gpu'] == 'T4' and dry_re_v3['scale'] == 2.0
     assert dry_sv['status'] == 'dry_run' and dry_sv['gpu'] == 'L4'
     checks.append('dry-run resolves preset GPU defaults for both backends')
 

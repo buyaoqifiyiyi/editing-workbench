@@ -567,6 +567,60 @@ vec4 transition(vec2 uv) {
 }
 """,
     },
+    'anamorphic_whip': {
+        'defaults': {
+            'direction': (1.0, 0.0),
+            'strength': 0.30,
+            'flare_intensity': 0.45,
+            'flare_color': (0.45, 0.76, 1.0),
+            'chroma': 0.016,
+        },
+        'glsl': """
+uniform vec2 direction;
+uniform float strength;
+uniform float flare_intensity;
+uniform vec3 flare_color;
+uniform float chroma;
+vec4 transition(vec2 uv) {
+    float p = clamp(progress, 0.0, 1.0);
+    float vel = pow(sin(p * 3.14159265), 1.6);
+    vec2 dir = normalize(direction + vec2(1e-5, 0.0));
+    vec2 step_uv = dir * strength * vel * 0.25;
+    vec3 accA = vec3(0.0);
+    vec3 accB = vec3(0.0);
+    float wsum = 0.0;
+    for (int i = -4; i <= 4; i++) {
+        float fi = float(i) / 4.0;
+        float w = 1.0 - abs(fi) * 0.65;
+        vec2 off = step_uv * fi;
+        vec2 chr = dir * (chroma * vel * (1.0 + abs(fi) * 0.5));
+        float rA = getFromColor(uv + off + chr).r;
+        float gA = getFromColor(uv + off).g;
+        float bA = getFromColor(uv + off - chr).b;
+        accA += vec3(rA, gA, bA) * w;
+        float rB = getToColor(uv - step_uv * 0.45 + off + chr).r;
+        float gB = getToColor(uv - step_uv * 0.45 + off).g;
+        float bB = getToColor(uv - step_uv * 0.45 + off - chr).b;
+        accB += vec3(rB, gB, bB) * w;
+        wsum += w;
+    }
+    vec3 colA = accA / wsum;
+    vec3 colB = accB / wsum;
+    float m = smoothstep(0.28, 0.72, p);
+    vec3 baseCol = mix(colA, colB, m);
+    float streak = 0.0;
+    for (int k = -3; k <= 3; k++) {
+        float fk = float(k) / 3.0;
+        vec2 s_uv = vec2(clamp(uv.x + fk * 0.14 * vel, 0.0, 1.0), uv.y);
+        vec3 s = mix(getFromColor(s_uv).rgb, getToColor(s_uv).rgb, m);
+        float br = max(s.r, max(s.g, s.b));
+        streak += smoothstep(0.55, 0.98, br) * (1.0 - abs(fk) * 0.45);
+    }
+    streak = (streak / 7.0) * flare_intensity * vel;
+    return vec4(clamp(baseCol + flare_color * streak, 0.0, 1.0), 1.0);
+}
+""",
+    },
 }
 
 ISF_PRESETS = {
@@ -1624,6 +1678,92 @@ void main() {
     vec2 rect_uv = uv;
     vec2 mixed = mix(rect_uv, polar_uv, clamp(interpolation, 0.0, 1.0));
     gl_FragColor = IMG_NORM_PIXEL(inputImage, clamp(mixed, 0.0, 1.0));
+}
+""",
+    'god_rays': """/*{
+  "DESCRIPTION": "Screen-space volumetric light scattering (Tyndall / God Rays ISF): radiates directional light beams from lightPos out of bright highlights while preserving source alpha",
+  "INPUTS": [
+    {"NAME": "lightPos", "TYPE": "point2D", "DEFAULT": [0.5, 0.15]},
+    {"NAME": "threshold", "TYPE": "float", "DEFAULT": 0.52, "MIN": 0.0, "MAX": 0.98},
+    {"NAME": "density", "TYPE": "float", "DEFAULT": 0.85, "MIN": 0.1, "MAX": 1.5},
+    {"NAME": "decay", "TYPE": "float", "DEFAULT": 0.93, "MIN": 0.75, "MAX": 0.99},
+    {"NAME": "exposure", "TYPE": "float", "DEFAULT": 0.42, "MIN": 0.0, "MAX": 2.0},
+    {"NAME": "rayColor", "TYPE": "color", "DEFAULT": [1.0, 0.94, 0.82, 1.0]},
+    {"NAME": "samples", "TYPE": "float", "DEFAULT": 24.0, "MIN": 8.0, "MAX": 36.0}
+  ]
+}*/
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec4 orig = IMG_NORM_PIXEL(inputImage, uv);
+    float n_s = clamp(samples, 8.0, 36.0);
+    vec2 delta = (uv - lightPos) * (density / n_s);
+    vec2 tc = uv;
+    float illum_decay = 1.0;
+    vec3 acc = vec3(0.0);
+    for (int i = 0; i < 36; i++) {
+        if (float(i) >= n_s) break;
+        tc -= delta;
+        vec4 s = IMG_NORM_PIXEL(inputImage, clamp(tc, 0.0, 1.0));
+        float br = max(s.r, max(s.g, s.b));
+        float w = smoothstep(threshold, threshold + 0.18, br) * s.a;
+        acc += (s.rgb * w) * illum_decay;
+        illum_decay *= decay;
+    }
+    vec3 rays = (acc / n_s) * exposure * rayColor.rgb;
+    vec3 combined = orig.rgb + rays;
+    float peak = max(combined.r, max(combined.g, combined.b));
+    if (peak > 0.88) {
+        float mapped = 0.88 + (peak - 0.88) / (1.0 + (peak - 0.88) * 1.5);
+        combined *= (mapped / max(peak, 1e-5));
+    }
+    float out_a = clamp(max(orig.a, max(rays.r, max(rays.g, rays.b)) * 0.9), 0.0, 1.0);
+    gl_FragColor = vec4(clamp(combined, 0.0, 1.0), out_a);
+}
+""",
+    'glass_refraction': """/*{
+  "DESCRIPTION": "Architectural fluted & frosted optical glass refraction (ISF): cylindrical rib refraction with chromatic dispersion, frosted blur, and Fresnel specular ridge highlights",
+  "INPUTS": [
+    {"NAME": "flutes", "TYPE": "float", "DEFAULT": 16.0, "MIN": 1.0, "MAX": 64.0},
+    {"NAME": "angle", "TYPE": "float", "DEFAULT": 0.0, "MIN": -90.0, "MAX": 90.0},
+    {"NAME": "refract", "TYPE": "float", "DEFAULT": 0.022, "MIN": 0.0, "MAX": 0.08},
+    {"NAME": "dispersion", "TYPE": "float", "DEFAULT": 0.007, "MIN": 0.0, "MAX": 0.03},
+    {"NAME": "frost", "TYPE": "float", "DEFAULT": 0.22, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "specular", "TYPE": "float", "DEFAULT": 0.26, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "tint", "TYPE": "color", "DEFAULT": [0.88, 0.95, 1.0, 1.0]},
+    {"NAME": "drift", "TYPE": "float", "DEFAULT": 0.12, "MIN": 0.0, "MAX": 2.0}
+  ]
+}*/
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    float rad = radians(angle);
+    vec2 axis = vec2(cos(rad), sin(rad));
+    vec2 ortho = vec2(-axis.y, axis.x);
+    float aspect = RENDERSIZE.x / max(RENDERSIZE.y, 1.0);
+    float coord = dot((uv - 0.5) * vec2(aspect, 1.0), axis);
+    float phase = coord * flutes * 6.2831853 + TIME * drift * 3.14159265;
+    float slope = cos(phase);
+    float ridge = pow(max(0.0, abs(sin(phase))), 6.0);
+    vec2 r_vec = axis / vec2(aspect, 1.0);
+    vec2 disp_uv = r_vec * (refract * slope);
+    vec2 chr_uv = r_vec * (dispersion * slope);
+    vec2 uvR = clamp(uv + disp_uv + chr_uv, 0.0, 1.0);
+    vec2 uvG = clamp(uv + disp_uv, 0.0, 1.0);
+    vec2 uvB = clamp(uv + disp_uv - chr_uv, 0.0, 1.0);
+    vec4 sG = IMG_NORM_PIXEL(inputImage, uvG);
+    float r_ch = IMG_NORM_PIXEL(inputImage, uvR).r;
+    float b_ch = IMG_NORM_PIXEL(inputImage, uvB).b;
+    vec3 sharp = vec3(r_ch, sG.g, b_ch);
+    vec2 blur_d = (vec2(1.0) / max(RENDERSIZE, vec2(1.0))) * (1.0 + frost * 6.5);
+    vec4 b1 = IMG_NORM_PIXEL(inputImage, clamp(uvG + blur_d, 0.0, 1.0));
+    vec4 b2 = IMG_NORM_PIXEL(inputImage, clamp(uvG - blur_d, 0.0, 1.0));
+    vec4 b3 = IMG_NORM_PIXEL(inputImage, clamp(uvG + vec2(blur_d.x, -blur_d.y), 0.0, 1.0));
+    vec4 b4 = IMG_NORM_PIXEL(inputImage, clamp(uvG + vec2(-blur_d.x, blur_d.y), 0.0, 1.0));
+    vec3 frosted = (sharp + b1.rgb + b2.rgb + b3.rgb + b4.rgb) * 0.2;
+    vec3 glass_col = mix(sharp, frosted, clamp(frost, 0.0, 1.0));
+    glass_col = mix(glass_col, glass_col * tint.rgb + tint.rgb * 0.08, 0.28);
+    float a_avg = (sG.a * 2.0 + b1.a + b2.a + b3.a + b4.a) / 6.0;
+    vec3 final_rgb = clamp(glass_col + vec3(ridge * specular) * a_avg, 0.0, 1.0);
+    gl_FragColor = vec4(final_rgb, clamp(sG.a * 0.7 + a_avg * 0.3, 0.0, 1.0));
 }
 """,
 }

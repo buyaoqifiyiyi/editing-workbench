@@ -17,6 +17,7 @@ import runtime_core as core
 
 PRESETS = {
     'streaming': {'target_lufs': -14.0, 'true_peak': -1.0, 'lra': 11.0, 'note': 'Douyin / Bilibili / YouTube streaming'},
+    'streaming_aac': {'target_lufs': -14.0, 'true_peak': -1.8, 'lra': 11.0, 'note': 'Streaming MP4/AAC master with -1.8 dBTP headroom against AAC encoding overshoot'},
     'podcast': {'target_lufs': -16.0, 'true_peak': -1.5, 'lra': 9.0, 'note': 'Voiceover / podcast / spoken word'},
     'broadcast': {'target_lufs': -23.0, 'true_peak': -1.0, 'lra': 7.0, 'note': 'EBU R128 / ITU broadcast standard'},
 }
@@ -532,7 +533,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--input', required=True, help='Local audio or video file with an audio stream')
     parser.add_argument('--out', required=True, help='New output directory for mastered.wav and loudness-report.json')
-    parser.add_argument('--preset', choices=tuple(PRESETS), default='streaming', help='Target preset: streaming (-14 LUFS), podcast (-16 LUFS), broadcast (-23 LUFS)')
+    parser.add_argument('--preset', choices=tuple(PRESETS), default='streaming', help='Target preset: streaming (-14 LUFS), streaming_aac (-14 LUFS / -1.8 dBTP AAC headroom), podcast (-16 LUFS), broadcast (-23 LUFS)')
     parser.add_argument('--target-lufs', type=float, default=None, help='Override target integrated loudness LUFS in [-40, -5]')
     parser.add_argument('--true-peak', type=float, default=None, help='Override maximum true peak dBTP in [-9, 0]')
     parser.add_argument('--lra', type=float, default=None, help='Override loudness range target in [1, 20]')

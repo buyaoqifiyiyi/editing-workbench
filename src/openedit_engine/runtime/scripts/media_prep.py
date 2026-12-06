@@ -363,6 +363,11 @@ def inspect_media(input_path, out_dir, frames=3, max_files=200, *, contact_sheet
                 item_warnings.append('variable_frame_rate')
             if core.is_filmcraft_hi10p(info):
                 item_warnings.append('h264_10bit_hi10p_unsupported_by_filmcraft')
+            if info.get('pix_fmt') == 'yuva444p12le':
+                info['alpha_overlay_warning'] = (
+                    '12-bit ProRes 4444 (yuva444p12le): convert via format=rgba before FFmpeg '
+                    'overlay/crop/pad to avoid 1/4 RGB darkening; direct FilmCraft track compositing is safe.'
+                )
         if item_warnings:
             info['warnings'] = item_warnings
         info['needs_normalization'] = any(

@@ -127,8 +127,62 @@ def check(root):
             'recipe': 'kinetic_ui_title',
             'params': {'theme': 'neon_cyber', 'badge': 'UI', 'title': 'Silky Motion'},
         },
+        'magic_bento_beam': {
+            'name': 'hf_bento_test',
+            'duration': 0.8,
+            'width': 640,
+            'height': 360,
+            'fps': 30,
+            'backend': 'hyperframes',
+            'recipe': 'magic_bento_beam',
+            'params': {
+                'theme': 'neon_cyber', 'title': 'Agent Bento Flow',
+                'nodes': [{'label': 'ASR 锚点', 'highlight': True}, {'label': '光束流转'}],
+            },
+        },
+        'spotlight_reveal': {
+            'name': 'hf_spot_test',
+            'duration': 0.8,
+            'width': 640,
+            'height': 360,
+            'fps': 30,
+            'backend': 'hyperframes',
+            'recipe': 'spotlight_reveal',
+            'params': {'theme': 'cinema_clean', 'title': 'Spotlight Hook', 'subtitle': 'Swing Reveal'},
+        },
+        'candlestick_chart': {
+            'name': 'hf_kline_test',
+            'duration': 0.8,
+            'width': 640,
+            'height': 360,
+            'fps': 30,
+            'backend': 'hyperframes',
+            'recipe': 'candlestick_chart',
+            'params': {
+                'title': '行情拐点演示', 'symbol': 'DEMO',
+                'candles': [
+                    {'label': 'T1', 'open': 10, 'high': 12, 'low': 9, 'close': 11},
+                    {'label': 'T2', 'open': 11, 'high': 13, 'low': 10, 'close': 10.5},
+                    {'label': 'T3', 'open': 10.5, 'high': 14, 'low': 10, 'close': 13.5},
+                    {'label': 'T4', 'open': 13.5, 'high': 15, 'low': 13, 'close': 14.5},
+                ],
+            },
+        },
+        'editorial_collage_card': {
+            'name': 'hf_collage_test',
+            'duration': 0.8,
+            'width': 640,
+            'height': 360,
+            'fps': 30,
+            'backend': 'hyperframes',
+            'recipe': 'editorial_collage_card',
+            'params': {
+                'title': '杂志拼贴特刊', 'kicker': 'EDITION 01',
+                'items': [{'caption': '剪报 01'}, {'caption': '剪报 02'}],
+            },
+        },
     }
-    assert len(hyperframes_backend.list_recipes()) == 10
+    assert len(hyperframes_backend.list_recipes()) == 14
     for name, sp in specs.items():
         validated = hyperframes_backend.validate_overlay_spec(dict(sp), label=name)
         files = hyperframes_backend._build_recipe_files(
@@ -166,6 +220,15 @@ def check(root):
 
         kui_res = hyperframes_backend.build_overlay(specs['kinetic_ui_title'], root / 'out_kui', draft=True)
         assert kui_res['overlay_video']['pix_fmt'] == 'yuva444p12le' and kui_res['overlay_video']['strict_decode'] == 'passed'
+
+        for key in ('magic_bento_beam', 'spotlight_reveal', 'candlestick_chart', 'editorial_collage_card'):
+            rec_res = hyperframes_backend.build_overlay(specs[key], root / f'out_{key}', draft=True)
+            assert rec_res['overlay_video']['pix_fmt'] == 'yuva444p12le', key
+            assert rec_res['overlay_video']['strict_decode'] == 'passed', key
+            with Image.open(rec_res['preview_png']) as rim:
+                rarr = np.array(rim.convert('RGBA'))
+                assert rim.size == (640, 360)
+                assert int(rarr[:, :, 3].max()) > 200, f'{key} must render visible pixels'
 
         # 3. Live moving video inside ui_flow_stage cards must actually advance frames during steady overview dwell.
         ffmpeg = core.tool('ffmpeg')

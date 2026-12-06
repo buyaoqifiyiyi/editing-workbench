@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+"""Optional ACE-Step 1.5 (MIT) commercial-ready music generation via isolated local CUDA venv or Google Colab GPU."""
+import argparse
+import datetime
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+_SRC_DIR = Path(__file__).resolve().parents[3]
+for _p in (str(_SRC_DIR), str(_SCRIPTS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import audio_master
+import colab_sr
+import editor
+import file_hash
+import runtime_core as core
+import runtime_paths
+
+_NO_WIN = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+
+MUSIC_PRESETS = {
+    'tech_launch': {
+        'caption': 'minimal futuristic synth pulse, crisp transient percussion, deep sub bass, clean wide stereo mix, instrumental, 120 bpm',
+        'default_bpm': 120,
+        'default_duration': 30,
+        'description': 'Flagship hardware/SaaS product launch rhythm with clean silence/drop headroom',
+    },
+    'luxury_cinematic': {
+        'caption': 'warm solo cello, resonant dark felt piano, atmospheric cinematic strings, slow emotional crescendo, instrumental, 84 bpm',
+        'default_bpm': 84,
+        'default_duration': 45,
+        'description': 'Luxury brand or heritage film with wide dynamic range',
+    },
+    'upbeat_promo': {
+        'caption': 'uplifting clean electric guitar harmonics, snappy modern pop drums, bright glockenspiel accents, commercial indie groove, instrumental, 118 bpm',
+        'default_bpm': 118,
+        'default_duration': 30,
+        'description': 'Energetic consumer promo or fast commercial cut',
+    },
+    'corporate_warm': {
+        'caption': 'warm acoustic fingerstyle guitar, gentle Rhodes electric piano, soft marimba, steady inspiring kick pulse, instrumental, 108 bpm',
+        'default_bpm': 108,
+        'default_duration': 45,
+        'description': 'Modern corporate/factory showcase without heavy orchestral cliches',
+    },
+    'emotional_piano': {
+        'caption': 'intimate upright felt piano, soft tape warmth, delicate chamber strings sustain, reflective breathing space, instrumental, 76 bpm',
+        'default_bpm': 76,
+        'default_duration': 45,
+        'description': 'Lyrical MV, documentary underscore, or slow reflective arc',
+    },
+    'lo_fi_explainer': {
+        'caption': 'mellow jazz lo-fi electric piano, soft brushed snare groove, warm upright bass, understated clarity behind voiceover, instrumental, 92 bpm',
+        'default_bpm': 92,
+        'default_duration': 30,
+        'description': 'Talking-head / explainer BGM bed that leaves mid-band headroom for voice',
+    },
+}
+
+
+def _strict_decode(media_path):
+    res = subprocess.run(
+        [core.tool('ffmpeg'), '-hide_banner', '-v', 'error', '-xerror', '-i', str(media_path), '-f', 'null', '-'],
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180, creationflags=_NO_WIN,
+    )
+    return 'passed' if res.returncode == 0 else 'failed', (res.stderr or '').strip()
+
+
+def _resolve_caption(prompt, preset, bpm):
+    base = ''
+    if preset:
+        base = MUSIC_PRESETS[preset]['caption']
+    if prompt and prompt.strip():
+        clean = prompt.strip()
+        caption = f'{clean}, {base}' if base else clean
+    elif base:
+        caption = base
+    else:
+        raise ValueError('Specify --prompt or --preset for ACE-Step 1.5 music generation')
+    if bpm is not None:
+        if re.search(r'\b\d+\s*bpm\b', caption, flags=re.IGNORECASE):
+            caption = re.sub(r'\b\d+\s*bpm\b', f'{int(bpm)} bpm', caption, flags=re.IGNORECASE)
+        else:
+            caption = f'{caption}, {int(bpm)} bpm'
+    return caption
+
+
+def _build_local_runner_source():
+    return r"""import json, sys, shutil
+from pathlib import Path
+from acestep.inference import GenerationConfig, GenerationParams, generate_music
+
+spec = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+out_audio = Path(sys.argv[2])
+params_kw = dict(
+    task_type='text2music',
+    caption=spec['caption'],
+    lyrics=spec['lyrics'],
+    duration=float(spec['duration']),
+    inference_steps=int(spec['steps']),
+)
+if spec.get('seed') is not None:
+    params_kw['seed'] = int(spec['seed'])
+params = GenerationParams(**params_kw)
+config = GenerationConfig(dit_model=spec['dit_model'], device='cuda' if spec.get('use_cuda', True) else 'cpu')
+res = generate_music(params=params, config=config)
+gen_path = getattr(res, 'output_path', None) or (res.get('output_path') if isinstance(res, dict) else None)
+if not gen_path or not Path(gen_path).is_file():
+    raise RuntimeError(f'ACE-Step finished without readable output_path: {res}')
+shutil.copy2(gen_path, out_audio)
+print(json.dumps({'status': 'passed', 'raw_output': str(gen_path)}))
+"""
+
+
+def _build_colab_runner_source():
+    return r"""import json, os, shutil, subprocess, sys
+from pathlib import Path
+
+spec = json.loads(Path('/content/acestep_spec.json').read_text(encoding='utf-8'))
+repo = Path('/content/ACE-Step-1.5')
+if not repo.is_dir():
+    subprocess.run(['git', 'clone', '--depth', '1', 'https://github.com/ACE-Music/ACE-Step-1.5.git', str(repo)], check=True)
+try:
+    import acestep  # noqa: F401
+except ImportError:
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-e', str(repo)], check=True)
+
+from acestep.inference import GenerationConfig, GenerationParams, generate_music
+params_kw = dict(
+    task_type='text2music',
+    caption=spec['caption'],
+    lyrics=spec['lyrics'],
+    duration=float(spec['duration']),
+    inference_steps=int(spec['steps']),
+)
+if spec.get('seed') is not None:
+    params_kw['seed'] = int(spec['seed'])
+res = generate_music(
+    params=GenerationParams(**params_kw),
+    config=GenerationConfig(dit_model=spec['dit_model'], device='cuda'),
+)
+gen_path = getattr(res, 'output_path', None) or (res.get('output_path') if isinstance(res, dict) else None)
+if not gen_path or not Path(gen_path).is_file():
+    raise RuntimeError(f'ACE-Step 1.5 produced no audio file: {res}')
+shutil.copy2(gen_path, '/content/acestep_raw.wav')
+print(json.dumps({'status': 'passed', 'raw_output': str(gen_path)}))
+"""
+
+
+def _run_local_generation(acestep_py, spec, raw_audio_path, timeout):
+    with tempfile.TemporaryDirectory(prefix='openedit-acestep-') as tmp_dir:
+        tmp = Path(tmp_dir)
+        spec_json = tmp / 'spec.json'
+        runner_py = tmp / 'run_acestep.py'
+        spec_json.write_text(json.dumps(spec, ensure_ascii=False), encoding='utf-8')
+        runner_py.write_text(_build_local_runner_source(), encoding='utf-8')
+        proc = subprocess.run(
+            [str(acestep_py), str(runner_py), str(spec_json), str(raw_audio_path)],
+            capture_output=True, text=True, encoding='utf-8', errors='replace',
+            timeout=timeout, creationflags=_NO_WIN,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or '').strip()[-1500:]
+            raise RuntimeError(f'ACE-Step 1.5 local inference failed (exit {proc.returncode}): {detail}')
+        return {'backend': 'local', 'python': str(acestep_py)}
+
+
+def _run_colab_generation(cli_path, spec, raw_audio_path, gpu, timeout):
+    env = colab_sr._load_env_overrides()
+    with tempfile.TemporaryDirectory(prefix='openedit-acestep-colab-') as tmp_dir:
+        tmp = Path(tmp_dir)
+        spec_json = tmp / 'acestep_spec.json'
+        remote_py = tmp / 'run_colab_acestep.py'
+        spec_json.write_text(json.dumps(spec, ensure_ascii=False), encoding='utf-8')
+        remote_py.write_text(_build_colab_runner_source(), encoding='utf-8')
+        started = False
+        try:
+            colab_sr._run_colab(cli_path, ['start', '--gpu', gpu], env=env, timeout=180)
+            started = True
+            colab_sr._run_colab(cli_path, ['upload', str(spec_json), '/content/acestep_spec.json'], env=env, timeout=60)
+            colab_sr._run_colab(cli_path, ['run', str(remote_py)], env=env, timeout=timeout)
+            colab_sr._run_colab(cli_path, ['download', '/content/acestep_raw.wav', str(raw_audio_path)], env=env, timeout=180)
+        finally:
+            if started:
+                try:
+                    colab_sr._run_colab(cli_path, ['stop'], env=env, timeout=90, allow_exit_codes=(0, 1))
+                except Exception:
+                    pass
+    return {'backend': 'colab', 'gpu': gpu, 'cli': str(cli_path)}
+
+
+def cmd_status(_args):
+    acestep_py = runtime_paths.discover_acestep_python()
+    vendor_dir = runtime_paths.discover_vendor_dir('ACE-Step-1.5')
+    colab_cli = runtime_paths.discover_colab_cli()
+    return {
+        'status': 'ready' if (acestep_py or colab_cli) else 'unavailable',
+        'available_local': acestep_py is not None,
+        'available_colab': colab_cli is not None,
+        'worker_python': str(acestep_py) if acestep_py else None,
+        'vendor_dir': str(vendor_dir) if vendor_dir else None,
+        'colab_cli': str(colab_cli) if colab_cli else None,
+        'license': 'MIT (ACE-Music/ACE-Step-1.5)',
+        'presets': sorted(MUSIC_PRESETS),
+        'install_hint': (
+            'git clone https://github.com/ACE-Music/ACE-Step-1.5.git "%LOCALAPPDATA%\\OpenEditTools\\vendors\\ACE-Step-1.5" && '
+            'uv venv "%LOCALAPPDATA%\\OpenEditTools\\venvs\\acestep" --python 3.12 && '
+            'uv pip install --python "%LOCALAPPDATA%\\OpenEditTools\\venvs\\acestep\\Scripts\\python.exe" '
+            '-e "%LOCALAPPDATA%\\OpenEditTools\\vendors\\ACE-Step-1.5"'
+        ),
+    }
+
+
+def cmd_presets(_args):
+    return {
+        'status': 'passed',
+        'operation': 'music-gen',
+        'presets': MUSIC_PRESETS,
+        'license': 'MIT (ACE-Music/ACE-Step-1.5)',
+    }
+
+
+def cmd_generate(args):
+    duration = float(core.number(args.duration, 'duration', 10.0, 240.0))
+    bpm = int(core.number(args.bpm, 'bpm', 40, 220)) if args.bpm is not None else None
+    steps = int(core.number(args.steps, 'steps', 4, 100))
+    timeout = int(core.number(args.timeout, 'timeout', 30, 3600))
+    seed = int(args.seed) if args.seed is not None else None
+    caption = _resolve_caption(args.prompt, args.preset, bpm)
+    lyrics = (args.lyrics or '[Instrumental]').strip() or '[Instrumental]'
+
+    out_resolved = runtime_paths.external_directory(args.out, 'out')
+    if not args.dry_run and out_resolved.exists():
+        raise ValueError(f'Output directory already exists; choose a new directory: {out_resolved}')
+
+    local_py = runtime_paths.discover_acestep_python()
+    colab_cli = runtime_paths.discover_colab_cli(args.cli) if args.cli else runtime_paths.discover_colab_cli()
+    if args.backend == 'local':
+        backend = 'local'
+    elif args.backend == 'colab':
+        backend = 'colab'
+    else:
+        backend = 'local' if local_py is not None else ('colab' if colab_cli is not None else 'local')
+
+    spec = {
+        'caption': caption,
+        'lyrics': lyrics,
+        'duration': duration,
+        'steps': steps,
+        'seed': seed,
+        'dit_model': args.dit_model,
+        'use_cuda': True,
+    }
+
+    if args.dry_run:
+        return {
+            'status': 'passed',
+            'dry_run': True,
+            'operation': 'music-gen',
+            'backend': backend,
+            'gpu': args.gpu if backend == 'colab' else 'local',
+            'spec': spec,
+            'master_preset': None if args.master == 'none' else args.master,
+            'local_ready': local_py is not None,
+            'colab_ready': colab_cli is not None,
+            'planned_outputs': {
+                'music_wav': str(out_resolved / 'music.wav'),
+                'provenance': str(out_resolved / 'music.wav.provenance.json'),
+            },
+            'cost_note': (
+                f'Uses user Google Colab {args.gpu} compute units; requires user approval before execution.'
+                if backend == 'colab' else 'Zero cloud cost (local execution).'
+            ),
+            'license': 'MIT (ACE-Music/ACE-Step-1.5)',
+        }
+
+    if backend == 'local' and local_py is None:
+        raise ValueError(
+            'ACE-Step 1.5 local venv was not found; install under %LOCALAPPDATA%\\OpenEditTools\\venvs\\acestep '
+            '(or set OPENEDIT_ACESTEP_PYTHON), or run with --backend colab if google-colab-cli is configured.'
+        )
+    if backend == 'colab' and colab_cli is None:
+        raise ValueError('google-colab-cli was not found for --backend colab; install uv tool google-colab-cli.')
+
+    out_resolved.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='openedit-mgen-', dir=out_resolved.parent) as tmp_dir:
+        tmp = Path(tmp_dir)
+        stage = tmp / 'stage'
+        stage.mkdir()
+        raw_audio = tmp / 'raw_generated.wav'
+
+        if backend == 'local':
+            exec_meta = _run_local_generation(local_py, spec, raw_audio, timeout)
+        else:
+            exec_meta = _run_colab_generation(colab_cli, spec, raw_audio, args.gpu, timeout)
+
+        music_wav = stage / 'music.wav'
+        core.run([
+            core.tool('ffmpeg'), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+            '-i', str(raw_audio), '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', str(music_wav),
+        ], timeout=180)
+
+        master_report = None
+        if args.master != 'none':
+            master_dir = tmp / 'master_tmp'
+            master_report = audio_master.run_audio_master(SimpleNamespace(
+                input=str(music_wav),
+                out=str(master_dir),
+                preset=args.master,
+                target_lufs=None,
+                true_peak=None,
+                lra=None,
+                sample_rate=48000,
+                channels='stereo',
+                reverb_ir=None,
+                reverb_wet=0.18,
+                sidechain=None,
+                measure_only=False,
+            ))
+            shutil.copy2(Path(master_report['output_media']['path']), music_wav)
+
+        dec_status, dec_err = _strict_decode(music_wav)
+        if dec_status != 'passed':
+            raise RuntimeError(f'music.wav strict decode failed: {dec_err}')
+
+        probe_info = core.probe(music_wav)
+        pcm_stats = audio_master.measure_pcm_stats(music_wav)
+        out_sha = file_hash.sha256(music_wav)
+
+        shutil.copytree(stage, out_resolved)
+        final_wav = out_resolved / 'music.wav'
+        prov = {
+            'schema_version': 1,
+            'file': str(final_wav),
+            'sha256': out_sha,
+            'origin': f'ace_step_1_5_{backend}',
+            'source': 'ACE-Music/ACE-Step-1.5',
+            'license': 'MIT',
+            'license_verification': 'agent_review_recorded',
+            'review_note': (
+                f'Generated via ACE-Step 1.5 (MIT, {spec["dit_model"]}, {backend}); '
+                f'caption={caption!r}; clear commercial license under MIT.'
+            ),
+            'created_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }
+        prov_path = out_resolved / 'music.wav.provenance.json'
+        editor.write_json(prov_path, prov)
+
+    report = {
+        'status': 'passed',
+        'operation': 'music-gen',
+        'out': str(out_resolved),
+        'music_wav': str(final_wav),
+        'provenance': str(prov_path),
+        'sha256': out_sha,
+        'duration_s': round(float(probe_info.get('duration') or duration), 3),
+        'sample_rate': 48000,
+        'channels': 2,
+        'strict_decode': dec_status,
+        'pcm_stats': pcm_stats,
+        'master_report': master_report,
+        'execution': exec_meta,
+        'spec': spec,
+        'license': 'MIT (ACE-Music/ACE-Step-1.5)',
+    }
+    editor.write_json(out_resolved / 'music-gen-report.json', report)
+    return report
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest='subcommand', required=True)
+
+    p_st = sub.add_parser('status', help='Probe ACE-Step 1.5 local venv and Colab readiness')
+    p_st.set_defaults(func=cmd_status)
+
+    p_pr = sub.add_parser('presets', help='List commercial-ready BGM style presets')
+    p_pr.set_defaults(func=cmd_presets)
+
+    p_gen = sub.add_parser('generate', help='Generate royalty-free commercial stereo music via ACE-Step 1.5 (MIT)')
+    p_gen.add_argument('--prompt', default=None, help='Music style/mood/instrument description')
+    p_gen.add_argument('--preset', choices=tuple(MUSIC_PRESETS), default=None)
+    p_gen.add_argument('--lyrics', default='[Instrumental]')
+    p_gen.add_argument('--duration', type=float, default=30.0)
+    p_gen.add_argument('--bpm', type=int, default=None)
+    p_gen.add_argument('--seed', type=int, default=None)
+    p_gen.add_argument('--steps', type=int, default=8)
+    p_gen.add_argument('--dit-model', default='acestep-v15-turbo')
+    p_gen.add_argument('--backend', choices=('auto', 'local', 'colab'), default='auto')
+    p_gen.add_argument('--gpu', choices=colab_sr.COLAB_GPUS, default='T4')
+    p_gen.add_argument('--master', choices=('none', *audio_master.PRESETS.keys()), default='none')
+    p_gen.add_argument('--cli', default=None, help='Optional google-colab-cli path')
+    p_gen.add_argument('--out', required=True)
+    p_gen.add_argument('--timeout', type=int, default=900)
+    p_gen.add_argument('--dry-run', action='store_true')
+    p_gen.set_defaults(func=cmd_generate)
+
+    args = parser.parse_args(argv)
+    try:
+        res = args.func(args)
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+        return 0
+    except Exception as exc:
+        print(json.dumps({'status': 'failed', 'error': str(exc)}, ensure_ascii=False, indent=1))
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

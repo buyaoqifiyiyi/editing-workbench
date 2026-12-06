@@ -81,8 +81,8 @@ vec4 transition(vec2 uv) {
     assert c2 == 0 and r2['status'] == 'passed' and r2['preset'] == 'crosszoom', r2
     checks.append(f'transition crosszoom preset rendered {r2["frames"]} frames on {r2["renderer"]}')
 
-    # Lyrical/cinematic GL-Transitions presets: strict decode & A->B endpoint convergence
-    for ly_preset in ('luma_highlight', 'luma_shadow', 'organic_diagonal_wipe', 'crystal_prism_dissolve'):
+    # Lyrical & commercial GL-Transitions presets: strict decode & A->B endpoint convergence
+    for ly_preset in ('luma_highlight', 'luma_shadow', 'organic_diagonal_wipe', 'crystal_prism_dissolve', 'anamorphic_whip'):
         cl, rl = _run_main([
             'transition', '--from', clip_a, '--to', clip_b, '--out', root / f'tr-{ly_preset}',
             '--preset', ly_preset, '--duration', '0.4', '--fps', '30', '--easing', 'linear',
@@ -103,7 +103,7 @@ vec4 transition(vec2 uv) {
         fl_top, fl_bot = frames_l[-1][8, 128, ::-1], frames_l[-1][-8, 128, ::-1]
         assert f0_top[0] > 170 and f0_bot[2] > 170, f'{ly_preset} start failed to hold A: {f0_top} / {f0_bot}'
         assert fl_top[1] > 160 and fl_bot[0] > 170 and fl_bot[1] > 160, f'{ly_preset} end failed to converge B: {fl_top} / {fl_bot}'
-    checks.append('All 4 lyrical transitions (luma_highlight/luma_shadow/organic_diagonal_wipe/crystal_prism_dissolve) passed endpoint convergence & strict_decode')
+    checks.append('All 5 lyrical & anamorphic transitions (luma_highlight/luma_shadow/organic_diagonal_wipe/crystal_prism_dissolve/anamorphic_whip) passed endpoint convergence & strict_decode')
 
     # 2. Built-in ISF effect + vertical orientation check on still image -> mp4
     still = root / 'split.png'
@@ -132,13 +132,17 @@ vec4 transition(vec2 uv) {
         ('deep_glow', still, ['--duration', '0.2', '--fps', '30']),
         ('deep_glow', still, ['--duration', '0.2', '--fps', '30', '--alpha']),
         ('shutter_motion_blur', clip_a, ['--params', '{"shutterAngle": 180.0, "samples": 8}']),
+        ('god_rays', still, ['--duration', '0.2', '--fps', '30']),
+        ('god_rays', still, ['--duration', '0.2', '--fps', '30', '--alpha']),
+        ('glass_refraction', still, ['--duration', '0.2', '--fps', '30']),
+        ('glass_refraction', still, ['--duration', '0.2', '--fps', '30', '--alpha']),
     ):
         tag = f'{p_name}_alpha' if '--alpha' in extra else p_name
         cp, rp = _run_main(['effect', '--input', p_src, '--out', root / f'fx-{tag}', '--preset', p_name, *extra])
         assert cp == 0 and rp['status'] == 'passed' and rp['strict_decode'] == 'passed', rp
         if '--alpha' in extra:
             assert rp['pix_fmt'] == 'yuva444p12le', rp
-    checks.append('All 7 new technical & optical ISF presets (incl. 5-level Mipmap deep_glow + shutter_motion_blur) passed GPU & strict_decode')
+    checks.append('All 9 technical & optical ISF presets (incl. god_rays, glass_refraction, deep_glow + shutter_motion_blur) passed GPU & strict_decode')
 
     # Reference-derived shake presets: handheld_shake (continuous life) and twitch (random jumps, decaying)
     def _frames(path):

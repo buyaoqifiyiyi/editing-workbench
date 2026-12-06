@@ -121,13 +121,22 @@ def check(root):
         '--export', export_mp4, '--motion-review',
     ])
     assert code_mr == 0 and rep_mr['status'] == 'passed', rep_mr
+    assert rep_mr['motion_qc']['sample_fps'] == 12.0, rep_mr['motion_qc']
+    assert rep_mr['motion_review']['video']['fps'] == 12.0, rep_mr['motion_review']['video']
     assert rep_mr['motion_review']['video']['strict_decode'] == 'passed'
     assert Path(rep_mr['motion_review']['video']['path']).is_file()
     strips_p = Path(rep_mr['motion_review']['cut_strips']['path'])
     assert strips_p.is_file()
     with Image.open(strips_p) as sim:
         assert sim.size[0] >= 600 and sim.size[1] >= 120
-    checks.append('--motion-review generated 360p/15fps preview and cut_strips.jpg cleanly')
+    rs = rep_mr['review_sheets']
+    assert rs and rs['fps'] == 12.0 and rs['grid'] == '4x3' and rs['sheet_count'] == 2, rs
+    for sheet_item in rs['sheets']:
+        sp = Path(sheet_item['path'])
+        assert sp.is_file(), sp
+        with Image.open(sp) as shim:
+            assert shim.size[0] >= 600 and shim.size[1] >= 300
+    checks.append('--motion-review generated 360p/12fps preview, cut_strips.jpg, and 1s/12f review_sheets cleanly')
 
     static_plan = root / 'static-plan.json'
     core.write_json(static_plan, {

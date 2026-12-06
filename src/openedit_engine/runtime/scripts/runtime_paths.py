@@ -44,6 +44,7 @@ _MODEL_ENV_VARS = {
     'depth': ('OPENEDIT_DEPTH_MODEL',),
     'depth_video': ('OPENEDIT_DEPTH_VIDEO_MODEL',),
     'siglip2': ('OPENEDIT_SIGLIP2_MODEL',),
+    'sam2': ('OPENEDIT_SAM2_MODEL',),
 }
 
 
@@ -389,6 +390,10 @@ def discover_model(kind, *, include_env=True, prefer_fp16=False):
                 ('tokenizer.json',),
             ),
         )
+    if kind == 'sam2':
+        return _discover_onnx_patterns(
+            root, ('sam2', ''), ('sam2.1_hiera_tiny.pt', 'sam2.1_hiera_small.pt', 'sam2.1_hiera_*.pt', '*sam2*.pt'),
+        )
     if kind == 'matanyone2':
         return _discover_onnx_patterns(
             root, ('matting', 'matanyone2', ''), ('matanyone2*.pth', '*matanyone2*.pth'),
@@ -441,6 +446,8 @@ def model_license_note(kind, path):
         return 'Apache-2.0 (Video Depth Anything Small)'
     if kind == 'siglip2':
         return 'Apache-2.0 (Google SigLIP 2 ONNX)'
+    if kind == 'sam2':
+        return 'Apache-2.0 (Meta SAM 2)'
     if kind == 'matanyone2':
         return 'NTU S-Lab License 1.0 (MatAnyone 2, non-commercial default; commercial use requires author permission)'
     if kind == 'rvm':
@@ -714,4 +721,113 @@ def discover_gflow_cli(explicit=None):
 def discover_colab_cli(explicit=None):
     """Locate optional google-colab-cli executable (explicit path, OPENEDIT_COLAB_CLI, PATH, or uv tool bin)."""
     return _discover_uv_cli('colab', 'OPENEDIT_COLAB_CLI', explicit=explicit)
+
+
+def discover_manim_cli():
+    """Locate optional Manim Community CLI (OPENEDIT_MANIM_CLI, OpenEditTools venv, or PATH)."""
+    explicit = os.environ.get('OPENEDIT_MANIM_CLI', '').strip()
+    if explicit:
+        cand = Path(os.path.expandvars(explicit)).expanduser().resolve()
+        return cand if cand.is_file() else None
+    disabled = os.environ.get('OPENEDIT_NO_AUTO_MODELS', '').strip().lower()
+    if disabled not in ('1', 'true', 'yes'):
+        base = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'OpenEditTools' / 'venvs' / 'manim'
+        for rel in ('Scripts/manim.exe', 'Scripts/manim', 'bin/manim'):
+            cand = base / rel
+            if cand.is_file():
+                return cand.resolve()
+    found = shutil.which('manim')
+    return Path(found).resolve() if found else None
+
+
+def discover_latex_tools():
+    """Probe optional LaTeX + dvisvgm binaries needed only for Manim Tex/MathTex formulas."""
+    latex = shutil.which('latex')
+    xelatex = shutil.which('xelatex')
+    pdflatex = shutil.which('pdflatex')
+    dvisvgm = shutil.which('dvisvgm')
+    return {
+        'available': bool((latex or xelatex or pdflatex) and dvisvgm),
+        'latex': str(Path(latex).resolve()) if latex else None,
+        'xelatex': str(Path(xelatex).resolve()) if xelatex else None,
+        'pdflatex': str(Path(pdflatex).resolve()) if pdflatex else None,
+        'dvisvgm': str(Path(dvisvgm).resolve()) if dvisvgm else None,
+    }
+
+
+def _discover_isolated_venv_python(venv_name, env_var, required_pkg=None):
+    explicit = os.environ.get(env_var, '').strip()
+    if explicit:
+        cand = Path(os.path.expandvars(explicit)).expanduser().resolve()
+        return cand if cand.is_file() else None
+    disabled = os.environ.get('OPENEDIT_NO_AUTO_MODELS', '').strip().lower()
+    if disabled in ('1', 'true', 'yes'):
+        return None
+    base = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'OpenEditTools' / 'venvs' / str(venv_name)
+    for rel in ('Scripts/python.exe', 'bin/python'):
+        cand = base / rel
+        if cand.is_file():
+            if required_pkg:
+                sp_dirs = (base / 'Lib' / 'site-packages', *base.glob('lib/python*/site-packages'))
+                if not any((sp / required_pkg).is_dir() or (sp / f'{required_pkg}.py').is_file() for sp in sp_dirs):
+                    continue
+            return cand.resolve()
+    return None
+
+
+def discover_deepfilter_cli(explicit=None):
+    """Locate DeepFilterNet portable CLI executable (OPENEDIT_DEEPFILTER_CLI, OpenEditTools, or PATH)."""
+    exe_names = ('deep-filter.exe', 'deep-filter') if os.name == 'nt' else ('deep-filter',)
+    for cand_val in (explicit, os.environ.get('OPENEDIT_DEEPFILTER_CLI', '').strip() or None):
+        if cand_val:
+            cand = Path(os.path.expandvars(str(cand_val))).expanduser()
+            if cand.is_file():
+                return cand.resolve()
+    disabled = os.environ.get('OPENEDIT_NO_AUTO_MODELS', '').strip().lower()
+    if disabled not in ('1', 'true', 'yes'):
+        tools_root = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'OpenEditTools'
+        if tools_root.is_dir():
+            for folder in sorted(tools_root.glob('deepfilternet*'), reverse=True):
+                if folder.is_dir():
+                    for exe_name in exe_names:
+                        cand = folder / exe_name
+                        if cand.is_file():
+                            return cand.resolve()
+    for exe_name in exe_names:
+        found = shutil.which(exe_name)
+        if found:
+            return Path(found).resolve()
+    return None
+
+
+def discover_sam2_python():
+    """Locate isolated PyTorch CUDA Python with sam2 installed."""
+    py = _discover_isolated_venv_python('sam2', 'OPENEDIT_SAM2_PYTHON', required_pkg='sam2')
+    if py is not None:
+        return py
+    if os.environ.get('OPENEDIT_NO_AUTO_MODELS', '').strip().lower() not in ('1', 'true', 'yes'):
+        base = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'OpenEditTools' / 'venvs' / 'matanyone2'
+        sp = base / 'Lib' / 'site-packages'
+        for rel in ('Scripts/python.exe', 'bin/python'):
+            cand = base / rel
+            if cand.is_file() and (sp / 'sam2').is_dir():
+                return cand.resolve()
+    return None
+
+
+def discover_acestep_python():
+    """Locate isolated PyTorch CUDA Python with ACE-Step 1.5 installed."""
+    return _discover_isolated_venv_python('acestep', 'OPENEDIT_ACESTEP_PYTHON', required_pkg='acestep')
+
+
+def discover_whisperx_python():
+    """Locate isolated PyTorch CUDA Python with whisperx installed (or current interpreter)."""
+    py = _discover_isolated_venv_python('whisperx', 'OPENEDIT_WHISPERX_PYTHON', required_pkg='whisperx')
+    if py is not None:
+        return py
+    if os.environ.get('OPENEDIT_NO_AUTO_MODELS', '').strip().lower() not in ('1', 'true', 'yes'):
+        import importlib.util
+        if importlib.util.find_spec('whisperx') is not None:
+            return Path(sys.executable).resolve()
+    return None
 

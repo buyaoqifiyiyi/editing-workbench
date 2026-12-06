@@ -29,6 +29,10 @@ RECIPES = (
     'text_matte_dissolve',
     'ui_flow_stage',
     'kinetic_ui_title',
+    'magic_bento_beam',
+    'spotlight_reveal',
+    'candlestick_chart',
+    'editorial_collage_card',
 )
 
 STYLE_THEMES = {
@@ -305,6 +309,19 @@ def _collect_recipe_media(recipe, params):
             })
         elif isinstance(img, str) and img.strip():
             found.append({'slot': 'fill', 'path': img, 'kind': 'image', 'source_in': 0.0})
+    elif recipe == 'editorial_collage_card':
+        for idx, item in enumerate(params.get('items') or []):
+            if not isinstance(item, dict):
+                continue
+            vid = item.get('video')
+            img = item.get('image')
+            if isinstance(vid, str) and vid.strip():
+                found.append({
+                    'slot': f'item_{idx}', 'path': vid, 'kind': 'video',
+                    'source_in': float(item.get('source_in') or 0.0),
+                })
+            elif isinstance(img, str) and img.strip():
+                found.append({'slot': f'item_{idx}', 'path': img, 'kind': 'image', 'source_in': 0.0})
     return found
 
 
@@ -795,6 +812,164 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0D0B16')),
             'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=74.0),
             'font_size': _check_int(p.get('font_size'), f'{label}.params.font_size', 42, 160, default=96),
+        }
+
+    if recipe == 'magic_bento_beam':
+        allowed = {
+            'theme', 'title', 'subtitle', 'badge', 'hub_label', 'hub_badge', 'nodes',
+            'beam_color', 'accent_color', 'secondary_color', 'bg_color', 'bg_opacity',
+        }
+        unknown = set(p) - allowed
+        if unknown:
+            raise ValueError(f'{label}.params unsupported fields for magic_bento_beam: {sorted(unknown)}')
+        nodes_raw = p.get('nodes')
+        if not isinstance(nodes_raw, list) or not (2 <= len(nodes_raw) <= 4):
+            raise ValueError(f'{label}.params.nodes must contain 2..4 node objects')
+        nodes = []
+        for idx, nd in enumerate(nodes_raw):
+            if not isinstance(nd, dict):
+                raise ValueError(f'{label}.params.nodes[{idx}] must be an object')
+            n_unknown = set(nd) - {'label', 'detail', 'tag', 'highlight'}
+            if n_unknown:
+                raise ValueError(f'{label}.params.nodes[{idx}] unsupported fields: {sorted(n_unknown)}')
+            nodes.append({
+                'label': _check_text(nd.get('label'), f'{label}.params.nodes[{idx}].label', 40, required=True),
+                'detail': _check_text(nd.get('detail'), f'{label}.params.nodes[{idx}].detail', 90, default=''),
+                'tag': _check_text(nd.get('tag'), f'{label}.params.nodes[{idx}].tag', 24, default=f'N{idx + 1:02d}'),
+                'highlight': _check_bool(nd.get('highlight'), f'{label}.params.nodes[{idx}].highlight', default=False),
+            })
+        if not any(item['highlight'] for item in nodes):
+            nodes[0]['highlight'] = True
+        accent = _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#38BDF8'))
+        return {
+            'theme': theme_name,
+            'title': _check_text(p.get('title'), f'{label}.params.title', 80, required=True),
+            'subtitle': _check_text(p.get('subtitle'), f'{label}.params.subtitle', 120, default=''),
+            'badge': _check_text(p.get('badge'), f'{label}.params.badge', 32, default='SYSTEM FLOW'),
+            'hub_label': _check_text(p.get('hub_label'), f'{label}.params.hub_label', 40, default='CORE ENGINE'),
+            'hub_badge': _check_text(p.get('hub_badge'), f'{label}.params.hub_badge', 24, default='ACTIVE'),
+            'nodes': nodes,
+            'beam_color': _check_hex(p.get('beam_color'), f'{label}.params.beam_color', accent),
+            'accent_color': accent,
+            'secondary_color': _check_hex(p.get('secondary_color'), f'{label}.params.secondary_color', tkn.get('secondary_color', '#A855F7')),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0B1020')),
+            'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=92.0),
+        }
+
+    if recipe == 'spotlight_reveal':
+        allowed = {
+            'theme', 'title', 'subtitle', 'badge', 'swing_deg',
+            'beam_color', 'accent_color', 'text_color', 'bg_color', 'bg_opacity', 'font_size',
+        }
+        unknown = set(p) - allowed
+        if unknown:
+            raise ValueError(f'{label}.params unsupported fields for spotlight_reveal: {sorted(unknown)}')
+        return {
+            'theme': theme_name,
+            'title': _check_text(p.get('title'), f'{label}.params.title', 80, required=True),
+            'subtitle': _check_text(p.get('subtitle'), f'{label}.params.subtitle', 120, default=''),
+            'badge': _check_text(p.get('badge'), f'{label}.params.badge', 32, default='SPOTLIGHT'),
+            'swing_deg': _check_num(p.get('swing_deg'), f'{label}.params.swing_deg', 5.0, 45.0, default=26.0),
+            'beam_color': _check_hex(p.get('beam_color'), f'{label}.params.beam_color', '#FEF08A'),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#FACC15')),
+            'text_color': _check_hex(p.get('text_color'), f'{label}.params.text_color', tkn.get('highlight_color', '#F8FAFC')),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#050811')),
+            'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=88.0),
+            'font_size': _check_int(p.get('font_size'), f'{label}.params.font_size', 48, 180, default=108),
+        }
+
+    if recipe == 'candlestick_chart':
+        allowed = {
+            'theme', 'title', 'symbol', 'badge', 'candles',
+            'up_color', 'down_color', 'ma_color', 'callout_index', 'callout_label',
+            'bg_color', 'bg_opacity',
+        }
+        unknown = set(p) - allowed
+        if unknown:
+            raise ValueError(f'{label}.params unsupported fields for candlestick_chart: {sorted(unknown)}')
+        candles_raw = p.get('candles')
+        if not isinstance(candles_raw, list) or not (4 <= len(candles_raw) <= 24):
+            raise ValueError(f'{label}.params.candles must contain 4..24 candle objects')
+        candles = []
+        for idx, cd in enumerate(candles_raw):
+            if not isinstance(cd, dict):
+                raise ValueError(f'{label}.params.candles[{idx}] must be an object')
+            c_unknown = set(cd) - {'label', 'open', 'high', 'low', 'close'}
+            if c_unknown:
+                raise ValueError(f'{label}.params.candles[{idx}] unsupported fields: {sorted(c_unknown)}')
+            o_val = _check_num(cd.get('open'), f'{label}.params.candles[{idx}].open', 0.0001, 1e9)
+            h_val = _check_num(cd.get('high'), f'{label}.params.candles[{idx}].high', 0.0001, 1e9)
+            l_val = _check_num(cd.get('low'), f'{label}.params.candles[{idx}].low', 0.0001, 1e9)
+            c_val = _check_num(cd.get('close'), f'{label}.params.candles[{idx}].close', 0.0001, 1e9)
+            if None in (o_val, h_val, l_val, c_val):
+                raise ValueError(f'{label}.params.candles[{idx}] requires open, high, low, close')
+            if l_val > min(o_val, c_val) + 1e-9 or h_val < max(o_val, c_val) - 1e-9:
+                raise ValueError(f'{label}.params.candles[{idx}] has inconsistent OHLC bounds')
+            candles.append({
+                'label': _check_text(cd.get('label'), f'{label}.params.candles[{idx}].label', 20, default=f'T{idx + 1}'),
+                'open': o_val,
+                'high': h_val,
+                'low': l_val,
+                'close': c_val,
+            })
+        callout_idx = _check_int(p.get('callout_index'), f'{label}.params.callout_index', 0, len(candles) - 1, default=None)
+        if callout_idx is None:
+            callout_idx = max(range(len(candles)), key=lambda i: candles[i]['close'])
+        return {
+            'theme': theme_name,
+            'title': _check_text(p.get('title'), f'{label}.params.title', 80, required=True),
+            'symbol': _check_text(p.get('symbol'), f'{label}.params.symbol', 24, default='INDEX'),
+            'badge': _check_text(p.get('badge'), f'{label}.params.badge', 32, default='MARKET DATA'),
+            'candles': candles,
+            'up_color': _check_hex(p.get('up_color'), f'{label}.params.up_color', '#22C55E'),
+            'down_color': _check_hex(p.get('down_color'), f'{label}.params.down_color', '#EF4444'),
+            'ma_color': _check_hex(p.get('ma_color'), f'{label}.params.ma_color', '#38BDF8'),
+            'callout_index': callout_idx,
+            'callout_label': _check_text(p.get('callout_label'), f'{label}.params.callout_label', 40, default='BREAKOUT'),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', '#0B1120'),
+            'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=92.0),
+        }
+
+    if recipe == 'editorial_collage_card':
+        allowed = {
+            'theme', 'title', 'kicker', 'note', 'items',
+            'bg_color', 'paper_color', 'ink_color', 'bg_opacity', 'stop_motion_fps',
+        }
+        unknown = set(p) - allowed
+        if unknown:
+            raise ValueError(f'{label}.params unsupported fields for editorial_collage_card: {sorted(unknown)}')
+        items_raw = p.get('items')
+        if items_raw is None:
+            items_raw = [{'caption': 'CUT 01', 'accent': '#EF4444'}, {'caption': 'CUT 02', 'accent': '#2563EB'}]
+        if not isinstance(items_raw, list) or not (1 <= len(items_raw) <= 3):
+            raise ValueError(f'{label}.params.items must contain 1..3 item objects')
+        items = []
+        for idx, it in enumerate(items_raw):
+            if not isinstance(it, dict):
+                raise ValueError(f'{label}.params.items[{idx}] must be an object')
+            i_unknown = set(it) - {'caption', 'accent', 'image', 'video', 'source_in'}
+            if i_unknown:
+                raise ValueError(f'{label}.params.items[{idx}] unsupported fields: {sorted(i_unknown)}')
+            if it.get('image') is not None and it.get('video') is not None:
+                raise ValueError(f'{label}.params.items[{idx}] cannot specify both image and video')
+            items.append({
+                'caption': _check_text(it.get('caption'), f'{label}.params.items[{idx}].caption', 48, default=f'EXHIBIT {idx + 1:02d}'),
+                'accent': _check_hex(it.get('accent'), f'{label}.params.items[{idx}].accent', ['#EF4444', '#2563EB', '#10B981'][idx % 3]),
+                'image': _check_local_image(it.get('image'), f'{label}.params.items[{idx}].image', base_dir=base_dir),
+                'video': _check_local_video(it.get('video'), f'{label}.params.items[{idx}].video', base_dir=base_dir),
+                'source_in': _check_num(it.get('source_in'), f'{label}.params.items[{idx}].source_in', 0.0, 86400.0, default=0.0),
+            })
+        return {
+            'theme': theme_name,
+            'title': _check_text(p.get('title'), f'{label}.params.title', 80, required=True),
+            'kicker': _check_text(p.get('kicker'), f'{label}.params.kicker', 48, default='EDITORIAL ISSUE'),
+            'note': _check_text(p.get('note'), f'{label}.params.note', 120, default=''),
+            'items': items,
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', '#FACC15'),
+            'paper_color': _check_hex(p.get('paper_color'), f'{label}.params.paper_color', '#FFFDF5'),
+            'ink_color': _check_hex(p.get('ink_color'), f'{label}.params.ink_color', '#111827'),
+            'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=100.0),
+            'stop_motion_fps': _check_int(p.get('stop_motion_fps'), f'{label}.params.stop_motion_fps', 6, 24, default=12),
         }
 
     raise ValueError(f'Unsupported HyperFrames recipe: {recipe}')
@@ -2671,6 +2846,823 @@ def _render_kinetic_ui_title_card(p, *, lw, lh, portrait, duration):
 """
 
 
+def _render_magic_bento_beam_card(p, *, lw, lh, portrait, duration):
+    w, h = int(lw), int(lh)
+    bg_rgba = _hex_to_rgba_css(p['bg_color'], round(p['bg_opacity'] / 100.0, 3))
+    accent = p['accent_color']
+    beam_c = p['beam_color']
+    sec_c = p['secondary_color']
+    nodes = p['nodes']
+    n_count = len(nodes)
+
+    if portrait:
+        pad_x = 64
+        hub_w, hub_h = 460, 176
+        hub_x, hub_y = (w - hub_w) * 0.5, 420.0
+        hub_cx, hub_cy = hub_x + hub_w * 0.5, hub_y + hub_h * 0.5
+        cols = 2
+        gap_x, gap_y = 36, 42
+        node_w = (w - 2 * pad_x - gap_x) * 0.5
+        node_h = 260
+        start_y = 740.0
+        node_boxes = []
+        for idx in range(n_count):
+            r, c = divmod(idx, cols)
+            if n_count == 3 and idx == 2:
+                nx = (w - node_w) * 0.5
+            else:
+                nx = pad_x + c * (node_w + gap_x)
+            ny = start_y + r * (node_h + gap_y)
+            node_boxes.append((nx, ny, node_w, node_h))
+    else:
+        hub_w, hub_h = 340, 220
+        hub_x, hub_y = (w - hub_w) * 0.5, 310.0 + (h - 310.0 - hub_h) * 0.5
+        hub_cx, hub_cy = hub_x + hub_w * 0.5, hub_y + hub_h * 0.5
+        left_count = n_count // 2
+        right_count = n_count - left_count
+        node_w = 470
+        node_h = 200 if max(left_count, right_count) >= 2 else 230
+        gap_y = 48
+        node_boxes = []
+        for idx in range(n_count):
+            if idx < left_count:
+                total_h = left_count * node_h + (left_count - 1) * gap_y
+                y0 = 280.0 + ((h - 320.0) - total_h) * 0.5
+                nx = 96.0
+                ny = y0 + idx * (node_h + gap_y)
+            else:
+                r_idx = idx - left_count
+                total_h = right_count * node_h + (right_count - 1) * gap_y
+                y0 = 280.0 + ((h - 320.0) - total_h) * 0.5
+                nx = w - 96.0 - node_w
+                ny = y0 + r_idx * (node_h + gap_y)
+            node_boxes.append((nx, ny, node_w, node_h))
+
+    paths_svg = []
+    cards_html = []
+    for idx, (nd, (nx, ny, nw, nh)) in enumerate(zip(nodes, node_boxes)):
+        ncx, ncy = nx + nw * 0.5, ny + nh * 0.5
+        if portrait:
+            sx, sy = ncx, ny
+            tx, ty = hub_cx, hub_y + hub_h
+            c1x, c1y = sx, sy - 70
+            c2x, c2y = tx, ty + 70
+        elif ncx < hub_cx:
+            sx, sy = nx + nw, ncy
+            tx, ty = hub_x, hub_cy
+            mx = (sx + tx) * 0.5
+            c1x, c1y = mx, sy
+            c2x, c2y = mx, ty
+        else:
+            sx, sy = nx, ncy
+            tx, ty = hub_x + hub_w, hub_cy
+            mx = (sx + tx) * 0.5
+            c1x, c1y = mx, sy
+            c2x, c2y = mx, ty
+        d_str = f'M {sx:.1f} {sy:.1f} C {c1x:.1f} {c1y:.1f}, {c2x:.1f} {c2y:.1f}, {tx:.1f} {ty:.1f}'
+        paths_svg.append(
+            f'<path d="{d_str}" stroke="rgba(148,163,184,0.22)" stroke-width="3" fill="none" />'
+            f'<path id="beam-{idx}" class="beam-pulse" data-idx="{idx}" d="{d_str}" '
+            f'stroke="{beam_c if idx % 2 == 0 else sec_c}" stroke-width="4.5" stroke-linecap="round" '
+            f'stroke-dasharray="150 1400" fill="none" />'
+            f'<circle cx="{sx:.1f}" cy="{sy:.1f}" r="6" fill="{accent}" />'
+            f'<circle cx="{tx:.1f}" cy="{ty:.1f}" r="6" fill="{beam_c}" />'
+        )
+        hl_cls = ' is-hl' if nd['highlight'] else ''
+        det_html = f'<div class="node-detail">{html_lib.escape(nd["detail"])}</div>' if nd['detail'] else ''
+        cards_html.append(
+            f'<div class="bento-card{hl_cls}" id="node-{idx}" '
+            f'style="left:{nx:.1f}px;top:{ny:.1f}px;width:{nw:.1f}px;height:{nh:.1f}px;">'
+            f'<div class="border-beam"></div>'
+            f'<div class="card-inner">'
+            f'<span class="node-tag">{html_lib.escape(nd["tag"])}</span>'
+            f'<div class="node-title">{html_lib.escape(nd["label"])}</div>'
+            f'{det_html}'
+            f'</div></div>'
+        )
+
+    sub_html = f'<div class="hdr-sub">{html_lib.escape(p["subtitle"])}</div>' if p['subtitle'] else ''
+    cfg = {'duration': float(duration), 'count': n_count}
+
+    return f"""<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width={w}, height={h}" />
+    <script src="../vendor/gsap.min.js"></script>
+    <style>
+      @font-face {{
+        font-family: "OpenEditCJK";
+        src: url("../vendor/cjk.ttf") format("truetype");
+        font-weight: 100 900;
+        font-style: normal;
+      }}
+      * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+      html, body {{
+        width: {w}px; height: {h}px; overflow: hidden;
+        background: transparent !important;
+        font-family: "OpenEditCJK", sans-serif;
+      }}
+      #card-root {{
+        position: relative; width: {w}px; height: {h}px;
+        background: transparent;
+        --beam-angle: 0deg;
+      }}
+      .stage-backdrop {{
+        position: absolute; inset: 0;
+        background: {bg_rgba};
+        pointer-events: none;
+      }}
+      .bg-grid {{
+        position: absolute; inset: 0;
+        background-image: radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px);
+        background-size: 32px 32px;
+        opacity: {0.45 if p['bg_opacity'] > 5 else 0.0};
+        pointer-events: none;
+      }}
+      .hdr {{
+        position: absolute; top: {64 if portrait else 54}px; left: 80px; right: 80px;
+        text-align: center;
+      }}
+      .hdr-badge {{
+        display: inline-block; padding: 6px 18px; border-radius: 999px;
+        background: rgba(15, 23, 42, 0.90); border: 1px solid {accent};
+        color: {accent}; font-size: 16px; font-weight: 800; letter-spacing: 0.14em;
+      }}
+      .hdr-title {{
+        margin-top: 14px; color: #F8FAFC; font-size: {56 if portrait else 52}px;
+        font-weight: 800; line-height: 1.16;
+        text-shadow: 0 4px 20px rgba(0, 0, 0, 0.55);
+      }}
+      .hdr-sub {{
+        margin-top: 10px; color: #CBD5E1; font-size: 24px; font-weight: 500;
+      }}
+      #beam-svg {{
+        position: absolute; inset: 0; width: {w}px; height: {h}px; pointer-events: none;
+      }}
+      .bento-card, .hub-card {{
+        position: absolute; border-radius: 22px; overflow: hidden;
+        background: rgba(15, 23, 42, 0.92);
+        border: 1.5px solid rgba(148, 163, 184, 0.28);
+        box-shadow: 0 20px 50px rgba(2, 6, 23, 0.55);
+      }}
+      .bento-card.is-hl, .hub-card {{
+        border-color: rgba(56, 189, 248, 0.45);
+      }}
+      .border-beam {{
+        display: none; position: absolute; inset: -2px; border-radius: 24px; padding: 2.5px;
+        background: conic-gradient(from var(--beam-angle), transparent 0deg, transparent 255deg, {accent} 305deg, {sec_c} 345deg, transparent 360deg);
+        -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+        -webkit-mask-composite: xor; mask-composite: exclude;
+        pointer-events: none;
+      }}
+      .bento-card.is-hl .border-beam, .hub-card .border-beam {{ display: block; }}
+      .card-inner {{
+        position: relative; z-index: 2; width: 100%; height: 100%;
+        padding: 24px 28px; display: flex; flex-direction: column; justify-content: center;
+      }}
+      .hub-card .card-inner {{ align-items: center; text-align: center; }}
+      .node-tag {{
+        display: inline-block; align-self: flex-start; padding: 4px 12px; border-radius: 999px;
+        background: rgba(30, 41, 59, 0.95); border: 1px solid rgba(148, 163, 184, 0.35);
+        color: {accent}; font-size: 15px; font-weight: 800; letter-spacing: 0.08em;
+      }}
+      .hub-card .node-tag {{ align-self: center; background: {accent}; color: #090D16; border-color: {accent}; }}
+      .node-title {{
+        margin-top: 12px; color: #F8FAFC; font-size: {30 if portrait else 32}px; font-weight: 800; line-height: 1.22;
+      }}
+      .node-detail {{
+        margin-top: 8px; color: #CBD5E1; font-size: 20px; font-weight: 500; line-height: 1.35;
+      }}
+    </style>
+  </head>
+  <body>
+    <div id="card-root" data-composition-id="magic_bento_beam" data-start="0" data-duration="{duration}" data-width="{w}" data-height="{h}">
+      <div class="stage-backdrop"></div>
+      <div class="bg-grid"></div>
+      <div class="hdr" id="hdr">
+        <div class="hdr-badge">{html_lib.escape(p['badge'])}</div>
+        <div class="hdr-title">{html_lib.escape(p['title'])}</div>
+        {sub_html}
+      </div>
+      <svg id="beam-svg" viewBox="0 0 {w} {h}">{''.join(paths_svg)}</svg>
+      <div class="hub-card" id="hub-card" style="left:{hub_x:.1f}px;top:{hub_y:.1f}px;width:{hub_w:.1f}px;height:{hub_h:.1f}px;">
+        <div class="border-beam"></div>
+        <div class="card-inner">
+          <span class="node-tag">{html_lib.escape(p['hub_badge'])}</span>
+          <div class="node-title">{html_lib.escape(p['hub_label'])}</div>
+        </div>
+      </div>
+      {''.join(cards_html)}
+    </div>
+    <script>
+      const cfg = {json.dumps(cfg, ensure_ascii=False)};
+      const rootEl = document.getElementById("card-root");
+      const hubEl = document.getElementById("hub-card");
+      const hdrEl = document.getElementById("hdr");
+      const beams = Array.from(document.querySelectorAll(".beam-pulse"));
+      const nodes = Array.from({{ length: cfg.count }}, (_, i) => document.getElementById("node-" + i));
+
+      function easeOutBack(x) {{
+        const c1 = 1.70158, c3 = c1 + 1;
+        return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+      }}
+
+      function renderProgress(p) {{
+        const fadeOut = p > 0.90 ? Math.max(0.0, 1.0 - (p - 0.90) / 0.10) : 1.0;
+        rootEl.style.opacity = String(fadeOut.toFixed(3));
+        rootEl.style.setProperty("--beam-angle", `${{(p * 720.0).toFixed(1)}}deg`);
+
+        const hIn = Math.min(1.0, p / 0.18);
+        hdrEl.style.opacity = String((0.25 + 0.75 * hIn).toFixed(3));
+        hdrEl.style.transform = `translate3d(0, ${{(1.0 - hIn) * 14}}px, 0)`;
+
+        const hubIn = Math.min(1.0, p / 0.22);
+        const hubScale = 0.88 + 0.12 * easeOutBack(hubIn);
+        hubEl.style.opacity = String((0.2 + 0.8 * hubIn).toFixed(3));
+        hubEl.style.transform = `scale(${{hubScale.toFixed(4)}})`;
+
+        for (let i = 0; i < nodes.length; i++) {{
+          const u = Math.max(0.0, Math.min(1.0, (p - (0.06 + i * 0.06)) / 0.22));
+          const sc = 0.90 + 0.10 * easeOutBack(u);
+          nodes[i].style.opacity = String((0.12 + 0.88 * u).toFixed(3));
+          nodes[i].style.transform = `translate3d(0, ${{(1.0 - u) * 20}}px, 0) scale(${{sc.toFixed(4)}})`;
+        }}
+        for (let i = 0; i < beams.length; i++) {{
+          const offset = 320.0 - ((p * 2.4 + i * 0.18) % 1.0) * 1200.0;
+          beams[i].setAttribute("stroke-dashoffset", offset.toFixed(1));
+        }}
+      }}
+
+      const state = {{ progress: 0 }};
+      const tl = gsap.timeline({{ paused: true }});
+      tl.to(state, {{ progress: 1, duration: cfg.duration, ease: "none", onUpdate: () => renderProgress(state.progress) }}, 0);
+      renderProgress(0);
+      window.__timelines = window.__timelines || {{}};
+      window.__timelines["magic_bento_beam"] = tl;
+    </script>
+  </body>
+</html>
+"""
+
+
+def _render_spotlight_reveal_card(p, *, lw, lh, portrait, duration):
+    w, h = int(lw), int(lh)
+    bg_rgba = _hex_to_rgba_css(p['bg_color'], round(p['bg_opacity'] / 100.0, 3))
+    beam_c = p['beam_color']
+    accent = p['accent_color']
+    text_c = p['text_color']
+    font_sz = min(p['font_size'], int(w * (0.12 if portrait else 0.088)))
+    cx = w * 0.5
+    cone_w = w * (0.86 if portrait else 0.56)
+    cone_top_w = 46.0
+    sub_html = f'<div class="sp-sub" id="sp-sub">{html_lib.escape(p["subtitle"])}</div>' if p['subtitle'] else ''
+    badge_html = f'<div class="sp-badge" id="sp-badge">{html_lib.escape(p["badge"])}</div>' if p['badge'] else ''
+
+    cfg = {'duration': float(duration), 'swingDeg': float(p['swing_deg'])}
+
+    return f"""<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width={w}, height={h}" />
+    <script src="../vendor/gsap.min.js"></script>
+    <style>
+      @font-face {{
+        font-family: "OpenEditCJK";
+        src: url("../vendor/cjk.ttf") format("truetype");
+        font-weight: 100 900;
+        font-style: normal;
+      }}
+      * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+      html, body {{
+        width: {w}px; height: {h}px; overflow: hidden;
+        background: transparent !important;
+        font-family: "OpenEditCJK", sans-serif;
+      }}
+      #card-root {{
+        position: relative; width: {w}px; height: {h}px;
+        background: transparent;
+      }}
+      .stage-backdrop {{
+        position: absolute; inset: 0;
+        background: {bg_rgba};
+        pointer-events: none;
+      }}
+      #spot-svg {{
+        position: absolute; inset: 0; width: {w}px; height: {h}px; pointer-events: none;
+      }}
+      .lockup {{
+        position: absolute; left: 96px; right: 96px; top: 54%; transform: translateY(-50%);
+        display: flex; flex-direction: column; align-items: center; text-align: center;
+      }}
+      .sp-badge {{
+        padding: 7px 20px; border-radius: 999px;
+        background: rgba(15, 23, 42, 0.85); border: 1.5px solid {accent};
+        color: {accent}; font-size: 18px; font-weight: 800; letter-spacing: 0.16em;
+      }}
+      .sp-title {{
+        margin-top: 22px; color: {text_c}; font-size: {font_sz}px; font-weight: 900; line-height: 1.12;
+        letter-spacing: -0.01em;
+      }}
+      .sp-rule {{
+        width: 112px; height: 4px; border-radius: 99px; margin-top: 22px;
+        background: {accent};
+      }}
+      .sp-sub {{
+        margin-top: 18px; color: #E2E8F0; font-size: {max(24, int(font_sz * 0.30))}px;
+        font-weight: 500; line-height: 1.38; max-width: {int(w * 0.72)}px;
+      }}
+    </style>
+  </head>
+  <body>
+    <div id="card-root" data-composition-id="spotlight_reveal" data-start="0" data-duration="{duration}" data-width="{w}" data-height="{h}">
+      <div class="stage-backdrop"></div>
+      <svg id="spot-svg" viewBox="0 0 {w} {h}">
+        <defs>
+          <linearGradient id="cone-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="{beam_c}" stop-opacity="0.62" />
+            <stop offset="58%" stop-color="{beam_c}" stop-opacity="0.24" />
+            <stop offset="100%" stop-color="{beam_c}" stop-opacity="0.0" />
+          </linearGradient>
+          <radialGradient id="floor-glow" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="{beam_c}" stop-opacity="0.30" />
+            <stop offset="100%" stop-color="{beam_c}" stop-opacity="0.0" />
+          </radialGradient>
+        </defs>
+        <ellipse id="spot-pool" cx="{cx:.1f}" cy="{h * 0.56:.1f}" rx="{cone_w * 0.56:.1f}" ry="190" fill="url(#floor-glow)" />
+        <g id="spot-rig" transform="rotate(0 {cx:.1f} 24)">
+          <polygon points="{cx - cone_top_w * 0.5:.1f},24 {cx + cone_top_w * 0.5:.1f},24 {cx + cone_w * 0.5:.1f},{h + 80} {cx - cone_w * 0.5:.1f},{h + 80}" fill="url(#cone-grad)" />
+          <rect x="{cx - 32:.1f}" y="8" width="64" height="22" rx="10" fill="#1E293B" stroke="{accent}" stroke-width="2" />
+        </g>
+      </svg>
+      <div class="lockup" id="lockup">
+        {badge_html}
+        <div class="sp-title" id="sp-title">{html_lib.escape(p['title'])}</div>
+        <div class="sp-rule" id="sp-rule"></div>
+        {sub_html}
+      </div>
+    </div>
+    <script>
+      const cfg = {json.dumps(cfg, ensure_ascii=False)};
+      const rootEl = document.getElementById("card-root");
+      const rigEl = document.getElementById("spot-rig");
+      const poolEl = document.getElementById("spot-pool");
+      const titleEl = document.getElementById("sp-title");
+      const ruleEl = document.getElementById("sp-rule");
+      const badgeEl = document.getElementById("sp-badge");
+      const subEl = document.getElementById("sp-sub");
+
+      function renderProgress(p) {{
+        const fadeOut = p > 0.90 ? Math.max(0.0, 1.0 - (p - 0.90) / 0.10) : 1.0;
+        rootEl.style.opacity = String(fadeOut.toFixed(3));
+
+        const settle = Math.min(1.0, p / 0.62);
+        const angle = cfg.swingDeg * Math.cos(settle * Math.PI * 2.15) * Math.exp(-settle * 2.5) * (1.0 - Math.pow(settle, 3));
+        rigEl.setAttribute("transform", `rotate(${{angle.toFixed(2)}} {cx:.1f} 24)`);
+        const poolShift = -Math.sin(angle * Math.PI / 180.0) * {h * 0.45:.1f};
+        poolEl.setAttribute("cx", ({cx:.1f} + poolShift).toFixed(1));
+
+        const lit = Math.min(1.0, Math.max(0.18, p / 0.44));
+        const glowPx = Math.round(14 + 28 * lit);
+        titleEl.style.opacity = String((0.28 + 0.72 * lit).toFixed(3));
+        titleEl.style.transform = `translate3d(0, ${{(1.0 - lit) * 14}}px, 0) scale(${{(0.95 + 0.05 * lit).toFixed(4)}})`;
+        titleEl.style.textShadow = `0 0 ${{glowPx}}px rgba(250, 204, 21, ${{(0.42 * lit).toFixed(2)}}), 0 6px 24px rgba(0,0,0,0.75)`;
+        ruleEl.style.transform = `scaleX(${{Math.min(1.0, Math.max(0.15, (p - 0.12) / 0.35)).toFixed(3)}})`;
+        if (badgeEl) badgeEl.style.opacity = String(Math.min(1.0, 0.30 + p / 0.30).toFixed(3));
+        if (subEl) {{
+          const su = Math.max(0.0, Math.min(1.0, (p - 0.18) / 0.36));
+          subEl.style.opacity = String((0.15 + 0.85 * su).toFixed(3));
+          subEl.style.transform = `translate3d(0, ${{(1.0 - su) * 12}}px, 0)`;
+        }}
+      }}
+
+      const state = {{ progress: 0 }};
+      const tl = gsap.timeline({{ paused: true }});
+      tl.to(state, {{ progress: 1, duration: cfg.duration, ease: "none", onUpdate: () => renderProgress(state.progress) }}, 0);
+      renderProgress(0);
+      window.__timelines = window.__timelines || {{}};
+      window.__timelines["spotlight_reveal"] = tl;
+    </script>
+  </body>
+</html>
+"""
+
+
+def _render_candlestick_chart_card(p, *, lw, lh, portrait, duration):
+    w, h = int(lw), int(lh)
+    bg_rgba = _hex_to_rgba_css(p['bg_color'], round(p['bg_opacity'] / 100.0, 3))
+    candles = p['candles']
+    n = len(candles)
+    panel_w = w - (96 if portrait else 180)
+    panel_h = h - (240 if portrait else 150)
+    panel_x = (w - panel_w) * 0.5
+    panel_y = (h - panel_h) * 0.5
+
+    plot_w = int(panel_w - 120)
+    plot_h = int(panel_h - 240)
+    pad_l, pad_r, pad_t, pad_b = 84, 30, 30, 56
+    inner_w = max(200, plot_w - pad_l - pad_r)
+    inner_h = max(140, plot_h - pad_t - pad_b)
+
+    low_min = min(c['low'] for c in candles)
+    high_max = max(c['high'] for c in candles)
+    span = max(high_max - low_min, max(1e-4, high_max * 0.05))
+    y_min = low_min - span * 0.08
+    y_max = high_max + span * 0.08
+
+    def y_px(val):
+        return pad_t + (1.0 - (val - y_min) / (y_max - y_min)) * inner_h
+
+    grid_svg = []
+    for g in range(5):
+        frac = g / 4.0
+        gy = pad_t + frac * inner_h
+        g_val = y_max - frac * (y_max - y_min)
+        grid_svg.append(
+            f'<line x1="{pad_l}" y1="{gy:.1f}" x2="{plot_w - pad_r}" y2="{gy:.1f}" '
+            f'stroke="rgba(148,163,184,0.18)" stroke-dasharray="6 6" />'
+            f'<text x="{pad_l - 12}" y="{gy + 5:.1f}" text-anchor="end" fill="#94A3B8" font-size="16">{g_val:.2f}</text>'
+        )
+
+    step = inner_w / n
+    body_w = max(8.0, min(36.0, step * 0.58))
+    label_stride = 1 if n <= 10 else (2 if n <= 18 else 3)
+    candles_svg = []
+    ma_pts = []
+    callout_xy = (0.0, 0.0)
+    for i, c in enumerate(candles):
+        cx = pad_l + step * (i + 0.5)
+        is_up = c['close'] >= c['open']
+        col = p['up_color'] if is_up else p['down_color']
+        y_hi, y_lo = y_px(c['high']), y_px(c['low'])
+        y_op, y_cl = y_px(c['open']), y_px(c['close'])
+        top_b = min(y_op, y_cl)
+        bh = max(4.0, abs(y_op - y_cl))
+        candles_svg.append(
+            f'<g class="candle" id="candle-{i}">'
+            f'<line x1="{cx:.1f}" y1="{y_hi:.1f}" x2="{cx:.1f}" y2="{y_lo:.1f}" stroke="{col}" stroke-width="3" />'
+            f'<rect x="{cx - body_w * 0.5:.1f}" y="{top_b:.1f}" width="{body_w:.1f}" height="{bh:.1f}" rx="3" fill="{col}" />'
+            f'</g>'
+        )
+        if i % label_stride == 0 or i == n - 1:
+            candles_svg.append(
+                f'<text x="{cx:.1f}" y="{plot_h - 14}" text-anchor="middle" fill="#94A3B8" font-size="16">{html_lib.escape(c["label"])}</text>'
+            )
+        win = candles[max(0, i - 2):i + 1]
+        sma = sum(x['close'] for x in win) / len(win)
+        ma_pts.append((cx, y_px(sma)))
+        if i == p['callout_index']:
+            callout_xy = (cx, y_hi)
+
+    ma_path = ' '.join(f'{x:.1f},{y:.1f}' for x, y in ma_pts)
+    ma_len = sum(
+        math.hypot(x1 - x0, y1 - y0) for (x0, y0), (x1, y1) in zip(ma_pts, ma_pts[1:])
+    ) + 20.0
+    first_open = candles[0]['open']
+    last_close = candles[-1]['close']
+    pct = ((last_close - first_open) / first_open) * 100.0
+    pct_col = p['up_color'] if pct >= 0 else p['down_color']
+    callout_c = candles[p['callout_index']]
+
+    cfg = {
+        'duration': float(duration),
+        'count': n,
+        'maLen': round(ma_len, 1),
+        'calloutIdx': int(p['callout_index']),
+        'closes': [c['close'] for c in candles],
+        'firstOpen': float(first_open),
+    }
+
+    return f"""<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width={w}, height={h}" />
+    <script src="../vendor/gsap.min.js"></script>
+    <style>
+      @font-face {{
+        font-family: "OpenEditCJK";
+        src: url("../vendor/cjk.ttf") format("truetype");
+        font-weight: 100 900;
+        font-style: normal;
+      }}
+      * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+      html, body {{
+        width: {w}px; height: {h}px; overflow: hidden;
+        background: transparent !important;
+        font-family: "OpenEditCJK", sans-serif;
+      }}
+      #card-root {{
+        position: relative; width: {w}px; height: {h}px;
+        background: transparent;
+      }}
+      .stage-backdrop {{
+        position: absolute; inset: 0;
+        background: {bg_rgba};
+        pointer-events: none;
+      }}
+      .term-panel {{
+        position: absolute; left: {panel_x:.1f}px; top: {panel_y:.1f}px;
+        width: {panel_w:.1f}px; height: {panel_h:.1f}px;
+        border-radius: 26px; padding: 36px 48px;
+        background: rgba(11, 17, 32, 0.96);
+        border: 1.5px solid rgba(148, 163, 184, 0.28);
+        box-shadow: 0 28px 72px rgba(2, 6, 23, 0.65);
+        display: flex; flex-direction: column; justify-content: space-between;
+      }}
+      .top-bar {{
+        display: flex; justify-content: space-between; align-items: flex-start; gap: 24px;
+      }}
+      .meta-row {{ display: flex; align-items: center; gap: 12px; }}
+      .badge-pill {{
+        padding: 5px 14px; border-radius: 999px;
+        background: rgba(30, 41, 59, 0.95); border: 1px solid {p['ma_color']};
+        color: {p['ma_color']}; font-size: 15px; font-weight: 800; letter-spacing: 0.1em;
+      }}
+      .sym-tag {{ color: #CBD5E1; font-size: 18px; font-weight: 700; letter-spacing: 0.08em; }}
+      .chart-title {{ margin-top: 10px; color: #F8FAFC; font-size: 40px; font-weight: 800; line-height: 1.15; }}
+      .ticker-box {{ text-align: right; }}
+      .ticker-val {{ color: #F8FAFC; font-size: 44px; font-weight: 900; font-variant-numeric: tabular-nums; }}
+      .ticker-pct {{ margin-top: 4px; color: {pct_col}; font-size: 20px; font-weight: 800; }}
+      .plot-wrap {{ position: relative; width: {plot_w}px; height: {plot_h}px; margin: 0 auto; }}
+      .callout-pill {{
+        position: absolute; transform: translate(-50%, -115%);
+        padding: 6px 14px; border-radius: 999px; white-space: nowrap;
+        background: #0F172A; border: 1.5px solid {p['ma_color']};
+        color: #F8FAFC; font-size: 16px; font-weight: 800;
+        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.55);
+      }}
+    </style>
+  </head>
+  <body>
+    <div id="card-root" data-composition-id="candlestick_chart" data-start="0" data-duration="{duration}" data-width="{w}" data-height="{h}">
+      <div class="stage-backdrop"></div>
+      <div class="term-panel" id="term-panel">
+        <div class="top-bar">
+          <div>
+            <div class="meta-row">
+              <span class="badge-pill">{html_lib.escape(p['badge'])}</span>
+              <span class="sym-tag">{html_lib.escape(p['symbol'])}</span>
+            </div>
+            <div class="chart-title">{html_lib.escape(p['title'])}</div>
+          </div>
+          <div class="ticker-box">
+            <div class="ticker-val" id="ticker-val">{last_close:.2f}</div>
+            <div class="ticker-pct" id="ticker-pct">{'+' if pct >= 0 else ''}{pct:.2f}%</div>
+          </div>
+        </div>
+        <div class="plot-wrap">
+          <svg width="{plot_w}" height="{plot_h}" viewBox="0 0 {plot_w} {plot_h}">
+            {''.join(grid_svg)}
+            {''.join(candles_svg)}
+            <polyline id="ma-line" points="{ma_path}" fill="none" stroke="{p['ma_color']}" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="{ma_len:.1f}" stroke-dashoffset="{ma_len:.1f}" />
+          </svg>
+          <div class="callout-pill" id="callout-pill" style="left:{callout_xy[0]:.1f}px;top:{max(38.0, callout_xy[1]):.1f}px;">
+            {html_lib.escape(p['callout_label'])} · {callout_c['close']:.2f}
+          </div>
+        </div>
+      </div>
+    </div>
+    <script>
+      const cfg = {json.dumps(cfg, ensure_ascii=False)};
+      const rootEl = document.getElementById("card-root");
+      const panelEl = document.getElementById("term-panel");
+      const maEl = document.getElementById("ma-line");
+      const calloutEl = document.getElementById("callout-pill");
+      const valEl = document.getElementById("ticker-val");
+      const pctEl = document.getElementById("ticker-pct");
+      const candleEls = Array.from({{ length: cfg.count }}, (_, i) => document.getElementById("candle-" + i));
+
+      function renderProgress(p) {{
+        const fadeOut = p > 0.90 ? Math.max(0.0, 1.0 - (p - 0.90) / 0.10) : 1.0;
+        rootEl.style.opacity = String(fadeOut.toFixed(3));
+        const pIn = Math.min(1.0, p / 0.14);
+        panelEl.style.transform = `translate3d(0, ${{(1.0 - pIn) * 16}}px, 0)`;
+
+        const revealFrac = Math.min(1.0, p / 0.68);
+        const activeFloat = revealFrac * cfg.count;
+        for (let i = 0; i < cfg.count; i++) {{
+          const u = Math.max(0.0, Math.min(1.0, activeFloat - i));
+          candleEls[i].style.opacity = String((0.14 + 0.86 * u).toFixed(3));
+        }}
+        maEl.setAttribute("stroke-dashoffset", ((1.0 - revealFrac) * cfg.maLen).toFixed(1));
+
+        const idxNow = Math.min(cfg.count - 1, Math.max(0, Math.floor(revealFrac * (cfg.count - 1))));
+        const curClose = cfg.closes[idxNow];
+        const curPct = ((curClose - cfg.firstOpen) / cfg.firstOpen) * 100.0;
+        valEl.textContent = curClose.toFixed(2);
+        pctEl.textContent = `${{curPct >= 0 ? "+" : ""}}${{curPct.toFixed(2)}}%`;
+
+        const cTrigger = (cfg.calloutIdx + 0.6) / cfg.count;
+        const cu = Math.max(0.0, Math.min(1.0, (revealFrac - cTrigger) / 0.16));
+        calloutEl.style.opacity = String(cu.toFixed(3));
+        calloutEl.style.transform = `translate(-50%, -115%) scale(${{(0.75 + 0.25 * cu).toFixed(3)}})`;
+      }}
+
+      const state = {{ progress: 0 }};
+      const tl = gsap.timeline({{ paused: true }});
+      tl.to(state, {{ progress: 1, duration: cfg.duration, ease: "none", onUpdate: () => renderProgress(state.progress) }}, 0);
+      renderProgress(0);
+      window.__timelines = window.__timelines || {{}};
+      window.__timelines["candlestick_chart"] = tl;
+    </script>
+  </body>
+</html>
+"""
+
+
+def _render_editorial_collage_card(p, *, lw, lh, portrait, duration, asset_urls):
+    w, h = int(lw), int(lh)
+    bg_rgba = _hex_to_rgba_css(p['bg_color'], round(p['bg_opacity'] / 100.0, 3))
+    paper = p['paper_color']
+    ink = p['ink_color']
+    items = p['items']
+    n = len(items)
+
+    if portrait:
+        card_w = min(740, w - 160) if n == 1 else (min(520, w - 160) if n == 2 else 430)
+        card_h = 540 if n == 1 else (420 if n == 2 else 340)
+        start_y = 390.0
+        gap_y = 42.0
+        boxes = []
+        for idx in range(n):
+            shift_x = (-32 if idx % 2 == 0 else 32) if n >= 2 else 0
+            cx = w * 0.5 + shift_x
+            cy = start_y + idx * (card_h + gap_y) + card_h * 0.5
+            boxes.append((cx - card_w * 0.5, cy - card_h * 0.5, card_w, card_h, -4.5 if idx % 2 == 0 else 3.8))
+    else:
+        gap_x = 64.0
+        card_w = 620.0 if n == 1 else (520.0 if n == 2 else 440.0)
+        card_h = 460.0 if n <= 2 else 420.0
+        total_w = n * card_w + (n - 1) * gap_x
+        x0 = (w - total_w) * 0.5
+        cy = 340.0 + (h - 360.0) * 0.5
+        boxes = []
+        for idx in range(n):
+            rot = (-4.0 if idx % 2 == 0 else 3.5) if n > 1 else -2.0
+            dy = (-14.0 if idx % 2 == 0 else 16.0) if n > 1 else 0.0
+            boxes.append((x0 + idx * (card_w + gap_x), cy - card_h * 0.5 + dy, card_w, card_h, rot))
+
+    cutouts_html = []
+    for idx, (it, (bx, by, bw, bh, rot)) in enumerate(zip(items, boxes)):
+        if it.get('video'):
+            src = html_lib.escape(asset_urls[f'item_{idx}'])
+            media_html = f'<video id="hf-vid-{idx}" src="{src}" data-start="0" data-duration="{duration}" muted playsinline preload="auto"></video>'
+        elif it.get('image'):
+            src = html_lib.escape(asset_urls[f'item_{idx}'])
+            media_html = f'<img src="{src}" alt="" />'
+        else:
+            media_html = (
+                f'<div class="halftone-ph" style="background:{it["accent"]};">'
+                f'<span class="ph-num">#{idx + 1:02d}</span>'
+                f'</div>'
+            )
+        cutouts_html.append(
+            f'<div class="cutout" id="cutout-{idx}" '
+            f'style="left:{bx:.1f}px;top:{by:.1f}px;width:{bw:.1f}px;height:{bh:.1f}px;--rot:{rot}deg;">'
+            f'<div class="tape" style="background:{it["accent"]};"></div>'
+            f'<div class="cut-media">{media_html}</div>'
+            f'<div class="cut-cap">{html_lib.escape(it["caption"])}</div>'
+            f'</div>'
+        )
+
+    note_html = f'<div class="ed-note">{html_lib.escape(p["note"])}</div>' if p['note'] else ''
+    cfg = {'duration': float(duration), 'count': n, 'steps': max(6, int(round(duration * p['stop_motion_fps'])))}
+
+    return f"""<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width={w}, height={h}" />
+    <script src="../vendor/gsap.min.js"></script>
+    <style>
+      @font-face {{
+        font-family: "OpenEditCJK";
+        src: url("../vendor/cjk.ttf") format("truetype");
+        font-weight: 100 900;
+        font-style: normal;
+      }}
+      * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+      html, body {{
+        width: {w}px; height: {h}px; overflow: hidden;
+        background: transparent !important;
+        font-family: "OpenEditCJK", sans-serif;
+      }}
+      #card-root {{
+        position: relative; width: {w}px; height: {h}px;
+        background: transparent;
+      }}
+      .stage-backdrop {{
+        position: absolute; inset: 0;
+        background: {bg_rgba};
+        pointer-events: none;
+      }}
+      .halftone-dots {{
+        position: absolute; inset: 0; pointer-events: none;
+        background-image: radial-gradient(rgba(17, 24, 39, 0.14) 1.6px, transparent 1.6px);
+        background-size: 14px 14px;
+      }}
+      .masthead {{
+        position: absolute; top: {72 if portrait else 58}px; left: 88px; right: 88px;
+        display: flex; flex-direction: column; align-items: center; text-align: center;
+      }}
+      .kicker-pill {{
+        padding: 8px 22px; background: {ink}; color: {paper};
+        font-size: 18px; font-weight: 900; letter-spacing: 0.16em;
+        border: 3px solid {paper}; box-shadow: 5px 5px 0 rgba(17, 24, 39, 0.32);
+      }}
+      .ed-title {{
+        margin-top: 18px; color: {ink}; font-size: {64 if portrait else 58}px;
+        font-weight: 900; line-height: 1.12;
+        background: {paper}; padding: 10px 26px; border: 4px solid {ink};
+        box-shadow: 8px 8px 0 {ink};
+      }}
+      .ed-note {{
+        margin-top: 12px; color: {ink}; font-size: 24px; font-weight: 700;
+        background: rgba(255, 253, 245, 0.92); padding: 4px 16px; border-radius: 6px;
+      }}
+      .cutout {{
+        position: absolute; background: {paper}; padding: 18px 18px 14px 18px;
+        border: 5px solid {ink};
+        box-shadow: 12px 12px 0 rgba(17, 24, 39, 0.90);
+        display: flex; flex-direction: column;
+        transform: rotate(var(--rot));
+      }}
+      .tape {{
+        position: absolute; top: -16px; left: 50%; width: 112px; height: 28px;
+        transform: translateX(-50%) rotate(-2deg);
+        border: 3px solid {ink}; opacity: 0.95;
+      }}
+      .cut-media {{
+        flex: 1; width: 100%; overflow: hidden; border: 3px solid {ink}; background: #1E293B;
+      }}
+      .cut-media img, .cut-media video {{
+        width: 100%; height: 100%; object-fit: cover; filter: contrast(1.08) saturate(0.92); display: block;
+      }}
+      .halftone-ph {{
+        width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+        background-image: radial-gradient(rgba(17, 24, 39, 0.22) 2px, transparent 2px);
+        background-size: 12px 12px;
+      }}
+      .ph-num {{
+        padding: 10px 22px; background: {paper}; color: {ink};
+        border: 4px solid {ink}; font-size: 42px; font-weight: 900;
+      }}
+      .cut-cap {{
+        padding-top: 12px; color: {ink}; font-size: 26px; font-weight: 900;
+        text-align: center; letter-spacing: 0.04em;
+      }}
+    </style>
+  </head>
+  <body>
+    <div id="card-root" data-composition-id="editorial_collage_card" data-start="0" data-duration="{duration}" data-width="{w}" data-height="{h}">
+      <div class="stage-backdrop"></div>
+      <div class="halftone-dots"></div>
+      <div class="masthead" id="masthead">
+        <div class="kicker-pill">{html_lib.escape(p['kicker'])}</div>
+        <div class="ed-title">{html_lib.escape(p['title'])}</div>
+        {note_html}
+      </div>
+      {''.join(cutouts_html)}
+    </div>
+    <script>
+      const cfg = {json.dumps(cfg, ensure_ascii=False)};
+      const rootEl = document.getElementById("card-root");
+      const mastEl = document.getElementById("masthead");
+      const cutEls = Array.from({{ length: cfg.count }}, (_, i) => document.getElementById("cutout-" + i));
+
+      function renderProgress(p) {{
+        const q = Math.floor(p * cfg.steps) / cfg.steps;
+        const fadeOut = p > 0.90 ? Math.max(0.0, 1.0 - (p - 0.90) / 0.10) : 1.0;
+        rootEl.style.opacity = String(fadeOut.toFixed(3));
+
+        const mIn = Math.min(1.0, q / 0.16);
+        mastEl.style.transform = `translate3d(0, ${{(1.0 - mIn) * -18}}px, 0) scale(${{(0.94 + 0.06 * mIn).toFixed(3)}})`;
+
+        for (let i = 0; i < cfg.count; i++) {{
+          const start = 0.08 + i * 0.14;
+          const u = Math.max(0.0, Math.min(1.0, (q - start) / 0.20));
+          const rotMatch = cutEls[i].style.getPropertyValue("--rot") || "0deg";
+          const sc = 0.72 + 0.28 * u;
+          const ty = (1.0 - u) * 38.0;
+          cutEls[i].style.opacity = String((u > 0 ? 1.0 : 0.18).toFixed(2));
+          cutEls[i].style.transform = `translate3d(0, ${{ty.toFixed(1)}}px, 0) rotate(${{rotMatch}}) scale(${{sc.toFixed(3)}})`;
+        }}
+      }}
+
+      const state = {{ progress: 0 }};
+      const tl = gsap.timeline({{ paused: true }});
+      tl.to(state, {{ progress: 1, duration: cfg.duration, ease: "none", onUpdate: () => renderProgress(state.progress) }}, 0);
+      renderProgress(0);
+      window.__timelines = window.__timelines || {{}};
+      window.__timelines["editorial_collage_card"] = tl;
+    </script>
+  </body>
+</html>
+"""
+
+
 def _build_recipe_files(recipe, params, *, width, height, fps, duration):
     scale, lw, lh, portrait = _logical_viewport(width, height)
     index_html = _shell_html(width, height, fps, duration, scale=scale, lw=lw, lh=lh, card_id=recipe)
@@ -2695,6 +3687,14 @@ def _build_recipe_files(recipe, params, *, width, height, fps, duration):
         card_html = _render_ui_flow_stage_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration, asset_urls=asset_urls)
     elif recipe == 'kinetic_ui_title':
         card_html = _render_kinetic_ui_title_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration)
+    elif recipe == 'magic_bento_beam':
+        card_html = _render_magic_bento_beam_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration)
+    elif recipe == 'spotlight_reveal':
+        card_html = _render_spotlight_reveal_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration)
+    elif recipe == 'candlestick_chart':
+        card_html = _render_candlestick_chart_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration)
+    elif recipe == 'editorial_collage_card':
+        card_html = _render_editorial_collage_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration, asset_urls=asset_urls)
     else:
         raise ValueError(f'Unsupported HyperFrames recipe: {recipe}')
     return {'index.html': index_html, 'compositions/card.html': card_html}
