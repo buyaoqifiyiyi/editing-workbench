@@ -1,0 +1,18 @@
+# ACE-Step 1.5 商用免版权配乐生成（`music-gen`，MIT）
+
+面向商业广告、宣传片与口播底乐的原声配乐生成（`ACE-Music/ACE-Step-1.5` 代码与权重均为 MIT 商业友好训练），生成 `48kHz` 立体声 PCM16 `music.wav` 并自动附带 `.provenance.json` MIT 溯源卡，生成后可直接衔接 `music-structure` 抓下行拍/Drop 与 `separate` 拆鼓点做降噪反差。
+
+## 常用指令
+
+```powershell
+# 1. 查看本地 venv 与 Colab 就绪状态，以及 6 套内置商用曲风预设
+openedit music-gen status
+openedit music-gen presets
+
+# 2. 按曲风预设或自定义提示词生成配乐（支持本地 CUDA 或 --backend colab）
+openedit music-gen generate --preset tech_launch --bpm 124 --duration 30 --master streaming_aac --out D:/proj/bgm_v1
+openedit music-gen generate --prompt "warm cinematic cello, gentle felt piano, no drums" --duration 45 --backend colab --out D:/proj/bgm_colab --dry-run
+```
+
+- **内置预设**：`tech_launch`、`luxury_cinematic`、`upbeat_promo`、`corporate_warm`、`emotional_piano`、`lo_fi_explainer`。
+- **费用与隔离边界**：`--backend colab` 会消耗用户 Google Colab 算力并在 `finally` 自动执行 `colab stop` 停机，执行前须先确认授权；本地部署只需按 `music-gen status` 提示装到 `%LOCALAPPDATA%\OpenEditTools\venvs\acestep`。

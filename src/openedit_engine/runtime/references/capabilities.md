@@ -22,7 +22,7 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 - **开源后端**：ArtCraft **EffectCraft**（Rust 内核，MIT/Apache-2.0，明文 `.ecproj` JSON 工程）。
 - **已验证能力**：
   - 覆盖 308 种内置特效、9 种图层样式、形状层/纯色层/文字层（含 `highlights` 区间高亮与 `text_preset` 动画器预设）/外部素材层（支持 `time`/`in`/`out`/`duration` 与 `time_remap`/`timeRemap` 连续变速曲线）/真实 **3D 相机层（`type="camera"` -> `layer.newCamera` + `three_d` Z 轴景深视差 + `motion_blur` 合成运动模糊）**、67 种内置入退场与行为预设、表达式、蒙版、灯光及 AE 风格 JSX 脚本（`effectcraft-exec` 与 `overlays[]` 声明式规范）。
-  - **声明式可复用配方库（`overlays[].recipe`）**：内置 **18 个** 分辨率自适应配方（参考工程文字动画 `kinetic_text`、画线生长 `line_draw`，`title_card`、`lower_third`、`keyword_callout`、`beat_flash`、`cinematic_bars`、`progress_banner`、`chapter_opener`、`pip_card`、`split_screen_frame`、`wipe_transition`、`editorial_card`，以及 5 个素材驱动 Hero 配方 `whip_transition`、`velocity_cut`、`impact_punch`、`parallax_3d_scene`、`hero_ring_cutout`），支持通过少量业务参数一键展开为标准 EffectCraft 多层工程，详见 [纯开源手法映射与配方库](recipes.md)。
+  - **声明式可复用配方库（`overlays[].recipe`）**：内置 **22 个** 分辨率自适应配方（参考工程文字动画 `kinetic_text`、画线生长 `line_draw`，`title_card`、`lower_third`、`keyword_callout`、`beat_flash`、`cinematic_bars`、`progress_banner`、`chapter_opener`、`pip_card`、`split_screen_frame`、`wipe_transition`、`editorial_card`、`frosted_glass_tag`，以及 8 个素材驱动 Hero 配方 `whip_transition`、`velocity_cut`、`impact_punch`、`parallax_3d_scene`、`hero_ring_cutout`、`portal_mirror_composite`、`ghost_clone_echo`、`match_cut_mask_wipe`），支持通过少量业务参数一键展开为标准 EffectCraft 多层工程，详见 [纯开源手法映射与配方库](recipes.md)。
   - **透明通道中间件锁定与内容寻址缓存**：在 1080p 实机验证中，CLI 默认 WebM VP9 导出会丢失 Alpha 通道；**`ProRes 4444 RGBA (.mov, yuva444p12le)`** 已实测保留完整可用 Alpha，并与 RGBA PNG 首尾协同。`render-overlay` 与 `build` 中的 `overlays` 均固定渲染 ProRes 4444 `.mov` 并自动挂载到 FilmCraft 上层视频轨合成；声明式/配方叠层默认按图层内容、画布、素材 SHA-256 与 CLI 指纹缓存在 `%LOCALAPPDATA%\OpenEditEngine\overlay-cache`（支持 `--no-cache` / `--no-overlay-cache` 绕过）。
 
 <a id="hyperframes-data-motion"></a>
@@ -30,7 +30,7 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 
 - **开源后端**：**HyperFrames**（Apache-2.0，无头 Node.js + Chromium 渲染内核；通过 `overlays[].backend: "hyperframes"` 或 `render-overlay --spec` 启用，不替代主时间轴与 EffectCraft）。
 - **已验证能力**：
-  - **10 套内置数据、UI 连续画布与技术流 MG 动画配方（全面支持活视频容器）**：商业数据 4 套（`kpi_bar_chart`、`kpi_counter_banner`、`comparison_table`、`milestone_progress`）、UI 丝滑切换 2 套（`ui_flow_stage` 单画布共享元素 FLIP 展开 + RK4 弹簧物理 + 虚拟相机、`kinetic_ui_title` 错峰三联动标题）与技术流平面 MG 4 套（`viewfinder_hud` 取景器 HUD、`polaroid_grid` 拍立得+避让手绘红圈、`filmstrip_reel` 35mm 胶片卷轴、`text_matte_dissolve` 字体遮罩星尘消散）；其中 `ui_flow_stage`、`polaroid_grid`、`filmstrip_reel`、`text_matte_dissolve` 原生支持传入本地活视频 `video` / `fill_video` + `source_in`（构建期自动预裁并同步为静音 H.264 写入 `<video data-start>`，彻底告别 PPT 静图感），并保留 `image` 向后兼容与共享 `theme` 风格令牌（`editorial_scrapbook` / `neon_cyber` / `cinema_clean`）。
+  - **14 套内置数据、UI 连续画布与技术流 MG 动画配方（全面支持活视频容器）**：商业数据 5 套（`kpi_bar_chart`、`kpi_counter_banner`、`comparison_table`、`milestone_progress`、`candlestick_chart` K 线蜡烛图）、UI 丝滑切换 3 套（`ui_flow_stage` 单画布共享元素 FLIP 展开 + RK4 弹簧物理 + 虚拟相机、`kinetic_ui_title` 错峰三联动标题、`magic_bento_beam` Magic UI 风格 Bento 节点光束流转卡）与技术流平面 MG 6 套（`viewfinder_hud` 取景器 HUD、`polaroid_grid` 拍立得+避让手绘红圈、`filmstrip_reel` 35mm 胶片卷轴、`text_matte_dissolve` 字体遮罩星尘消散、`spotlight_reveal` 摆动聚光灯揭示、`editorial_collage_card` 半调杂志风定格拼贴卡）；其中 `ui_flow_stage`、`polaroid_grid`、`filmstrip_reel`、`text_matte_dissolve`、`editorial_collage_card` 原生支持传入本地活视频 `video` / `fill_video` + `source_in`（构建期自动预裁并同步为静音 H.264 写入 `<video data-start>`，彻底告别 PPT 静图感），并保留 `image` 向后兼容与共享 `theme` 风格令牌（`editorial_scrapbook` / `neon_cyber` / `cinema_clean`）。详见 [商业发布片与动效映射](launch-choreography.md) 与 [半调纸拼贴 B-roll 工作流](collage-broll.md)。
   - **官方全量组件与模块库（`hyperframes-catalog`）**：支持直接检索并安装官方 **448+ Block / Component**（转场、叠层、动效字效、Mock UI/对话/代码、图表地图、WebGL/WebGPU Shader、3D 等）：`openedit hyperframes-catalog --query <词> [--tag <标签>] [--type block|component]` 检索，`openedit hyperframes-catalog --add <名称...> --dir <工程目录> [--vars ...]` 自动脚手架初始化并安装到项目目录，同时自动链接本地 `vendor/gsap.min.js` 与 `vendor/cjk.ttf`，随后即可把 `<工程目录>/index.html` 填进 `overlays[].html`（配合 `backend: "hyperframes"`）直接渲染进 FilmCraft。
   - **自定义 HTML 与完整子目录打包**：支持传入本地 `.html` 项目或内联 HTML/CSS/SVG/GSAP/Three.js 代码与 `--variables` 参数注入；staging 时自动打包 `compositions/`、`blocks/`、`components/`、`assets/`、`vendor/`、`fonts/`、`styles/`、`images/`、`scripts/`、`shaders/`、`lib/` 及同级静态/着色器/配置文件，并在未自带时自动补齐 `vendor/gsap.min.js` 与 `vendor/cjk.ttf`（且 `overlay-cache` 哈希覆盖上述全部子目录）。默认启用纯离线静态检查，自动拦截 `index.html` 与 `compositions/`/`blocks/`/`components/` 内的外部 `http(s)://` 资源（若已安装的 Catalog 模块需从 CDN 加载第三方库且允许联网，可显式设 `allow_network: true` 或改写为本地 `vendor/`）。
   - **严格 Alpha 锁定与质检**：与 EffectCraft 同构导出 **`ProRes 4444 RGBA (.mov, yuva444p12le)`** 直通 FilmCraft 叠加轨，默认先跑 `hyperframes lint --json`（可选 `check: true` 进行布局/WCAG 对比度/首帧空屏检查），并复用内容寻址 `overlay-cache` 与 `ffmpeg -v error -xerror` 严格解码验收。
@@ -55,20 +55,21 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 
 - **图形字幕（`kind="graphic"`）**：通过 `graphics.newText` 在指定视频轨生成可编辑富文本图形层，原生支持 CJK 字体（默认优先检索 `Noto Sans SC` / `Microsoft YaHei` / `SimHei`，亦可通过 `font` 或本地静态 TTF/OTF `font_path` 指定）、描边、阴影、背景条，以及时间轴关键帧（位置/缩放/旋转/不透明度）。
 - **同句多色重点词高亮（`highlights`）**：在同一段文本内通过 `graphics.setCharStyle` 按非重叠半开字符区间 `0 <= start < end <= len(text)` 施加多种 `#RRGGBB` 着色，兼容英文与中文标点。
-- **烧录字幕轨（`kind="subtitle"`）**：通过 `captions.newTrack` + `captions.setStyle` + `captions.add` 写入独立字幕轨（默认 `C1`），并在导出时受 `--no-burn-captions` / `export.burn_captions` 控制烧录或保留软字幕结构。
+- **烧录字幕轨（`kind="subtitle"`）**：通过 `captions.newTrack` + `captions.setStyle` + `captions.add` 写入独立字幕轨（默认 `C1`），并在导出时受 `--no-burn-captions` / `export.burn_captions` 控制烧录或保留软字幕结构；商业字幕可通过 `openedit captions --strip-trailing-periods` 一键清掉句末「。」（且同步接入 `audit.caption_qc` 自动巡检整帧碰撞、残留句号与语速波动）。
 
 <a id="media-prep"></a>
 ## 媒体探测与 VFR 标准化
 
-- `inspect` 与 `reference` 基于 `ffprobe` / `ffmpeg`（已验证至 FFmpeg 9.0.2，使用现代 `-fps_mode vfr` 抽取参考帧与镜头切换候选）探测本地音视频与图片流参数、像素格式 Alpha 通道及 VFR 标志；`inspect` 支持 `--contact-sheet` 一键拼合批量缩略条带总览图，以及 `--analyze-framing` 复用 YuNet 人脸中心/头顶留白与**景别估计**（`shot_scale`: `ECU|CU|MCU|MS|WS`）、清晰度与构图美学综合分（`aesthetic_score`/`sharpness_score`）、三分法裁切推荐（`rule_of_thirds_crop`）、首尾冗余滞留修剪建议（`trim_suggestion`）、帧间硬切检测与底栏硬字幕扫雷；`reference` 同时支持显式 `--detector pyscenedetect`（基于已装 PySceneDetect 0.7.3 `ContentDetector` 提取 `scenes`/`cuts`）并在所有模式额外输出 **`editing_rhythm` 拉片节奏谱**（ASL 平均镜头时长、4 分段速率曲线、Oklab 主色三色板与景别序列）。
+- `inspect` 与 `reference` 基于 `ffprobe` / `ffmpeg`（已验证至 FFmpeg 9.0.2，使用现代 `-fps_mode vfr` 抽取参考帧与镜头切换候选）探测本地音视频与图片流参数、像素格式 Alpha 通道及 VFR 标志；对 `ProRes 4444`（`yuva444p12le`）带透明通道素材额外给出 **`alpha_overlay_warning`** 提示（提醒不可直接喂给 FFmpeg 8-bit `overlay` 滤镜，防直通亮度压暗）；`inspect` 支持 `--contact-sheet` 一键拼合批量缩略条带总览图，以及 `--analyze-framing` 复用 YuNet 人脸中心/头顶留白与**景别估计**（`shot_scale`: `ECU|CU|MCU|MS|WS`）、清晰度与构图美学综合分（`aesthetic_score`/`sharpness_score`）、三分法裁切推荐（`rule_of_thirds_crop`）、首尾冗余滞留修剪建议（`trim_suggestion`）、帧间硬切检测与底栏硬字幕扫雷；`reference` 同时支持显式 `--detector pyscenedetect`（基于已装 PySceneDetect 0.7.3 `ContentDetector` 提取 `scenes`/`cuts`）并在所有模式额外输出 **`editing_rhythm` 拉片节奏谱**（ASL 平均镜头时长、4 分段速率曲线、Oklab 主色三色板与景别序列）。
 - `normalize-media` 将手机录制的可变帧率（VFR）或 10-bit Hi10P 编码转为恒定帧率（CFR）8-bit H.264/AAC 或 ProRes；传入文件夹时自动进入**批量模式**，跳过已合规的 8-bit CFR 素材，仅转换 VFR/Hi10P 异常文件并输出可直接用于 `migrate --map` 的 `path_map` 与 `prepare-report.json`（加 `--force` 强制重编全部文件）。
 - **素材来源核查（`.provenance.json`）**：构建前优先于落盘目录强制检查同目录 sidecar `*.provenance.json`，核对 `license_verification == "agent_review_recorded"`、`review_note` 与实测 `sha256`，校验不通过立即中止生成，并在成果目录写出 `素材来源.md` 与 `素材来源.json`。
 
 <a id="transcription"></a>
-## 离线语音转写（Whisper）
+## 离线语音转写（Whisper / WhisperX）
 
 - 通过 `transcribe` 调用本地 `faster-whisper` 进行离线 ASR 语音识别，输出带段级/词级时间戳的 JSON 或 SRT。
-- **边界**：包内不内置大模型权重，调用方需通过 `--model` 传入本机已下载的 Whisper 权重目录或标识；缺本地权重时在 `checks` 中明确跳过，不冒充通过。
+- **WhisperX 音素强制对齐与说话人区分**：可按需叠加 `--align`（调用隔离环境 `whisperx` 跑 wav2vec2 音素强制对齐，精确修匀逐词起止用于高同步 `词级字幕.srt` 与卡拉 OK）与 `--diarize`（结合 `HF_TOKEN` 环境变量区分多人访谈 `SPEAKER_00` 并写出 `speakers.json`；pyannote 权重受 CC-BY-4.0 与 Hugging Face 条款约束）。
+- **边界**：包内不内置大模型权重，调用方需通过 `--model` 传入本机已下载的 Whisper 权重目录或标识，WhisperX 环境位于 `%LOCALAPPDATA%\OpenEditTools\venvs\whisperx`（或 `OPENEDIT_WHISPERX_PYTHON`）；缺本地权重时在 `checks` 中明确跳过，不冒充通过。
 
 <a id="separation"></a>
 ## 离线人声与伴奏分离（Demucs）
@@ -103,7 +104,7 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 <a id="audio-master"></a>
 ## 音频响度母带、卷积混响与侧链闪避（audio-master）
 
-- `audio-master` 基于 FFmpeg 双遍线性 EBU R128 `loudnorm` 与 PCM16 统计，内置 `streaming`（`-14 LUFS / -1.0 dBTP`）、`podcast`（`-16 LUFS / -1.5 dBTP`）与 `broadcast`（`-23 LUFS / -1.0 dBTP`）预设，输出 `mastered.wav` 与 `loudness-report.json`（含前后积分响度、真峰值、削波采样数与 `--measure-only` 只测不写模式），并随 PCM 体检一并报告 **`stereo_width` 立体声宽、`-35 dBFS` 静音空拍占比 `quiet_ratio_pct` 与 `>3.5kHz` 瞬间脆响尖峰 `hf_transient_spikes`** 辅助排查干播单声道与错配拟音。
+- `audio-master` 基于 FFmpeg 双遍线性 EBU R128 `loudnorm` 与 PCM16 统计，内置 `streaming`（`-14 LUFS / -1.0 dBTP`）、`streaming_aac`（`-14 LUFS / -1.8 dBTP`，为商业 MP4/AAC 重采样预留防过冲削波安全余量）、`podcast`（`-16 LUFS / -1.5 dBTP`）与 `broadcast`（`-23 LUFS / -1.0 dBTP`）预设，输出 `mastered.wav` 与 `loudness-report.json`（含前后积分响度、真峰值、削波采样数与 `--measure-only` 只测不写模式），并随 PCM 体检一并报告 **`stereo_width` 立体声宽、`-35 dBFS` 静音空拍占比 `quiet_ratio_pct` 与 `>3.5kHz` 瞬间脆响尖峰 `hf_transient_spikes`** 辅助排查干播单声道与错配拟音。
 - **卷积空间混响与侧链压低**：支持 `--reverb-ir`（内置程序脉冲 `room` / `hall` / `cathedral` / `tunnel` / `plate` 或本地脉冲响应 `.wav` via FFmpeg `afir`）与 `--reverb-wet`，以及 `--sidechain`（经 FFmpeg `sidechaincompress` 由人声/音效触发自动闪避压低背景音，可配 `--sidechain-threshold`/`--sidechain-ratio`/`--sidechain-attack`/`--sidechain-release`）。若自行接入 OpenAIR 等第三方高校声学脉冲文件，需单文件复核其商用授权（默认仅依赖 MIT/CC0/内置算法合成）。
 
 <a id="music-structure"></a>
@@ -150,8 +151,8 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 ## 无头 ModernGL GPU Shader 转场与 ISF 滤镜（shader-fx）
 
 - 通过 `shader-fx` 在纯无头 **ModernGL OpenGL 3.3 Core**（`create_standalone_context`，绝不弹窗或启动 GUI 桌面）中实时编译与执行行业标准着色器：
-  - `transition`：兼容 MIT **`GL-Transitions`** 协议，内置 **23 种**转场预设：经典 10 套（`directionalwarp`、`crosszoom`、`glitch_memories`、`swirl`、`radial`、`zoom_in_circles`、`wind`、`dreamy_zoom`、`burn`、`chromatic_split`）、AE 参考 9 套（`whip_pan`、`flash_white`、`pixelize`、`ripple`、`noise_dissolve`、`doorway`、`slice_shift`、`circle_iris`、**`venetian_blinds`** 百叶窗条状揭示）及影视抒情 4 套（**`luma_highlight`** 高光亮度蒙版溶入、**`luma_shadow`** 暗影柔和漫入、**`organic_diagonal_wipe`** 分形水雾扰动斜切、**`crystal_prism_dissolve`** 结晶微光颗粒渗透），并支持自定义 `--shader <custom.glsl>` 与 `--params` 参数覆盖。
-  - `effect`：内置 **ISF**（Interactive Shader Format，MIT）JSON 头与 `prevImage` / `nextImage` / `bgImage` 采样器，提供 **28 套** 滤镜预设：`halation_bloom`、`light_leak`、`impact_shake`、`handheld_shake`、`twitch`、`datamosh`、`prism_chromatic`、`film_grain_vignette`、`glitch_scanline`、`radial_zoom_blur`、技术流 5 件套（`duotone_grade`、`color_pop`、`neon_strobe`、`dot_grid_backdrop`、`echo_chromatic_snap`）、**5 级 Mipmap Bloom `deep_glow`**、**时域快门角运动模糊 `shutter_motion_blur`**，以及透明立绘/抠像动势与光学融合两件套：**`layer_motion_blur`**（出入场预乘 Alpha 安全方向模糊）与 **`light_wrap`**（按 `--bg` 底层高亮漫射包裹边缘），以及从参考 AE 工程学来的两件套：**`halftone_print`**（按亮度出旋转印刷网点，`keepColor` 保留原色）与 **`mirror_tile`**（AE 动态拼贴+镜像边缘，缩小/甩镜/抖动不露黑边），以及扫光与镜头光斑两件套：**`light_sweep`**（CC Light Sweep 式单次定向光带扫过，`direction`/`width`/`sharpness` 控制角度与软硬边）与 **`lens_flare`**（Optical Flares 式点光源：核心光晕+水平变形宽荧幕拉丝+沿光轴穿过画面中心的多重鬼影光环），以及实拍抠像两件套：**`chroma_key`**（绿幕/蓝幕色键：YUV 色度距离抠像+自动去绿/蓝边 spill suppression，配合 `--alpha` 直接导出带透明通道的抠像结果）与 **`roughen_edges`**（AE Roughen Edges 式噪声位移毛边轮廓，手撕纸/做旧质感，`rate` > 0 时毛边随时间抖动），以及从参考 AE 工程学来的 **`mesh_warp`**（Puppet Pin / Mesh Warp 式局部网格变形：最多 3 个软边界定位点，每个可关键帧摆姿势，也可叠加持续摆动 `swayAmp`/`swayFreq` 做头发/衣角/耳朵的局部生命感，区别于 wiggle 的整层刚体抖动），以及持续画面扭曲两件套 **`turbulent_displace`** / **`polar_warp`**；支持自定义 `.fs`；加 `--alpha` 直接输出保留透明通道的 **`ProRes 4444` (`yuva444p12le`)** `.mov`（完整支持从 `yuva444p12le` / RGBA 视频直读透明通道）供时间轴叠层使用。若需人物立绘真 Live2D 眨眼/发丝飘动/呼吸动画，请直接调用内置 [`mesh-avatar`](#mesh-avatar)，绝不用整图正弦扭曲替代。
+  - `transition`：兼容 MIT **`GL-Transitions`** 协议，内置 **24 种**转场预设：经典 10 套（`directionalwarp`、`crosszoom`、`glitch_memories`、`swirl`、`radial`、`zoom_in_circles`、`wind`、`dreamy_zoom`、`burn`、`chromatic_split`）、AE/商业参考 10 套（`whip_pan`、`flash_white`、`pixelize`、`ripple`、`noise_dissolve`、`doorway`、`slice_shift`、`circle_iris`、**`venetian_blinds`** 百叶窗条状揭示、**`anamorphic_whip`** 宽银幕光学光斑+色散甩镜）及影视抒情 4 套（**`luma_highlight`** 高光亮度蒙版溶入、**`luma_shadow`** 暗影柔和漫入、**`organic_diagonal_wipe`** 分形水雾扰动斜切、**`crystal_prism_dissolve`** 结晶微光颗粒渗透），并支持自定义 `--shader <custom.glsl>` 与 `--params` 参数覆盖。
+  - `effect`：内置 **ISF**（Interactive Shader Format，MIT）JSON 头与 `prevImage` / `nextImage` / `bgImage` 采样器，提供 **30 套** 滤镜预设：`halation_bloom`、`light_leak`、`impact_shake`、`handheld_shake`、`twitch`、`datamosh`、`prism_chromatic`、`film_grain_vignette`、`glitch_scanline`、`radial_zoom_blur`、技术流 5 件套（`duotone_grade`、`color_pop`、`neon_strobe`、`dot_grid_backdrop`、`echo_chromatic_snap`）、**5 级 Mipmap Bloom `deep_glow`**、**时域快门角运动模糊 `shutter_motion_blur`**，以及透明立绘/抠像动势与光学融合两件套：**`layer_motion_blur`**（出入场预乘 Alpha 安全方向模糊）与 **`light_wrap`**（按 `--bg` 底层高亮漫射包裹边缘），以及高级光学氛围两件套：**`god_rays`**（屏幕空间丁达尔体积光束）与 **`glass_refraction`**（长虹玻璃柱面折射 + 磨砂 + 色散高光），以及从参考 AE 工程学来的两件套：**`halftone_print`**（按亮度出旋转印刷网点，`keepColor` 保留原色）与 **`mirror_tile`**（AE 动态拼贴+镜像边缘，缩小/甩镜/抖动不露黑边），以及扫光与镜头光斑两件套：**`light_sweep`**（CC Light Sweep 式单次定向光带扫过，`direction`/`width`/`sharpness` 控制角度与软硬边）与 **`lens_flare`**（Optical Flares 式点光源：核心光晕+水平变形宽荧幕拉丝+沿光轴穿过画面中心的多重鬼影光环），以及实拍抠像两件套：**`chroma_key`**（绿幕/蓝幕色键：YUV 色度距离抠像+自动去绿/蓝边 spill suppression，配合 `--alpha` 直接导出带透明通道的抠像结果）与 **`roughen_edges`**（AE Roughen Edges 式噪声位移毛边轮廓，手撕纸/做旧质感，`rate` > 0 时毛边随时间抖动），以及从参考 AE 工程学来的 **`mesh_warp`**（Puppet Pin / Mesh Warp 式局部网格变形：最多 3 个软边界定位点，每个可关键帧摆姿势，也可叠加持续摆动 `swayAmp`/`swayFreq` 做头发/衣角/耳朵的局部生命感，区别于 wiggle 的整层刚体抖动），以及持续画面扭曲两件套 **`turbulent_displace`** / **`polar_warp`**；支持自定义 `.fs`；加 `--alpha` 直接输出保留透明通道的 **`ProRes 4444` (`yuva444p12le`)** `.mov`（完整支持从 `yuva444p12le` / RGBA 视频直读透明通道）供时间轴叠层使用。若需人物立绘真 Live2D 眨眼/发丝飘动/呼吸动画，请直接调用内置 [`mesh-avatar`](#mesh-avatar)，绝不用整图正弦扭曲替代。
   - **参考工程抖动两件套**（取自 4 个参考 AE 工程的 Twitch 23 处 / S_Shake 11 处关键帧，可用于片段级 `shader_fx`）：`handheld_shake`（持续手持感：多层平滑噪声驱动位移+轻微滚转，`amplitude` 默认 9px@1080p、`frequency` 2.2、`rotation` 0.35°，自动最小预放大防黑边；对应 S_Shake 低幅 0.2 的持续用法）、`twitch`（Twitch 式随机跳变：按 `rate` 步进随机触发 `chance`，每步叠加位移 `shift`、缩放 `zoomKick`、RGB 分离 `rgbSplit` 与曝光闪 `flash`）。两者都有 `start` + `decay`：`decay=0` 整段持续（对应 7.11 工程 22 个图层强度定在 100），`decay>0` 从 `start` 起二次衰减到 0（对应福利连 Twitch 80→0 用 0.42 秒、S_Shake 0.7→0 用 0.63 秒；卡点冲击推荐 `decay` 0.4–0.65）；`seed` 换随机序列。像素参数按 1080p 写，其它分辨率自动换算。
   - **持续画面扭曲两件套**（区别于转场类一次性 `swirl`/`directionalwarp`，这两者挂在画面上从头到尾持续生效，对应参考工程里湍流置换 6+ 处、极坐标 10 处的用法）：`turbulent_displace`（AE Turbulent Displace 式连续湍流置换：多octave噪声场随 `evolution` 时间演化整屏形变，`amount` 默认 18px@1080p、`scale` 控制噪声颗粒粗细、`complexity` 控制 octave 数，`seed` 换花纹）、`polar_warp`（AE Polar Coordinates 式极坐标映射：`interpolation` 0=原画、1=完全极坐标（鱼眼/小世界隧道效果，视觉极端，仅用于刻意的"小星球"镜头），默认 0.15 做轻微镜头感弧度弯曲，可配 `spin` 做持续旋转、`zoom`/`center` 调范围；两者默认强度都偏克制，大幅调高前先用试验台联系表核对不要把人物挤到无法辨认）。
 
@@ -161,9 +162,9 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 - 通过 `ducking` 读取人声音频（`--vocals`）或语音时间戳 JSON（`--speech-json`），基于实时响度包络门限（`--duck-db`、`--attack`、`--release`、`--floor-margin-db` 等）自动生成 `audio[].keyframes`（要求 `t=0` 起步且源/本地时间严格递增），交由 FilmCraft 编译为 A 轨音频增益关键帧实现背景音乐自动压低。
 
 <a id="offline-denoise"></a>
-## 离线音频降噪（FFT）
+## 离线音频神经降噪（DeepFilterNet / FFT）
 
-- 通过 `denoise-audio` 对本地音频或音轨片段执行频谱 FFT 降噪，输出无损 PCM WAV 供后续剪辑计划引用，显式保留原始噪声基准与增益设置边界。
+- 通过 `denoise-audio` 默认优先调用便携本机 **DeepFilterNet**（`deep-filter.exe`，MIT / Apache-2.0 神经语音降噪，带延迟补偿与可选 `--post-filter` / `--atten-lim-db`）清除空调底噪、风噪与稳态环境声而自然保留人声；支持 `--backend fft` 回退到 FFmpeg 频谱降噪，输出与原声精确等长对齐的 `dry.wav` + `denoised.wav`（48kHz 以外采样率自动安全重采样与严格样本钳位）。
 
 <a id="beat-editing"></a>
 ## 离线节拍检测与按拍切镜
@@ -178,12 +179,13 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 <a id="project-audit"></a>
 ## 端到端项目质检与联系表（audit）
 
-- 通过 `audit --plan <edit-plan.json> --out <新目录> [--export <成片.mp4>] [--build-dir <build目录>] [--beats <music-structure|beats目录>] [--preset streaming|podcast|broadcast] [--contact-sheet] [--visual-qc] [--motion-review] [--inspect-frames] [--dense-step 0.25] [--inspect-max 24] [--font-check <ttf/ttc>]` 对成品交付执行一键自动化审计：
+- 通过 `audit --plan <edit-plan.json> --out <新目录> [--export <成片.mp4>] [--build-dir <build目录>] [--beats <music-structure|beats目录>] [--preset streaming|streaming_aac|podcast|broadcast] [--contact-sheet] [--visual-qc] [--motion-review] [--review-sheets] [--review-fps 12] [--inspect-frames] [--dense-step 0.0833] [--inspect-max 24] [--font-check <ttf/ttc>]` 对成品交付执行一键自动化审计：
   - 主视频轨重复源区间重叠检查（`source_overlaps`）；
+  - **字幕与旁白工程巡检（`caption_qc`）**：自动核查图形字幕按项目帧率四舍五入后是否发生整帧起止碰撞（`frame_collisions`，命中直接触发 `attention` 与 `triage` `major` 级 `graphic_caption_frame_collision`）、残留句末「。」（`trailing_period_count` 提示）及旁白中段语速突变（`pace_outliers`）；
   - 成片及 `build-dir/overlays/*/*.mov` 的全流严格解码核验（`ffmpeg -v error -xerror`）；
   - 双轨响度、真峰值、0 削波采样体检，以及 **`stereo_width` 立体声宽、`-35 dBFS` 静音空拍占比与 `>3.5kHz` 瞬间脆响尖峰提示**（复用 `audio-master` PCM 与 EBU R128 指标）；
   - V1 切点与节拍/Drop 目标的时间偏差统计（中位数/最大值毫秒误差）；
-  - **视觉卫生、AI 原生帧率夹帧扫雷与字体门禁（`visual_qc` / `ai_residue_qc` / `motion_qc` / `--motion-review` / `--inspect-frames`）**：在提供 `--export` 时自动运行原生帧率 `ai_residue_qc`（复用 `media-qc --ai-residue` 检出 **1–2 帧 AI 残帧尖峰、`24→30fps` 复制残帧、内部 AI 切点混合过渡帧、半黑边缘坏帧与首尾起幅/尾帧冻屏安全入出点**），按异常时间点或 `--dense-step` 步长导出 **`inspect_frames/` 原分辨率 1:1 PNG 单帧**，并输出 `REV-15` 四级 **`triage` 处置建议（`trim` / `post_fix` / `keep` / `regenerate`）**；在生成 `qc_contact_sheet.jpg` 或传入 `--visual-qc` 时顺带抽检高亮过曝占比（`>= 35%` 亮斑告警）、全黑死帧（`>= 95%` 黑帧告警）、相邻采样帧 Oklab 跳变（`max_adjacent_oklab_delta`），并用本地 TTF/TTC `cmap` 校验 `captions`/`overlays` 全字符覆盖率拦截 `[?]` 豆腐块；同时采样计算 `motion_qc`（`dynamic_ratio` 活跃运动占比、连续 `>= 0.8s` 静态冻屏 `frozen_segments` 告警、V1 切点前后运动能量 `cut_continuity`）；加 `--motion-review` 可额外输出带时间码 HUD 的轻量 **`motion_review.mp4`**（360p/15fps）与 V1 切点前后 `±120ms` 四联爆裂条带 **`cut_strips.jpg`** 用于高速动态审片；
+  - **视觉卫生、AI 原生帧率夹帧扫雷与字体门禁（`visual_qc` / `ai_residue_qc` / `motion_qc` / `--motion-review` / `--review-sheets` / `--inspect-frames`）**：在提供 `--export` 时自动运行原生帧率 `ai_residue_qc`（复用 `media-qc --ai-residue` 检出 **1–2 帧 AI 残帧尖峰、`24→30fps` 复制残帧、内部 AI 切点混合过渡帧、半黑边缘坏帧与首尾起幅/尾帧冻屏安全入出点**），按异常时间点或 `--dense-step`（最小支持 `0.05s`，即 `0.0833s` = `12fps`）导出 **`inspect_frames/` 原分辨率 1:1 PNG 单帧**（上限 `360`），并输出 `REV-15` 四级 **`triage` 处置建议（`trim` / `post_fix` / `keep` / `regenerate`）**；在生成 `qc_contact_sheet.jpg` 或传入 `--visual-qc` 时顺带抽检高亮过曝占比（`>= 35%` 亮斑告警）、全黑死帧（`>= 95%` 黑帧告警）、相邻采样帧 Oklab 跳变（`max_adjacent_oklab_delta`），并用本地 TTF/TTC `cmap` 校验 `captions`/`overlays` 全字符覆盖率拦截 `[?]` 豆腐块；同时按默认 **`12fps`**（可用 `--review-fps` 在 `[1, 30]` 调节）计算 `motion_qc`（`dynamic_ratio` 活跃运动占比、连续 `>= 0.8s` 静态冻屏 `frozen_segments` 告警、V1 切点前后运动能量 `cut_continuity`）；加 `--review-sheets` 或 `--motion-review` 自动生成 **1s/12帧（每 1 秒 1 张 4×3）逐秒审片拼图 `review_sheets/sec_NNN.jpg`**，`--motion-review` 同时输出带时间码 HUD 的轻量 **`motion_review.mp4`**（360p/12fps）与 V1 切点前后 `±120ms` 四联爆裂条带 **`cut_strips.jpg`** 用于高速动态审片；
   - 优先覆盖 V1 切点的 `qc_contact_sheet.jpg` 拼图联系表。
 - **边界**：`audit` 的 `status == "passed"` 仅证明技术数据与指标达标，`continuous_audiovisual_review` 始终标为 `"unverified"`，不替代人类连续看片审美确认。
 
@@ -219,6 +221,22 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 
 - 通过 `openedit colab-3d`（MCP `start_job(operation="colab-3d", ...)`）调用本机已授权的 **`google-colab-cli`**，完成“单主体参考图 → 1:1 几何外壳（`Hunyuan3D-2mini` `.glb`）→ Blender 4.2 Cycles + Poly Haven CC0 棚拍柔光 HDRI 光追渲染（`preview` / `turntable` / `custom`）”闭环。
 - **内置一致性与防漏费守卫**：自动绕开 Colab Python 3.13 的 `hf-xet` 下载死锁并 `--no-deps` 锁死兼容依赖与重启内核；使用 `Is Camera Ray` 隔离开相机纯黑/纯白背板与 360° 棚拍 HDRI 反射、`max_span` 归一化与 `Smooth(0.50, 18)` 消阶梯；全部临时会话在 `finally` 中强制执行 `colab stop` 并写入 `.provenance.json`，视频自动严格解码与可选 `--normalize`。详见 [Google Colab 云端 3D 渲染指南](colab-3d.md)。
+
+<a id="manim-animation"></a>
+## Manim 数学、公式与算法动画（manim，可选）
+
+- 通过 `openedit manim status / render`（MCP `start_job(operation="manim", ...)`）按需调用开源 **Manim Community**（MIT），将数学公式推导、坐标系函数演化、几何证明与算法图解脚本渲染为锁定 **`ProRes 4444 RGBA`（`yuva444p12le`）** 透明叠层（默认 `--transparent`）或 8-bit CFR MP4（`--no-transparent`），直接导入 FilmCraft 主轨/叠加轨。
+- **安全与可选 LaTeX 边界**：执行前先用 `ast` 静态核对 `Scene` 类存在并检查是否使用 `Tex`/`MathTex`；纯 `Text`/`Axes`/`NumberPlane`/`Graph`/`Transform` 场景无需安装 LaTeX 即可运行，仅公式排版需要本机 PATH 上的 `latex` + `dvisvgm`。详见 [Manim 数学与算法动画指南](manim.md)。
+
+<a id="sam2-segmentation"></a>
+## SAM 2 任意物体视频分割与追踪（sam2，可选）
+
+- 通过 `openedit sam2 status / segment`（MCP `start_job(operation="sam2", ...)`）按需调用 **Meta SAM 2**（Apache-2.0），只需传入 `--points "x,y:1"` 或 `--box X Y W H` 即可在遮挡/旋转下整段锁定任意产品、瓶身、局部道具，输出带直通道 Alpha 的 `ProRes 4444` `foreground.mov`、`mask.mp4`、`preview_overlay.png` 与兼容 `tracking-apply` 的质心轨迹 `tracking.json`。详见 [SAM 2 指南](sam2.md)。
+
+<a id="music-gen"></a>
+## ACE-Step 1.5 商用免版权配乐生成（music-gen，可选）
+
+- 通过 `openedit music-gen status / presets / generate`（MCP `start_job(operation="music-gen", ...)`）调用 **ACE-Step 1.5**（MIT 商业合规训练）按风格预设（`tech_launch`/`luxury_cinematic`/`upbeat_promo`/`corporate_warm`/`emotional_piano`/`lo_fi_explainer`）或自定义提示词/歌词生成 `48kHz` 立体声 `music.wav` + MIT `.provenance.json`（支持本地隔离 CUDA venv 或 `--backend colab` 自动停机渲染）。详见 [ACE-Step 1.5 配乐指南](music-gen.md)。
 
 ## 其他扩展能力与验收边界
 

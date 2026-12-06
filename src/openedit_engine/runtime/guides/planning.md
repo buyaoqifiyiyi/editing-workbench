@@ -1,21 +1,31 @@
 ---
 name: editing-planner
-description: 贯穿选段、表达主张、声画组织、镜头连接、技法取舍与短段修订的纯开源剪辑创作决策层。方向未定时提供简短建议；已有脚本、参考或明确方向时直接落实，局部修改只重审受影响部分。
+description: 贯穿选段、表达主张、声画组织、镜头连接、技法取舍与短段修订的纯开源剪辑创作决策层。开工只读与当前题材匹配的 1–2 篇专题，局部修改只重审受影响部分。
 ---
 
 # 剪辑创作决策层
 
-本层负责把实际素材变成有依据的创作决定，在制作与修订中持续使用；[开源剪辑步骤](editing.md) 将这些决定映射到 **OpenEdit Engine** 的纯开源可编辑操作。对用户保持简短方向与关键取舍；详细源时码、连接依据、取舍和修订留在项目分析、`creative-brief.json`、`notes` 或 `剪辑交付.md`，不要求用户审核逐镜头表。
+本层把实际素材转化为有依据的创作决定，[开源剪辑步骤](editing.md) 将这些决定映射到 **OpenEdit Engine** 的纯开源可编辑操作。对用户保持简短方向与关键取舍；详细源时码、连接依据、取舍和修订留在项目分析、`creative-brief.json`、`notes` 或 `剪辑交付.md`，不要求用户审核逐镜头表。
 
 ## 纯开源后端职责分工
 
-OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时长、参数白名单或密文草稿限制：
+OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时长或密文草稿限制：
 
-- **FilmCraft（主剪辑 / 调色 / 字幕 / 导出）**：承接多轨 V/A 时间轴、硬切与转场、变速/倒放、Lumetri 曲线/色轮/HSL/LUT、26 种混合模式、富文本多色重点词高亮、图形与烧录字幕、OTIO/FCPXML 交换与 H.264/HEVC/ProRes 导出，产出可由桌面端直接打开微调的明文 `.fcproj` 工程。
-- **EffectCraft（动效层 / 特效 / 透明叠层）**：所有经本引擎制作的成片（不限片型）默认都要设计动效与视觉表现层次，但**必须严格按片型克制选型**：商业宣传、口播、平面 MG 流优先使用 `overlays[]` 包装配方（如 `title_card`/`lower_third`/`kinetic_ui_title`/`filmstrip_reel` 等）或 HyperFrames 全量组件库/自定义 HTML（`hyperframes-catalog` + `overlays[].html`）；**影视叙事、抒情 MV、剧情短片**严禁机械套用带硬边框、玻璃卡片底板、英文装饰角标或强压暗底图的 UI 包装盒，改由 **FilmCraft 原生多轨大羽化不规则蒙版（`polygon`/`bezier`/`ellipse` + `feather 120–180px`）+ GPU 有机/亮度 Shader 转场（`luma_highlight`/`luma_shadow`/`organic_diagonal_wipe`/`crystal_prism_dissolve`/低幅 `wind`/`ripple`/`burn`）+ 极克制 `halation_bloom` + 无框纯净文字与 `cinematic_bars`** 承接，长在画面自身光影与构图里。通过 `overlays[]` / `render-overlay` 渲染为 **ProRes 4444 RGBA (.mov, `yuva444p12le`)**，或通过 `effectcraft-exec` 直通调用。
-- **FFmpeg 与离线 AI 工具（按需白名单辅助）**：`inspect`、`reference [--detector pyscenedetect]`、`normalize-media`、`mesh-avatar`（真 2D 网格 Live2D 人物驱动）、`music-structure`、`shot-search [--with-motion]`、`motion-analyze`、`sfx [--from-structure]` / `sfx-search`、`interpolate`、`depth`、`shader-fx`、`auto-cut` / `rough-cut` / `auto-reframe` / `matting` / `audio-master` / `beats` / `beat-apply [--use-downbeats]` / `ducking` / `transcribe` / `separate` / `denoise-audio` / `tracking` / `layout-tracks` 及 `audit` 仅按具体创作问题选用（不为了堆技术而强制启用）。例外：人物轮廓清楚的关键镜头默认先试 `matting`（用于抠像破框、遮挡转场和跨镜头延续），检查边缘与 `dropout_warning` 后再决定是否使用，不用时在衔接表写明原因。
+- **FilmCraft（主剪辑 / 调色 / 字幕 / 导出）**：多轨 V/A 时间轴、转场、变速/倒放、Lumetri 曲线/色轮/HSL/LUT、26 混合模式、多色重点词高亮、图形/烧录字幕、OTIO/FCPXML 交换与编码导出，产出可微调的明文 `.fcproj` 工程。
+- **EffectCraft / HyperFrames（动效与透明叠层）**：所有成片默认设计动效与视觉层次，按片型克制选型：商业宣传、口播、平面 MG 用 EffectCraft `overlays[]`（22 套配方）或 HyperFrames（**14 套**离线配方 + `hyperframes-catalog` 448+ 组件/自定义 `overlays[].html`）输出 **ProRes 4444 RGBA (.mov, `yuva444p12le`)**；影视叙事、抒情 MV、剧情短片禁用硬边框/玻璃卡/英文角标 UI 盒，改用 **FilmCraft 大羽化蒙版（`feather 120–180px`）+ GPU Shader 转场 + 极轻 `halation_bloom` + 无框文字与 `cinematic_bars`**。
+- **FFmpeg 与离线 AI（按需白名单）**：仅按创作问题调用 `inspect`、`reference`、`normalize-media`、`mesh-avatar`、`manim`、`sam2`（任意物体蒙版追踪）、`music-gen`（MIT 原创配乐）、`music-structure`、`shot-search`、`motion-analyze`、`sfx`/`sfx-search`、`interpolate`、`depth`、`shader-fx`、`auto-cut`/`rough-cut`/`auto-reframe`、`matting`、`audio-master`、`beats`/`beat-apply`、`ducking`、`transcribe [--align --diarize]`、`separate`、`denoise-audio`（DeepFilterNet 神经降噪）、`tracking`、`layout-tracks` 与 `audit`；轮廓清楚的人物关键镜先试 `matting` 查 `dropout_warning`。独立特效/调色/音频任务不强建主轴。
+- **简单素片可抽卡、复杂视效必手搓**：单人走步、纯棚空镜等简单原子素片可由 AI 生成补齐；凡涉及**镜面/门框穿镜、对称倒影、前景遮挡擦除、残影分身与高级光学转场**，严禁指望 AI 整段抽卡代工，第一步必须拆后期图层，优先用 `EffectCraft`（含 `portal_mirror_composite`/`ghost_clone_echo`/`match_cut_mask_wipe` 等 22 套配方）、`FilmCraft`、`shader-fx`（`god_rays`/`glass_refraction`/`anamorphic_whip`）或 `HyperFrames`/`Blender` 实做。
 
-单独特效、调色或音频任务只处理相关部分，不强行建立完整主时间轴。
+## 片型与专题按需路由（开工只读 1–2 篇）
+
+| 当前片型 / 场景 | 必读主指南（选 1 篇） | 按需加读（最多 1 篇） | 历史标杆案例（仅检索参考） |
+|---|---|---|---|
+| **3C 硬件 / 产品商业片** | [产品宣传片实战](../references/product-promo.md) | [发布片编排](../references/launch-choreography.md) | [商业片案例](../references/cases/commercial-cases.md) |
+| **企业 / 工厂 / 消费品牌片** | [企业宣传片实战](../references/corporate-promo.md) | [商业展示规范](../references/styles/commercial.md) | [企宣案例](../references/cases/corporate-cases.md) |
+| **精品口播 / 知识解说** | [讲解与解说](../references/styles/explainer.md) | [半调拼贴 B-roll](../references/collage-broll.md) | [创作案例](../references/cases/creative-cases.md) |
+| **漫剪 / 情绪 MV** | [漫剪与节奏混剪](../references/styles/anime-mix.md) | [组合方法](../references/technique-combinations.md) | [创作案例](../references/cases/creative-cases.md) |
+| **AI 广告短剧 / 从零生镜** | [全链路制片指南](production.md) + [AI 防穿帮手册](../references/ai-video-prompting-and-appeal.md) | [短剧全流程](../references/short-drama.md) | [商业片案例](../references/cases/commercial-cases.md) |
+| **数学 / 公式 / 算法科普** | [讲解与解说](../references/styles/explainer.md) | [Manim 科普动画](../references/manim.md) | — |
 
 ## 分流（唯一维护位置）
 
@@ -29,124 +39,86 @@ OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时�
 | 明确的局部修改 | 保留认可内容，只检查受影响的镜头、阅读、声音和相邻连接；不重剪全片 |
 | 用户主动要求比较或重新考虑方向 | 按请求给选项，即使已有脚本或参考 |
 
-用户只要建议或拆解时，以相应文本为终点，不创建工程、不执行 `build` / `export`。原请求包含制作时，方向确定后直接执行。执行中仅在三类情形询问用户：**核心目标互相冲突、不可替代素材缺失、或需要调用外部付费/外发服务（如用户自配云端 `music-edit analyze/review`、付费在线素材）**；服务地址或密钥已配置不等于当次任务的素材外发或费用已获授权。已授权自主剪辑时由当前 Agent 做相应创作取舍。
+用户只要建议或拆解时以文本结束，不 `build` / `export`。执行中仅在三类情形询问用户：**核心目标冲突、不可替代素材缺失、或需外部付费/外发服务（如云端 `music-edit`、付费在线素材）**；密钥已配置不等于当次任务已授权。
 
 ## 每版同时设计剧情与剪辑
 
-每个制作版本同时形成并落实两条思路：**剧情思路**决定观众获知什么、人物关系或情绪怎样变化；**剪辑思路**决定用哪些镜头、切点、节奏、构图与声画关系让变化发生。第一版可以粗糙，两条思路都要在实际片段中可辨认；不能先拼完故事，再把剪辑表现留到下一版。非叙事作品对应内容组织与视听表达；只读分析与方向建议仍以文本为终点，不因本要求扩大授权。
+每个制作版本同时落实两条思路：**剧情思路**决定观众获知什么与关系/情绪如何变化；**剪辑思路**决定镜头、切点、节奏、构图与声画关系如何让变化发生。第一版即需同时体现，不能只拼故事不作剪辑表达。
 
-**剪辑前先看同款作品。** 新建、整体重剪或需要重做表现时，在可访问的视频网站主动搜索与题材、片型、目标情绪和制作要求相近的作品（优先用户指定参考，再找同素材或相近目标的不同作品）。对能实际读取的参考视频挑选有代表性的连续片段拆看：叙事信息如何推进、镜头与景别怎样连接、节奏怎样起伏、构图与层次如何发展、声音如何参与；本地参考视频可配合 `openedit reference --detector pyscenedetect` 提取切点候选（仅给候选边界，不能代替观看运镜、变速与特效）。记录来源、实际观看范围与可核实观察；仅看到标题、封面、文字或字幕时标为线索，不称为看过剪辑或听过音乐；借鉴方法而不照搬作品、未经授权素材或虚构参数，区分参考片源运动与后期加工。项目内已有近期适用的已观看参考可复用；局部小修只查受影响内容，用户要求不联网时遵从，查找参考不授权外发用户素材或新增付费。
+**剪辑前先看同款作品。** 新建或整体重剪时主动搜索同题材可观看作品，拆看叙事推进、景别连接、节奏起伏、构图层次与声音参与；本地参考配合 `openedit reference --detector pyscenedetect` 读取切点、ASL 与四分位 `pacing_quarters_cpm`（仅作候选，不能代替观看运动与特效；标题/封面只标线索，复用已有近期参考，不授权外发用户素材）。
 
-- **仿剪参考片风格指纹拆解协议（遇到“仿照某视频剪辑”时优先执行）**：
-  1. **先判片型本质**：明确参考片属于 **平面 MG 容器流**（画布底纹、边框卡片、拍立得/胶片卷轴、取景器 HUD 等容器组织画面）、**节奏变速流**（曲线速度坡道、动作匹配与光流接力）还是**情绪叙事流**（长镜停留、口型对白与关系留白），严禁把平面 MG 作品直接扁平化为全屏硬切。
-  2. **提取 5 项风格指纹后再选型写码**：
-     - **画幅与常驻框架**：画幅比（如 4:3 / 16:9 / 9:16）、底纹（如点阵/暗板）与常驻透明 HUD（`viewfinder_hud` 四角框 / `REC` / 时间码）；
-     - **色彩比例与情绪分工**：全片单色/双色调（`duotone_grade`）与关键拍全彩/局部留色（`color_pop`）的大致节奏配比及暗底衬托方案；
-     - **运动曲线与残影规则**：统一缓动（如快出缓停）以及仅在位移/冲击瞬间出现、静止自动归零的残影与 RGB 色散（`echo_chromatic_snap`）；
-     - **逐小节核心视觉机关映射**：将每段主力机关显式映射到 `overlays[].recipe` / `shader-fx`（选框、三格切分、AI 抠像破框+机械圆环、拍立得+避让手绘红圈、35mm 胶片卷轴、字体遮罩星尘消散等）；
-     - **文字与角色符号迁移表**：将原片角色名、徽章、标语与日期全量替换为目标 IP 语义，并在渲染前用 `audit --font-check`（或字体字形预检）确认目标字体完整覆盖所有符号（杜绝 `[?]` 豆腐块）。
-     - **拉片节奏谱与参考色板同步提取**：对本地参考片先运行 `openedit reference --detector pyscenedetect` 读取 `editing_rhythm`（ASL 平均镜头时长、4 分段速率曲线 `pacing_quarters_cpm`、主色 Oklab 三色板、景别交替序列），并按需用 `openedit motion-analyze --make-lut match_reference --match-reference <参考片或截帧>` 导出带 OpenDRT 高光肩部滚落的 Oklab MKL 电影 LUT。
-  3. **Director → Trim Refiner → Reviewer 审美迭代闭环**：
-     - **Director（选镜与景别编排）**：先跑 `openedit inspect --contact-sheet --analyze-framing`，依据 `shot_scale`（`ECU/CU/MCU/MS/WS`）、`aesthetic_score`、`rule_of_thirds_crop` 与 `sharpness_score` 安排景别起伏与重点构图；
-     - **Trim Refiner（活视频容器、动势接力与审美克制）**：对照 `trim_suggestion` 剔除首尾滞留暗场；**多卡/胶片/字体遮罩容器（`ui_flow_stage`、`polaroid_grid`、`filmstrip_reel`、`text_matte_dissolve`）优先传入活视频 `video` + `source_in` 而非静图以杜绝 PPT 僵硬感**；相邻镜头善用 `clips[].camera_motion`（`whip_out_* -> whip_in_*` / `zoom_*` + 持续 `drift` 微推进防死停）与 EffectCraft `velocity_cut` 做跨切点速度继承；坚持视觉语言统一克制，避免在单支短片内硬塞风格打架的网页磨砂玻璃弹窗与过多模板组件；
-     - **Reviewer（动态与静帧双线自审）**：渲染后结合 `audit --contact-sheet --visual-qc --motion-review` 同时核查 `qc_contact_sheet.jpg`、`cut_strips.jpg`、`motion_review.mp4` 与 `motion_qc`（`frozen_segments` 冻屏扫描、`cut_continuity` 切点动势衔接、过曝及节奏变化）以及 `connection_qc`（硬切占比、跨镜头延续元素、画面跳变大的硬切），消除静态 PPT 死区与“匀速节拍器硬切”。
+- **仿剪风格指纹协议**：遇到“仿照某视频剪辑”时先判片型（平面 MG 容器流 / 节奏变速流 / 情绪叙事流，禁将平面 MG 扁平化为全屏硬切），提取画幅/常驻 HUD、单双色对比节奏、缓动与耦合残影规则、逐段 `overlays[]`/`shader-fx` 映射及文字字形检查（`audit --font-check`）；同步用 `reference --detector pyscenedetect` + `motion-analyze --make-lut match_reference` 对齐节奏谱与 Oklab 主色。按 **Director（`inspect --contact-sheet --analyze-framing` 定景别与裁切）→ Trim Refiner（容器优先传活视频 `video` + `source_in` 防静态 PPT，`camera_motion` / `velocity_cut` 继承速度，视觉统一克制）→ Reviewer（`audit --contact-sheet --visual-qc --motion-review` 双线查冻屏与跳切）** 闭环打磨。
 
-将上述参考观察与知识检索贯彻到以下 5 项动作中（沿用项目分析、`creative-brief.json` 或 `notes`；除 [衔接表](#4-在关键连接处作选择) 外不另建强制表单）：
+以上贯穿 5 项动作（结果写入分析、`creative-brief.json` 或 `notes`）：
 
-1. **选材与设计时一起决定**：关键段落将“信息或关系的变化”与“镜头怎样表达变化”配对，落到源范围、动作与反应、入出点、密度、观看重心、声音边界与前后接管；持续长镜头可以成立但要有保留依据，并将原片自带切镜/摄影运动/原声调度与本次新增剪辑选择分开判断。
-2. **知识在决定前参与**：开工或重剪前先用 `search_knowledge` / `openedit knowledge` 检索剧情组织与剪辑表现两方面方法，按 [主动展开候选](../references/creative-knowledge-techniques.md#主动展开候选) 为关键段落比较通用剪法与实质不同的高级候选，再落到选材、切点与层序；仅阅读指南、列技巧名称或增加特效数量不算落实。
-3. **制作中核对落实**：先用代表性段落及其前后文确认两条思路同时成立，再展开同类段落；若只改变片段排序，回到段落内部重做，不以补字幕、全场统一轻推横移或零散贴包装结清剪辑表达。
-4. **每版分别验收**：内容推进与剪辑表现分别写明已实现、存在问题与尚未验证项，并指向实际时间范围与预览证据；发现关键表达缺失时先修正再交付。**没有可实际观看的参考片时**，音乐主导的成片导出后必须运行 `openedit music-fit --input 成片 --plan 导出它的edit-plan.json --out 新目录`（有干净 BGM 的 `music-structure` 结果时加 `--structure` 与 `--music-offset`；有工程就必须传 `--plan`，否则叠化、闪白下和相近画面之间的切点会被漏认，各段切点数与爆点结论不可靠），把音乐当参考自查四件事：切点卡拍比例是否明显高于随机水平、最密的切点段是否落在音乐最响的段落、音乐爆点有没有画面接、最后四分之一是否泄气及结尾是否截断乐句；逐条处理 `music-fit.md` 里的提示（修改，或写明为什么有意这样处理）后再交付，不把“没有提示”当作审美通过。卡拍比例只说明切点落在哪里，不说明镜头之间怎样衔接：卡拍 100% 的全硬切成片同样不合格，衔接质量看衔接表与 `audit` 的 `connection_qc`。结构校验、`strict_decode` 与 `audit` 指标保留各自技术层级，不替代连续视听审美。
-5. **反馈只更新被评价的部分**：用户认可剧情但否定剪辑时，保留认可的剧情骨架并重做镜头与声画表现，不记作整版认可也不默认推翻已认可剧情；局部修改只复查受影响段落与相邻接点。
+1. **选材与设计配对**：关键段落写清信息/关系变化与对应镜头手段（区分原片自带运动/切镜与本次新增剪辑）。
+2. **知识先于决定**：用 `search_knowledge` / `openedit knowledge` 按 [主动展开候选](../references/creative-knowledge-techniques.md#主动展开候选) 比较通用与高级候选，再落选材与层序。
+3. **局部先验后再展开**：先验通代表段落，不以补字幕、全片匀速轻推或零散贴盒结清剪辑表达。
+4. **每版双线自审与 `music-fit`**：没有可观看参考片时，音乐主导成片导出后运行 `openedit music-fit --input 成片 --plan edit-plan.json --out 新目录`（有工程必传 `--plan`；有结构时加 `--structure --music-offset`），核对卡拍比例、密段对高音、爆点画面承接与收尾不泄气，并结合衔接表与 `connection_qc` 消除“卡拍 100% 全硬切”。
+5. **反馈精准更新**：只认可剧情时保留剧情重做视听表现；局部改稿只复查受影响段落及相邻接点。
 
 ## 创作判断流程
 
-新建、整体重剪或收到创意问题时，从 [创作知识库](../references/creative-knowledge.md) 按具体问题经 `search_knowledge` / `openedit knowledge` 与 `read_guide` / `openedit guide` 取用相关章节并落实到具体决定。动漫、游戏情绪混剪与 MV 先读 [漫剪与节奏混剪](../references/styles/anime-mix.md#镜头与音乐如何共同推进)，其他片型按 [通用剪辑方法](../references/general-editing.md) 与对应类型分区展开；每步只留影响后续操作的判断，已有有效分析可复用。
+从 [创作知识库](../references/creative-knowledge.md) 按问题检索相关章节，按上面路由表只读当前题材指南。
 
 ### 1. 从连续素材确认事件
 
-先粗筛、再对选中范围及切点前后精看。短素材用 `inspect` 查看流与多帧抽样；长片或 10-bit HEVC 等重型源片，可先提取关键帧轻代理并配合 `shot-search [--with-motion]` 缓存语义初筛与局部切点边界探测，再对命中候选选择性执行 `normalize-media` 转为 8-bit `yuv420p` 恒定帧率 CFR（防止 FilmCraft 对 Hi10P 报 `MEDIA UNREADABLE` 以及 VFR 声画漂移）。核查人物在做什么、注意力在哪里、动作怎样发起/接触/收束、反应由什么触发与原片内部切点。景别、视线、运动方向、主体位置、光色和物件是连接线索；文件名、单张截图或剧情常识不能代替连续镜头证据。
+短素材用 `inspect` 抽帧看流；长片或 10-bit HEVC 先轻代理 + `shot-search [--with-motion]` 初筛，仅对命中段执行 `normalize-media` 转为 8-bit `yuv420p` CFR（防 `MEDIA UNREADABLE` 与 VFR 声画漂移）。核查动作起收、注意力、视线、运动方向、景别、光色与原片内切点，区分**画面事实、推断与待核实项**。
 
-在项目分析或 `notes` 中保留选中源范围与观察依据，区分**画面事实、基于事实的推断与待核实项**；抽帧只支持构图，连续动作相位与声音分别核实，不能播放或监听时标清未核实项。
-
-完成条件：主线画面能对应到真实源段，关键动作、人物关系与声音证据状态清楚；无原素材时只给条件性设计建议，不编镜头、台词或时码。
+完成条件：主线对应真实源段，事件与声音状态清楚；无素材只给条件性建议，不编台词/时码。
 
 ### 2. 建立有镜头依据的表达
 
-用一句可执行主张说明观众将看到什么变化（例如“由两人的相互回应走向单人空镜”），再选支撑关系、变化与结尾的不同镜头。区分动作展示、关系推进、意象联想与纯视觉节奏，明确全片及各段主导驱动。已有脚本或参考时先落实其意图，不擅自改写用户明确内容。
+用一句可执行主张说明观众将看到什么变化，再选支撑镜头与主视觉体系（`motion-analyze --make-lut`、Lumetri、`overlays[].recipe`、分层字幕）。缺因果时调整结构并说明缺口；获授权用 `gflow` 补镜时见 [Google Flow 指南](../references/gflow.md)，需云端超分时按 [Colab 超分指南](../references/colab-sr.md) 仅裁必要段并关机。
 
-从真实素材决定进入点、信息顺序、情绪转折与结束位置；段数、高潮、快慢和长度随内容产生。为主视觉建立有素材依据的色彩、形状、空间或文字体系（如 `motion-analyze --make-lut` + FilmCraft Lumetri、`overlays[].recipe` 与明确层级的图形字幕），并在呼应与转折处发展或对比。素材缺少必要因果或结果时调整结构并说明缺口，不用泛化文案补造剧情；若用户授权通过 Google Flow（`gflow`）补充 B-roll 空镜、贴图或首尾帧过渡镜头，按 [Google Flow 联动指南](../references/gflow.md) 核查余额、生成并校验 `.provenance.json` 后入轨。遇到关键实拍素材不清晰、老片低清或 Flow 低分辨率片段需提清时，若用户授权使用 Google Colab 算力额度，按 [Google Colab 云端超分指南](../references/colab-sr.md) 仅裁出选中片段超分并自动关机回收。
-
-完成条件：关键段落各自改变了信息、关系或感受且能指出实际画面依据，相同作用的冗余镜头已有取舍。
+完成条件：关键段落有真实画面改变信息/关系，冗余镜头已删减。
 
 ### 3. 让声音与画面共同组织时间
 
-音乐主导时先确定实际 BGM 版本及源段，识别乐句、音色/配器变化、停顿、重音与人声语义，再安排画面发展；按需使用 `music-structure`（下行拍/语义乐段/Drop）、`separate`（人声与伴奏分离）、`sfx --from-structure` / `sfx-search`（构建音效床或检索拟音）与 `ducking` / `audio-master --sidechain`（闪避与响度统一）。带演唱的 MV 开剪前先拿到歌词，按歌词语义安排段落与情绪落点（先 `separate` 分离人声再 `transcribe`；转写乱码或错字多时直接问用户歌名或歌词，不凭音色猜情绪）。纯音乐 BGM 不找歌词：用户已说明是纯音乐时直接跳过人声分离、转写与问歌词，不再自行验证；未说明且怀疑无人声时，先看 `separate` 后 vocals 轨 RMS 是否近静音再决定，不直接 `transcribe`（静音或器乐段易被转写出幻觉句子，勿误判为“歌词识别差”而去要不存在的歌词）。纯音乐的情绪落点改由配器进出、能量起伏（渐强/骤停/留白）、调性与和声明暗、主旋律动机的重复与变奏来定，动机可与画面母题对应；衔接表“理由”写对应音乐事件（如“28s 弦乐进入，能量抬升”）；OST 或角色曲可顺带问曲名与原作使用场景，用户不提供就按音乐本身定。无词哼唱/合唱仍按纯音乐处理，但人声进入点可作为情绪落点；歌词/对白对齐时结合分离后的人声轨做 `transcribe` 段级转写并核对人声 RMS 气口包络标定入出点，绝不直抄未经核对的平台 LRC 时码，也不硬造零时长词级切分。原声主导时先保留动作因果、完整对白口型与反应。具体策略见 [混剪声音策略](../references/styles/anime-mix.md#bgm-与原声并置)。
+音乐主导先定实际 BGM 源段，配合 `music-structure`（下行拍/Drop）、`separate`（人声分离）、`sfx`/`sfx-search`（音效床与 CC0 拟音）与 `ducking`/`audio-master --sidechain`（闪避与母带）。**演唱 MV** 先分离人声 + `transcribe` 对歌词（乱码直接问用户），**纯音乐**跳过分离/转写/问歌词，由配器、能量起伏与旋律动机定落点（疑似无人声先看 `separate` 后 `vocals` RMS 是否静音，禁直接 `transcribe` 器乐出幻觉）；绝不直抄未经核对的平台 LRC 时码。原声主导保留因果、完整口型与反应（详见 [混剪声音策略](../references/styles/anime-mix.md#bgm-与原声并置)）。指定自动卡点需按 [原生视听与音乐编排](../references/music-edit.md) 核查授权与配置，严禁均匀每 N 拍切镜冒充内容匹配。
 
-用户已指定 BGM 并要求自动匹配镜头/意境或卡点时，按 [原生视听与音乐编排](../references/music-edit.md) 核查当前专用配置与当次授权；就绪后只对已授权的明确源选区执行 `prepare` + `analyze` + `beats`/`music-structure` 动作锚点编译，未配置或未授权时如实报告缺口，**严禁用均匀每 N 拍切镜、纯文字推测或模板指南冒充内容匹配**。拍点与峰值只是候选，未试听前不写听感结论。
-
-完成条件：主要段落与声音变化有可解释对应，镜头停留容纳必要动作、阅读与反应时间，未试听部分保持未核实标注。
+完成条件：段落与声音变化对应合理，留足阅读与反应时长，未试听标清未核实。
 
 ### 4. 在关键连接处作选择
 
-先说清“前镜让人看哪里 → 怎样交接 → 下一画面如何停稳或释放”，按 [从表达目标到画面连接](../references/general-editing.md#从表达目标到画面连接) 全面评估动作与方向、视线与反应、景别与空间、构图重心、时间意象及声音节奏。
+说清“前镜让人看哪里 → 怎样交接 → 下一画面如何停稳或释放”，按 [从表达目标到画面连接](../references/general-editing.md#从表达目标到画面连接) 评估动作、视线、景别、构图、意象与声音。缺少天然匹配时主动创造连接（裁切位移锚点、光流/速度匹配、`matting` 遮挡破框、干净 `shader-fx` 或小窗接管），并检查前滚不夹原片内切点、遵守无重复要求；强变化后交还清楚主体并留呼吸。
 
-**主动创造转场条件**：叙事联系不足时先重选或重排；含义成立但缺少天然视觉匹配时，主动使用技术建立连接——用裁切、位移和缩放构造视觉锚点，借助光流运动趋势（`shot-search --with-motion`、`motion-analyze`、`whip_transition`）接续动作方向与速度，用蒙版或 `matting` 前景构造物理遮挡，使用干净的 `shader-fx` 几何/光学过渡，或让下一镜提前以小窗/分屏进入并按精确源时钟（`s + d * v`）接管全屏。提前进入与接管时须核查前滚是否夹入原片内切点，保持主体可辨认，保护对白口型、起音及文字阅读时间，严格遵守用户的无重复要求；视觉包装不能补造因果。
+**衔接表（整版新建或重剪必交）**：`build` 前在 `剪辑交付.md`（或 `notes`）逐切点写“前镜 → 后镜 → 衔接方式 → 理由”（硬切必须写具体重音/反差/动作理由，只写“卡拍”无效）；导出后核对与 `audit` 的 `connection_qc` 一致。
 
-关键接点比较 2–3 种实质不同的剪法（如动作中硬切 vs 切反应、图形/动势匹配 vs J/L 声音桥接、窗口接管 vs 保持动作）并择优落实；普通明确接点直接决定，不为每一刀写长篇评审，但每一刀在衔接表里都要有一行。当用户要求丰富转场或反馈“观感改善但转场/表现仍偏少”时，审查全片的换景、时间跳转、情绪转折与景别变化，在仍直切或单调过渡的位置分段分配锚点匹配、运动延续、遮挡、光线与窗口接管变化，强变化后交还清楚主体并留出呼吸。连接是否改善观看与表现是否足够丰富分开评估，不设固定效果数量门槛。
-
-**衔接表（整版新建或重剪必交）**：视觉概念（画面隐喻、版式、主色、字体）定下后、编译 `build` 之前，在 `剪辑交付.md`（或项目 `notes`）按段落写衔接表：每个切点一行，写“前镜 → 后镜 → 衔接方式 → 理由”。衔接方式从元素延续（同一图形、卡片、文字、色块跨镜头保留并变化）、形状变形、遮罩揭示、抠像破框、推拉摇移与动势接力、匹配剪辑、声音桥、转场配方中选；硬切也是一种选择，但必须写明理由（重音、反差、动作接点）。只写“卡拍”不算理由。没有衔接表不进入 `build`；局部修改只更新受影响切点的行。
-
-完成条件：关键接点有观看重心与关系依据，选择已落到源入出点、顺序、停留、构图或声音边界，而非空洞技巧名称；衔接表里每个切点都有衔接方式与理由，导出后 `audit` 的 `connection_qc` 与衔接表一致（报出的硬切都能在表里找到理由，否则回去改）。
+完成条件：切点落到源入出点、构图或声音边界；衔接表与 `connection_qc` 无矛盾。
 
 ### 5. 把技巧变成适量且可执行的表现
 
-从连接要解决的问题选择技法，不设固定“情绪→技巧”公式（悲伤≠自动叠化、高潮≠自动快切、重音≠自动震动），并以“无该效果的可行剪法”作必要对照；警惕大面积无目的推拉横移、缺乏信息增量的小画中画、遮挡脸部的贴字及堆砌关键帧/特效数量。需要丰富表现或排查“学了却没用”时，先查 [教程方法索引](../references/tutorial-library.md) 与 [纯开源手法映射与配方库](../references/recipes.md)，设计可感知的进入、发展、到位停留与下一镜接管，不能先铺满主轨再零散贴包装。
+按连接问题选技法，不设固定“情绪→技巧”公式，先做“无此效果的剪法”对照。开场做表现先核对 `doctor`/`describe_operations`/`capabilities` 及 [配方库](../references/recipes.md)、[教程索引](../references/tutorial-library.md)，**引擎已有能力严禁手搓降级替代**（如禁止整图正弦波冒充 `mesh-avatar`）。
 
-按纯开源能力与素材条件落实参数：
-
-- **轨道与职责**：主剪辑、Lumetri 调色、`camera_motion` 曲线动效、遮罩、嵌套、多色高亮图形及烧录字幕使用 FilmCraft（有双语歌词/对白时在 `layer_order` 将字幕轨置于常规特效叠层上方）；高阶透明动效、表达式与真 3D 视差使用 EffectCraft `overlays[]`（**18 套** 自适应/Hero 配方含 `velocity_cut`、`whip_transition`、`impact_punch`、`parallax_3d_scene`、`hero_ring_cutout`）；数据图表、UI 演示、动力学排版、WebGL/WebGPU Shader 转场、3D 场景与复杂平面 MG 包装使用 HyperFrames `overlays[]`（`backend: "hyperframes"`），不限于 **10 套** 内置离线配方——可直接通过 `openedit hyperframes-catalog` 检索并安装官方 **448+ 组件与模块库**（覆盖转场、叠层、动态字效、Mock UI/对话/代码演示、图表/地图、WebGPU Shader、3D 等），或编写自定义 HTML/GSAP/Three.js 工程以 `overlays[].html` 接入（锁定 `ProRes 4444 RGBA` 合成进 FilmCraft）。编写自定义 HyperFrames 合成或安装 Catalog 模块前，优先读取本机共享技能 `~/.agents/skills/hyperframes/SKILL.md` 与 `hyperframes-registry/SKILL.md` 遵循时间线契约。写了 `layer_order` 时按列表从下到上逐条叠放（第一项在最底层，背景轨可以排在主镜头轨下面）；主镜头轨不叫 `video` 时在计划顶层写 `main_track`，否则 `audit` 与 `music-fit` 认不到切点。
-- **禁止闭门造车与工具盘点前置**：开工设计任何视觉/运动机制前，必须先核对 `openedit doctor`、全量 `describe_operations` / `capabilities` 与本机已配组件（如 `mesh-avatar`、`hyperframes` / `hyperframes-catalog`、EffectCraft/FilmCraft 原生能力）；**引擎已有专业网格/合成/组件库能力时，严禁私自手搓降级替代滤镜**（如用整图 UV 正弦波冒充 Live2D 发丝与眨眼）。
-- **AI 视效素材前提与适用边界**：`mesh-avatar` 仅用于**正面或微侧半身透明立绘**（90° 纯侧脸保持刚体动效配合 `layer_motion_blur` + `light_wrap`）；`matting` 须检查 `dropout_warning`、擦除与前景完整度；合入 `parallax_3d_scene` 等前景分离合成时，底景板应先剔除原主体/做浅景深洁净化处理并控制相机偏移防“双影重影”；`interpolate` 传入自定义 `--slow-factor` 时使用 `--model auto`（`rife-v4.6`）；`depth` 避开大面积镜面与玻璃反光镜次；`shader-fx`（如 `directionalwarp`、`radial`）须抽帧核对边界拉伸或接缝，优先选用边缘收敛稳定的预设（如 `crosszoom`、`dreamy_zoom`）。
-- **整洁计划与安全轨道复用**：复杂段落可在项目内写 `creative-brief.json` 记录源范围、层职责与起止变化，执行计划 `edit-plan.json` 严格只写允许字段并以整微秒算术防浮点边界重叠；带显式 `layer_order` 的多轨计划可在 `build` 前按 [安全轨道复用](../references/plan-format.md#安全轨道复用) 运行 `openedit layout-tracks` 审阅映射，仅在方便用户在 GUI 微调且画面核查通过时采用新计划，不强求固定轨数，不改动用户已保存工程。
-
-实现前区分直接可用、满足前提才可用与当前缺口，不可等价实现时如实说明，不静默删去核心要求。
+- **轨道与职责**：主轨、Lumetri、`camera_motion`、遮罩、嵌套、多色高亮与字幕用 FilmCraft（显式 `layer_order` 从下到上叠放，字幕置于常规特效叠层上方；主镜头轨不叫 `video` 时写顶层 `main_track`）；透明特效与 3D 视差用 EffectCraft `overlays[]`（22 套配方，曲线与表达式见 [AE 动效工艺](../references/ae-motion-craft.md)）；图表、演示、动力学排版、WebGL/Shader 与平面 MG 用 HyperFrames（**14 套**离线配方 + `hyperframes-catalog` 448+ 组件/自定义 `overlays[].html`，写前读 `hyperframes` / `hyperframes-registry` 技能），均输出 `ProRes 4444 RGBA`。
+- **AI 边界与轨道复用**：`mesh-avatar` 仅用于正面/微侧透明立绘；`matting` 查 `dropout_warning`；`parallax_3d_scene` 底板先清主体防双影；`interpolate` 自定义慢放用 `--model auto`；`depth` 避大面积反光；`shader-fx` 抽帧防边缘拉伸。`edit-plan.json` 严格只写允许字段、整微秒算术防重叠，多轨显式 `layer_order` 可先用 `openedit layout-tracks` 按 [安全轨道复用](../references/plan-format.md#安全轨道复用) 审阅合轨。
 
 <a id="动效层默认考虑"></a>
 #### 动效层与原生视觉语法按片型克制选型
 
-新建、整体重剪或局部修改涉及标题/转场/重点信息时，按片型区分**“UI 包装盒思维”**与**“影像原生审美思维”**：
-
 1. **按片型分流**：
-   - **商业 / 口播 / 科普 / 平面 MG 流**：优先调用配方或 HyperFrames 官方组件库（`openedit hyperframes-catalog`），不用 PIL 画静态图或普通字幕冒充——片头/章节 → `title_card` / `chapter_opener` / `kinetic_ui_title`；人物地点 → `lower_third`；关键词 → `keyword_callout`；重拍 → `beat_flash` / `impact_punch`；数据进度/图表/地图 → `progress_banner` / HyperFrames `kpi_*` 或 Catalog 组件；Mock UI/代码演示/WebGPU 转场/3D 动效 → `hyperframes-catalog --add` 装入子目录后以 `overlays[].html` 接入；多图轮播/分屏 → `split_screen_frame` / `pip_card` / `polaroid_grid` / `filmstrip_reel`（注意 `2..5` 格已自动铺满全宽，依然只适合档案/回顾风格）。
-   - **抒情 MV / 影视剧情片 / 纯净沉浸混剪**：把**底层可控原生视觉语法**作为一线表现（不把带硬边框/英文角标的 UI 盒硬塞进二次元或实拍银幕）——遵循 **“80% 干净柔叠化或匹配硬切打底 + 20% 有画面/歌词因果的惊艳原生转场”**，只在 8～12 个大乐段切换、时空转换或核心歌词句落点投放 **FilmCraft 原生多轨大羽化不规则蒙版**（0 源重叠接续主轨）与 **GPU `luma_highlight` / `luma_shadow` / `organic_diagonal_wipe` / `crystal_prism_dissolve` / 低幅 `wind` / `ripple` / `burn`**，配合极轻 `halation_bloom`、无框纯净标题文字与随情绪开合的 `cinematic_bars`。
-2. **逐段表态**：在 `creative-brief.json`、`notes` 或 `剪辑交付.md` 里为每个段落写明使用什么叠层配方或原生蒙版/Shader 转场及其因果；某段刻意留白时写明原因（如“长镜对白/抱住哭戏留白，加多余特效会抢戏”）。
-3. **质感来自统一与审美门禁**：全片共用一套主色盘、字体与缓动；字幕与重点信息的阅读优先级高于装饰；预览与 `qc_contact_sheet` 抽帧审美审片不仅查黑屏/爆白/缺字，还须逐一核查：**是否出现与片种气质打架的 UI 盒子、排版是否留白失衡（如窗口只占半边）、以及长剧/歌词曲风是否误塞战斗或打斗画面**。
-4. **先小样再全片**：新动效先用 `render-overlay --no-video` 出 PNG、新 Shader 转场/蒙版先在代表切点出短片过程图或全分辨率 `--preview-times` 核查边缘羽化、色光连贯与文字避让，确认后再全片导出。
+   - **商业 / 口播 / 科普 / 平面 MG**：用配方或 `hyperframes-catalog` 组件替代静态 PIL 图或普通字幕——标题 `title_card`/`chapter_opener`/`kinetic_ui_title`；人物 `lower_third`；关键词 `keyword_callout`；重拍 `beat_flash`/`impact_punch`；图表 `progress_banner`/HyperFrames `kpi_*`；演示 `ui_flow_stage`/Catalog（容器传活视频 `video` + `source_in`）。
+   - **抒情 MV / 影视剧情片**：**“80% 柔叠化或匹配硬切打底 + 20% 因果原生转场”**，用 FilmCraft 大羽化蒙版 + GPU `luma_highlight`/`luma_shadow`/`organic_diagonal_wipe`/`crystal_prism_dissolve`/低幅 `wind`/`ripple`/`burn` + 克制 `halation_bloom` + 无框文字与 `cinematic_bars`。
+2. **逐段表态与审美**：每段写明叠层/转场理由或留白原因；统一主色盘、字体与缓动；抽帧查是否误塞不搭调 UI 盒或错配题材画面；新动效先 `render-overlay --no-video` 或短片 `--preview-times` 验真。
 
-完成条件：选中技巧具备表达作用、素材前提、严格字段路径与清晰的预期观看变化；每个段落的动效层用法或不用的理由已写明。
+完成条件：技巧服务表达、参数合法、每段动效/留白理由明确。
 
 ### 6. 用短段结果回看决定
 
-初版优先检查代表性或高风险段落及前后接点。**任何新增人物动画或陌生动态表现，必须先挑 1 个典型镜头跑出 3–5 秒单镜头纯底小样并在目标帧率下核查连贯动作与关键帧切片（严禁把“帧间像素 diff > 0”或自动 audit 全绿当成动作自然），验真后才能全片批处理。** 完整成片建议先以 `build --draft` 半分辨率快审，或先跑带 `--preview-times` 的 `build`（暂不急于全片 `export`）生成 `.fcproj` 与关键帧 PNG，重点核查注意力交接、动作/反应可读性、字幕安全区、Alpha 贴合、双影重影与着色器接缝；确认后再全分辨率 `export` 避免长片盲导返工。
+**新增人物动画或陌生动态先出 1 镜 3–5 秒单镜头小样并在目标帧率核查连贯动作（禁把 diff>0 或 audit 全绿当自然），验真后批处理。** 成片先 `build --draft` 或 `--preview-times` 看图，再全分辨率导出并跑 `openedit audit --plan <计划> --build-dir <build目录> --export <成片> [--beats <structure>] --contact-sheet --visual-qc --motion-review --out <audit>` 查源重叠、严格解码、响度/削波、`caption_qc`（碰撞/句末句号/语速）、`ai_residue_qc`、`motion_qc` 冻屏（默认 `12fps`）、**`review_sheets/sec_NNN.jpg`（默认 `1s/12帧`、1s 一张 4×3）**与 `cut_strips.jpg` / `qc_contact_sheet.jpg`。不确定处用 [practice-compare](../references/creative-knowledge-workflows.md#参考片分析与实操对照) 与 [短段比较](../references/creative-review.md#短段比较与反馈积累) 单变量对比；授权外发 `music-edit review` 必核画音版本哈希与时段一致，见 [成片全模态审片](../references/music-edit.md#成片全模态审片)。
 
-交付前运行 `openedit audit --plan <edit-plan.json> --build-dir <build目录> --export <输出.mp4> [--beats <structure目录>] --contact-sheet --motion-review --out <audit目录>` 一次性检查主轨源区间重复、成片及 `overlays/*.mov` 全流严格解码、EBU R128 响度与 0 削波、节拍/Drop 偏差、`motion_qc` 静态冻屏扫描、360p/15fps `motion_review.mp4`、切点四联 `cut_strips.jpg` 与 `qc_contact_sheet.jpg` 联系表。
-
-存在关键不确定性时，在同一源素材、同一 BGM 与同一目标下仅改变一个关键变量对比受影响短段（如接动作 vs 留反应、无效果 vs 锚点接管），并用 [practice-compare](../references/creative-knowledge-workflows.md#参考片分析与实操对照) 与 [短段比较与反馈积累](../references/creative-review.md#短段比较与反馈积累) 记录条件、结论与成对偏好案例。
-
-若任务已获授权且外部视听 API 就绪，候选交付前按 [成片全模态审片](../references/music-edit.md#成片全模态审片) 对**当前版本带声音连续成片**运行 `music-edit review`，**调用与采信前必须核对画面与音轨各自版本哈希及时间段覆盖一致**，严禁拿早期素材 `analyze`、旧版音频或分段 HTTP 200 冒充全片声画验收；模型意见仅作按时间码核查工程的参考，不覆盖用户偏好。
-
-完成条件：已发现问题已回溯至选段、顺序、声音、切点或表现修正；交付准确区分已核实层级与未验边界。
+完成条件：问题已回溯修正，交付区分已验证层级与未验边界。
 
 ## 给用户的方向与交接
 
-- **方向未定**：默认给出 **3 个**有实质差异的简短方向（素材只支撑 2 个时说明理由，用户指定数量时照办）；差异来自表达重心、组织顺序、节奏结构或声画主次，每项说明观众感受、大致做法与制约条件并推荐 1 个；未看过素材仅提供条件性建议，不编制作周期或效果保证。
-- **参考视频边界**：先核实能否读取视频本身，区分“按此模仿”与“仅供了解素材”；封面、标题、评论与单帧抽样不能当作完整观片结果；仅有成片时，原作者轨道与具体参数只作待核实候选。
-- **交接与修订**：复用项目已有分析、`creative-brief.json`、`notes` 与 `剪辑交付.md`，按实际需要记录中心主张、选中源段、声画转折、关键连接、技法取舍与未核实项；除衔接表外不另建强制表单。局部修订只复查受影响段落及相邻接点，已有足够证据时不再重复验证无变化部分。
+- **方向未定**：给 **3 个**（素材仅支持 2 个时说明）有实质差异的方向与 1 个推荐，没看片只给条件性建议。
+- **参考边界**：区分完整观片与封面/线索，不虚构原作者轨道与未验证参数。
+- **交接与修订**：在分析、`creative-brief.json`、`notes`、`剪辑交付.md`（含衔接表）复用记录，局部修订只重验受影响段落及接点。
 
 ## 交付与两类验收分离
 
-向用户汇报成果时，务必明确区分以下两项，绝不将自动指标或结构通过表述为连续视听审美合格：
+汇报成果时严格区分两类验收，不把自动指标当连续视听合格：
 
-1. **内容与视听表达层面**：分别说明本版剧情推进思路与剪辑表现思路（选段取舍、切点/J-L-cut 声桥、转场与动效取舍——既防堆砌也防全片硬切，报出 `connection_qc` 的硬切占比与跨镜头延续元素数、调色与歌词/字幕分工），以及仍待用户主观看片确认的节奏、情绪或审美风险。
-2. **技术验证层面**：分层列明实际执行的证据与范围（`validate` 结构校验、`build` / `export` 的 `ffmpeg -v error -xerror` 全解码、`preview` PNG 静帧视觉核查、`audit` 指标与 `qc_contact_sheet.jpg` 联系表、已授权时的 `music-edit review` 覆盖范围与画音版本一致状态），并提示使用者可随时打开 `.fcproj` 在 FilmCraft GUI 中进行主观精修与完整连续视听验收（`continuous_audiovisual_review` 由用户最终确认）。
+1. **内容与视听表达层面**：分别交代剧情推进与剪辑表现思路（选段、声桥、转场与动效取舍、`connection_qc` 硬切占比与跨镜延续元素数、调色与字幕分工）及待确认审美风险。
+2. **技术验证层面**：分层报出 `validate`、`ffmpeg -v error -xerror` 全解码、预览静帧 PNG、`audit`（含 `caption_qc`/`motion_qc`）与 `qc_contact_sheet.jpg`、已授权时 `music-edit review` 覆盖范围，并提醒用户可随时打开 `.fcproj` 在 GUI 主观精修并作最终 `continuous_audiovisual_review` 终审。

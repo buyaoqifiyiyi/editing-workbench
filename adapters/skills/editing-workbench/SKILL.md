@@ -20,7 +20,7 @@ metadata:
 | 仅方向建议、要求拆解 | [规划模块](modules/planning/GUIDE.md)，读取引擎 `planning`；只给建议不构建/导出 |
 | 明确维护 Skill/引擎/知识 | [维护模块](modules/maintenance/GUIDE.md)，读取引擎 `maintenance` 后按影响范围执行与验收 |
 
-有本机 MCP（`openedit-engine`）时，先调用 `describe_operations(include_backends=True)` 核对后端状态，按需 `read_guide` 读取 `production`、`planning`、`editing`、`capabilities`、`plan-format`、`reference/openedit`、`reference/colab-3d` 与 `reference/creative-knowledge-workflows`（按场景组合工具路线）。
+有本机 MCP（`openedit-engine`）时，先调用 `describe_operations(include_backends=True)` 核对后端状态，只按 `planning` 的「片型与专题按需路由表」读取与当前题材匹配的 **1–2 篇**指南（`production` / `planning` / `editing` + 对应片型专题），其余长案例或专题均通过 `search_knowledge` 按需检索，不整库通读。
 
 新建、整体重剪或解决创意问题时，按 `planning` 先看同款参考（区分真实连续看片与标题封面线索），用 `search_knowledge` 或 CLI `openedit knowledge "具体问题"` 检索已学创作方法并结合 `reference/creative-knowledge-techniques` 的“主动展开候选”作方案对照，再落到选段、切点、主动连接条件、J/L-cut 声桥、节奏与构图；多轨显式 `layer_order` 计划可先 `layout-tracks` 检查安全轨道复用，建议先 `build --preview-times` 或 `--draft` 核帧后再全分辨率导出与 `audit --contact-sheet` 质检。仅在核心目标冲突、不可替代素材缺失或需外部付费/外发服务（如配置自配多模态 `music-edit`）时询问用户，外发 `music-edit review` 前须核对画面与音轨版本及时间段一致；交付时按 `planning` 分别汇报内容表达与技术校验层级。
 

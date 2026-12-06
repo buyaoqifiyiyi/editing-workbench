@@ -13,6 +13,7 @@
 | 同句多色重点词弹字强调 | EffectCraft `recipe: "keyword_callout"` 或 FilmCraft `captions[]` | `highlights: [{start, end, color}]`, `text_preset` | 无需复杂入场用 FilmCraft；需弹性文字预设与发光用 `keyword_callout` |
 | 卡点闪白 / 切点提亮冲击 | `overlays[].recipe: "beat_flash"` | `peak_time`, `peak_opacity`, `blend_mode: "Add"` | 在切点/重音峰值叠 `Add`/`Screen` 混合模式 |
 | 影院黑边遮幅（入画 / 收回） | `overlays[].recipe: "cinematic_bars"` | `bar_ratio`, `animate_in`, `animate_out` | 位于高轨，避免压住关键脸部与底栏字幕 |
+| 极简杂志毛玻璃穿搭 / 主题标签 | `overlays[].recipe: "frosted_glass_tag"` | `title`, `kicker`, `swatch_color`, `theme_mode`, `corner`, `tilt_deg` | 低饱和克制胶囊、同色系色点、明暗双模与防裁字自适配宽度 |
 | 教程 / 章节进度条 | `overlays[].recipe: "progress_banner"` | `label`, `progress_start`, `progress_end`, `position` | 随段时长线性 `Linear Wipe` 推进 |
 | 章节大标题开场（编号徽标 + 分隔线） | `overlays[].recipe: "chapter_opener"` | `title`, `badge`, `subtitle`, `card_style`, `highlights` | 居中卡片或极简悬浮风，带发光/投影与渐退 |
 | 透明内框画中画边框（PiP 边框） | `overlays[].recipe: "pip_card"` | `corner`, `title`, `width_ratio`, `aspect`, `border_color` | 内框 100% 透明 Alpha，兼容横屏与竖屏四角安全区 |
@@ -21,6 +22,9 @@
 | 跨镜光流甩镜过渡 | `overlays[].recipe: "whip_transition"` | `clip_a`, `clip_b`, `direction`, `cut_ratio`, `blur_length` | `MotionTile` + 方向模糊 + 光学畸变 + RGB 色散 + 回弹 |
 | 重拍冲击与速度坡道 | `overlays[].recipe: "impact_punch"` | `clip`, `peak_time`, `scale_kick`, `time_remap_keys` | 径向模糊 + 阻尼震颤 + 胶片颗粒 + 可选贝塞尔变速 |
 | 3D 相机前后景视差场景 | `overlays[].recipe: "parallax_3d_scene"` | `background`, `foreground`, `title`, `clones`, `orbit_rings` | `twoNode` 3D 相机 + Z 轴视差 + 可选虚影分身与光环 |
+| 镜面 / 门框穿镜双区融合合成 | `overlays[].recipe: "portal_mirror_composite"` | `background`, `foreground`, `portal_quad`, `mode`, `reflection`, `sheen` | 镜内外双区遮罩 + 冷青玻璃融入 + 同步镜面反射 + 扫光高光 |
+| 人物动势渐变残影分身拖尾 | `overlays[].recipe: "ghost_clone_echo"` | `foreground`, `clones`, `step_delay`, `spread_x`, `tint_color`, `blend_mode` | `2..6` 层延时偏移动态残影 + 双色渐变染色 + 柔焦与发光 |
+| 前景遮挡擦除 / 匹配推进转场 | `overlays[].recipe: "match_cut_mask_wipe"` | `clip_a`, `clip_b`, `wiper`, `direction`, `angle_deg`, `feather_px`, `zoom_bridge` | 斜切羽化擦除 + 微推镜头桥接 + 光带接缝 + 可选前景穿梭遮挡物 |
 | 渐进分屏与几何窗口揭示 | FilmCraft `clips[].mask` + `keyframes` | `shape`, `center`, `size`, `feather`, `keyframes` | 传 `feather: 0` 覆盖 FilmCraft 默认 10px 羽化 |
 | 绿幕 / 蓝幕 / 单色键合成与前后穿插 | FilmCraft `clips[].chroma` + 复制前景同源上轨 + `mask` | `method: "ultra_key" \| "color_key"`, `key_color`, `spill` | 复杂非单色背景人物用 `openedit matting` 转 ProRes 4444 RGBA |
 | 多轨成组旋转、缩放与统一调色 | FilmCraft `composites[]` 或 EffectCraft 合成叠层 | `tracks`, `transform`, `keyframes`, `grading`, `mask` | 在 `clip.nest` 嵌套片段外层统一施加运动与校色 |
@@ -29,9 +33,9 @@
 
 ---
 
-## 18 个内置 EffectCraft 声明式配方（`overlays[].recipe`）
+## 22 个内置 EffectCraft 声明式配方（`overlays[].recipe`）
 
-在 `edit-plan.json` 的 `overlays[]`（或 `render-overlay --spec ...`）中直接声明 `recipe` 与 `params`，无需手写长 `layers` 数组或 JSX 脚本；注意**不能与 `layers` 或 `script` 混用**，且画布尺寸/安全区按当前项目 `width` / `height` 自适应缩放；引用本地素材的配方（`whip_transition`、`impact_punch`、`parallax_3d_scene`、`hero_ring_cutout`）同样经 `.provenance.json` 校验并入 `素材来源.md`。`hero_ring_cutout` 与 `editorial_card` 支持共享 `theme` 视觉令牌（`editorial_scrapbook` / `neon_cyber` / `cinema_clean`）。
+在 `edit-plan.json` 的 `overlays[]`（或 `render-overlay --spec ...`）中直接声明 `recipe` 与 `params`，无需手写长 `layers` 数组或 JSX 脚本；注意**不能与 `layers` 或 `script` 混用**，且画布尺寸/安全区按当前项目 `width` / `height` 自适应缩放；引用本地素材的配方（`whip_transition`、`velocity_cut`、`impact_punch`、`parallax_3d_scene`、`hero_ring_cutout`、`portal_mirror_composite`、`ghost_clone_echo`、`match_cut_mask_wipe`）同样经 `.provenance.json` 校验并入 `素材来源.md`。`hero_ring_cutout` 与 `editorial_card` 支持共享 `theme` 视觉令牌（`editorial_scrapbook` / `neon_cyber` / `cinema_clean`）。
 
 ### 1. `title_card` — 居中主副标题卡片
 
@@ -123,7 +127,7 @@
   "start": 0.0,
   "duration": 2.2,
   "recipe": "chapter_opener",
-  "params": {"badge": "PART 01", "title": "开源剪辑工作流", "subtitle": "支持 18 套透明与 Hero 配方"}
+  "params": {"badge": "PART 01", "title": "开源剪辑工作流", "subtitle": "支持 22 套透明与 Hero 配方"}
 }
 ```
 
@@ -156,11 +160,31 @@
 
 - **可选**：`theme`、`panels`（`1..3` 栏，框内保持 100% 透明 Alpha 直透主视频）、`labels`（各栏左下暗底角标数组）、`header`（顶部档案标题徽章）、`border_color`、`accent_color`、`badge_bg`、`border_width`（`2..20`）、`gap_px`、`margin_ratio`、`animate_in`、`glow`。
 
+### 19. `frosted_glass_tag` — 极简杂志毛玻璃服装 / 主题标签
+
+- **必填**：`title`（`<= 80` 字符）。
+- **可选**：`kicker`（顶部英文字号小标，`<= 60`）、`swatch_color`（左下同色系圆点，`#6082A8`）、`theme_mode`（`light` | `dark`，默认 `light`；深色外套特写自动切换 `dark`）、`corner`（`top_left` | `top_right` | `bottom_left` | `bottom_right` | `custom`，默认 `top_left`）、`position`（`[nx, ny]` `0.08..0.92`，`corner="custom"` 时必填）、`tilt_deg`（`-12..12`，默认 `-1.8`）、`animate_in`（`0..1.5`，默认 `0.26`）、`animate_out`（`0..1.5`，默认 `0.18`）。自动按标题视觉宽度防裁切计算框宽。
+
+### 20. `portal_mirror_composite` — 镜面 / 门框穿镜双区融合合成（素材 Hero 配方）
+
+- **必填**：`background`（干净空镜/背景底板路径）、`foreground`（RGBA / ProRes 4444 透明人物前景，如 `openedit matting` 输出）。
+- **可选**：`portal_quad`（`3..12` 个 `[nx, ny]` `0..1` 多边形顶点定界镜面或门框玻璃区域）、`mode`（`enter` 走入镜内 | `exit` 迈出镜外，默认 `enter`）、`cross_start` / `cross_end`（交叉融合时段）、`feather_px`（边界羽化像素，默认 `14`）、`glass_tint`（`#B8D6E8`）、`glass_tint_amount`（`0..100`，默认 `22`）、`glass_blur`（`0..30`，默认 `2.5`）、`reflection`（同步镜面水平翻转倒影，默认 `true`）、`sheen`（镜面玻璃扫光，默认 `true`）。严禁用硬黑条切断人物，彻底杜绝 AI 穿镜水波纹与穿帮残留。
+
+### 21. `ghost_clone_echo` — 人物动势渐变残影分身拖尾（素材 Hero 配方）
+
+- **必填**：`foreground`（RGBA / ProRes 4444 透明主体抠像）。
+- **可选**：`background`（背景底板，省略时透明直叠主时间轴）、`clones`（`2..6` 层拖尾分身，默认 `4`）、`step_delay`（逐层延时间隔 `0.02..0.30`s）、`spread_x` / `spread_y`（`1080p` 基准散开位移）、`scale_step`（逐层缩放步长）、`tint_color`（首层染色 `#38BDF8`）、`secondary_color`（尾层渐变染色 `#A855F7`）、`blend_mode`（`Screen` | `Add` | `Normal`）、`peak_opacity`（`15..95`）、`glow`（发光，默认 `true`）。
+
+### 22. `match_cut_mask_wipe` — 斜切匹配擦除 + 光带接缝（素材 Hero 配方）
+
+- **必填**：`clip_a`（出画素材）、`clip_b`（入画素材）。
+- **可选**：`wiper`（可选穿过画面的透明前景柱体/人物遮挡物）、`direction`（`left_to_right` | `right_to_left` | `bottom_to_top` | `top_to_bottom`）、`angle_deg`（`-45..45` 斜切角）、`feather_px`（`2..120` 边缘羽化）、`edge_glow_color` / `edge_glow_opacity`（接缝柔和光带扫过）、`zoom_bridge`（`0..18` 衔接微缩放动势桥接）。
+
 > 边界：上述素材驱动配方引用的媒体文件同样会经过 `validate_plan` 本地安全路径解析与 `.provenance.json` 来源 SHA-256 核验；EffectCraft 渲染时自动加入内容寻址缓存键。
 
 ---
 
-## 10 个 HyperFrames 动画、UI 连续舞台与技术流 MG 配方（`backend: "hyperframes"`）
+## 14 个 HyperFrames 动画、UI 连续舞台与技术流 MG 配方（`backend: "hyperframes"`）
 
 当需要制作**KPI 数据图表**、**UI 级连续画布过渡**或**平面剪贴簿 / 技术流 MG 包装**时，可在 `overlays[]`（或 `render-overlay --spec`）中指定 `"backend": "hyperframes"`，引擎会将其纯离线渲染为 `ProRes 4444 RGBA (.mov, yuva444p12le)` 并复用 `overlay-cache` 缓存直接合成进 FilmCraft：
 
@@ -176,9 +200,13 @@
 | `text_matte_dissolve` | 大字标题遮罩填充 + 方向性星尘粒子消散 | `theme`, `text`, `subtitle`, `fill_image?|fill_video?`, `source_in?`, `dissolve_start`, `dissolve_direction` (`right\|left\|up`), `particle_count`, `font_size`, `glow` | 支持动态视频实时绘制字内流动画面（`fill_video`）或静图填充 + 确定性粒子星尘消散 |
 | `ui_flow_stage` | 单画布共享元素 FLIP 展开 + RK4 弹簧物理 + 虚拟相机推拉摇移 | `theme`, `cards: [{title, subtitle?, tag?, image?|video?, source_in?, accent_color?}]` (`2..4` 项), `focus_index`, `states` (`overview\|focus\|split\|hero_zoom`), `spring_stiffness`, `spring_damping`, `camera_zoom`, `motion_blur_strength` | **多卡同播 60fps 活视频（告别 PPT 静图）**，同一连续画布完成列表→聚焦→大特写 UI 切换与速度耦合方向模糊 |
 | `kinetic_ui_title` | 现代 UI 三联动微交互标题（`blur + scale + y` 微距错峰 + 玻璃衬卡） | `theme`, `title`, `subtitle`, `badge`, `stagger_ms`, `reveal_style` (`blur_scale_y\|clip_wipe\|spring_card`), `spring_stiffness`, `spring_damping`, `glass_card` | 按中英文语义拆词 20–40ms 弹性错峰入场，支持剪贴蒙版展开与克制玻璃卡片 |
+| `magic_bento_beam` | Magic UI 风格 Bento 节点拓扑 + 流动 SVG 光束（Animated Beam）+ 扫边光环（Border Beam） | `theme`, `title`, `subtitle`, `badge`, `hub_label`, `hub_badge`, `nodes: [{label, detail?, tag?, highlight?}]` (`2..4` 项), `beam_color`, `bg_opacity` | 适合 AI 工作流架构、多模块流向主控中心演示；设 `bg_opacity: 0` 可作透明悬浮卡片 |
+| `spotlight_reveal` | 顶部摆动聚光灯体积光锥扫光 + 地面光斑 + 标题辉光揭示 | `theme`, `title`, `subtitle`, `badge`, `swing_deg` (`5..45`), `beam_color`, `font_size`, `bg_opacity` | 适合开场金句、章节引出与概念定调；阻尼摆动最终精准定焦于中心排版 |
+| `candlestick_chart` | 深色交易终端 K 线蜡烛图（OHLC 逐根生长 + 均线描边 + 实时跳价 + 弹性拐点标注） | `theme`, `title`, `symbol`, `badge`, `candles: [{label?, open, high, low, close}]` (`4..24` 根), `up_color`, `down_color`, `ma_color`, `callout_index`, `callout_label`, `bg_opacity` | 自动校验 OHLC 上下影线边界并绘制 3 期移动均线，适合财经/行情/增长拐点讲解 |
+| `editorial_collage_card` | 商业杂志风半调网点纸底 + 胶带贴纸剪报框 + 定格组装动画 | `theme`, `title`, `kicker`, `note`, `items: [{caption?, accent?, image?|video?, source_in?}]` (`1..3` 项), `bg_color`, `paper_color`, `ink_color`, `bg_opacity`, `stop_motion_fps` (`6..24`) | 复刻杂志拼贴质感（支持活视频/图片/纯文字剪报），按 `stop_motion_fps` 步进量化出定格装配感；无本地素材时可配合 [半调纸拼贴三闸门流程](collage-broll.md) |
 
-- **通用样式与质检参数**：数据动画 4 套配方支持 `accent_color`、`highlight_color`、`bg_color`、`bg_opacity`；UI 连续动效与技术流 6 套 MG 配方支持 `theme`（`editorial_scrapbook` / `neon_cyber` / `cinema_clean`）统配色盘，支持横/竖屏及 4K 按短边自适应缩放，容器配方优先传本地 **`video` + `source_in`**（自动转码预裁为同帧率静音 H.264 进 `assets/` 防冻帧，保留 `image`/`fill_image` 向后兼容）并自动进 `.provenance.json` 溯源与 `overlay-cache` 哈希；设 `"check": true` 可额外执行 `hyperframes check` 布局与 WCAG 对比度核验。
-- **官方全量 Catalog 组件与自定义 HTML 接入（448+ Block / Component）**：除上述 10 套开箱即用配方外，还可用 `openedit hyperframes-catalog --query <关键词> [--tag <标签>]` 搜索官方全部转场、叠层、动态字体、Mock UI、图表地图、WebGL/WebGPU Shader 与 3D 组件，用 `openedit hyperframes-catalog --add <名称...> --dir <工程目录>` 一键初始化并安装，编写/组合 `index.html`（遵循 `~/.agents/skills/hyperframes/SKILL.md` 契约，可引用自动链接的 `vendor/gsap.min.js` 与 `vendor/cjk.ttf`）后在 `overlays[]` 传入 `"backend": "hyperframes", "html": "<工程目录>/index.html"` 即可自动渲染为 `ProRes 4444 RGBA .mov` 合入 FilmCraft 主轨（若所装模块含 CDN 链接需放行时加 `"allow_network": true`）。
+- **通用样式与质检参数**：数据/UI/MG 配方支持 `accent_color`、`bg_color`、`bg_opacity` 或共享 `theme`（`editorial_scrapbook` / `neon_cyber` / `cinema_clean`）统配色盘，支持横/竖屏及 4K 按短边自适应缩放，容器配方优先传本地 **`video` + `source_in`**（自动转码预裁为同帧率静音 H.264 进 `assets/` 防冻帧，保留 `image`/`fill_image` 向后兼容）并自动进 `.provenance.json` 溯源与 `overlay-cache` 哈希；设 `"check": true` 可额外执行 `hyperframes check` 布局与 WCAG 对比度核验。发布片整片编排语法见 [商业发布片编排与动效映射](launch-choreography.md)，硬核数学公式/算法演示见 [Manim 动画指南](manim.md)。
+- **官方全量 Catalog 组件与自定义 HTML 接入（448+ Block / Component）**：除上述 14 套开箱即用配方外，还可用 `openedit hyperframes-catalog --query <关键词> [--tag <标签>]` 搜索官方全部转场、叠层、动态字体、Mock UI、图表地图、WebGL/WebGPU Shader 与 3D 组件，用 `openedit hyperframes-catalog --add <名称...> --dir <工程目录>` 一键初始化并安装，编写/组合 `index.html`（遵循 `~/.agents/skills/hyperframes/SKILL.md` 契约，可引用自动链接的 `vendor/gsap.min.js` 与 `vendor/cjk.ttf`）后在 `overlays[]` 传入 `"backend": "hyperframes", "html": "<工程目录>/index.html"` 即可自动渲染为 `ProRes 4444 RGBA .mov` 合入 FilmCraft 主轨（若所装模块含 CDN 链接需放行时加 `"allow_network": true`）。
 
 ```json
 {

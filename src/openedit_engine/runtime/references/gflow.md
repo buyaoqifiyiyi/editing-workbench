@@ -34,3 +34,7 @@
 2. **所有调用严格串行（禁并发浏览器配置锁）**：多个镜头或图片生成任务必须按队列串行提交，并发调用会直接触发 `ProfileLockedError`。
 3. **迁移宿主模型参数边界**：`veo-lite` 在当前宿主不支持强传 `--duration` / `--resolution`（触发参数校验报错但不扣费，按默认配置提交即可）；需要多图参考锁相与精确 `4s / 16:9` 控制时选用 `omni-1.2`（`--duration 4 --aspect 16:9`）。
 4. **`MediaDownloadError` 免费拉回守卫**：若日志显示 `charged: "yes"` 云端已扣费成片，但因代理波动在 `flow-content.google` 下载阶段报错，**严禁重发 `video` 重新生成**；直接取回回执中的 `media_id`，改用 `gflow data download --out <dir> --json <media_id>` 免费重试拉回本地。
+
+## 与半调纸拼贴 B-roll 工作流联动
+
+当口播或解说出现无法实拍或截屏的抽象概念句时，可将 `gflow image --model nano2` + `gflow video --initial-frame ... --end-frame ... --normalize` 接入 **三闸门审批流程**（先确认隐喻 → 再确认拼贴静帧 → 最后生成首尾帧组装动画），详见 [半调纸拼贴 B-roll 工作流](collage-broll.md)。
