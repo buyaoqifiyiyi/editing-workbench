@@ -34,6 +34,9 @@ RECIPE_PATH_PARAMS = {
     'portal_mirror_composite': ('background', 'foreground'),
     'ghost_clone_echo': ('foreground', 'background'),
     'match_cut_mask_wipe': ('clip_a', 'clip_b', 'wiper'),
+    'subject_interleave_stage': ('foreground', 'background'),
+    'progressive_split_reveal': ('clip_1', 'clip_2', 'clip_3', 'clip_4'),
+    'text_video_knockout': ('video',),
 }
 HERO_MOTION_BLUR_RECIPES = frozenset(RECIPE_PATH_PARAMS)
 
@@ -688,6 +691,111 @@ def _validate_params(recipe_name, raw_params, duration):
         p['tilt_y_deg'] = _check_num(p.get('tilt_y_deg', default_tilt), 'params.tilt_y_deg', -35.0, 35.0)
         p['position_y'] = _check_num(p.get('position_y', 0.55), 'params.position_y', 0.12, 0.88)
         p['size'] = _check_num(p['size'], 'params.size', 20.0, 300.0) if 'size' in p else None
+    elif recipe_name == 'two_tier_keyword_callout':
+        if 'text' not in p:
+            raise ValueError('overlay recipe two_tier_keyword_callout requires params.text')
+        p['text'] = _check_text(p['text'], 'params.text', 160)
+        for tk in ('tier1_text', 'tier2_text'):
+            if tk in p and p[tk] is not None:
+                p[tk] = _check_text(p[tk], f'params.{tk}', 80, allow_empty=True)
+            else:
+                p[tk] = ''
+        p['accent_color'] = _check_hex(p.get('accent_color', '#F59E0B'), 'params.accent_color')
+        p['underline_color'] = _check_hex(p.get('underline_color', '#EF4444'), 'params.underline_color')
+        p['text_color'] = _check_hex(p.get('text_color', '#111827'), 'params.text_color')
+        p['shadow_blur'] = _check_num(p.get('shadow_blur', 10.0), 'params.shadow_blur', 3.0, 15.0)
+        al = str(p.get('align', 'left'))
+        if al not in ('left', 'center'):
+            raise ValueError("params.align must be 'left' or 'center'")
+        p['align'] = al
+        p['position_y'] = _check_num(p.get('position_y', 0.72), 'params.position_y', 0.10, 0.90)
+    elif recipe_name == 'vertical_chapter_rail':
+        if 'label' not in p:
+            raise ValueError('overlay recipe vertical_chapter_rail requires params.label')
+        p['label'] = _check_text(p['label'], 'params.label', 24)
+        p['progress_start'] = _check_num(p.get('progress_start', 0.0), 'params.progress_start', 0.0, 1.0)
+        p['progress_end'] = _check_num(p.get('progress_end', 1.0), 'params.progress_end', 0.0, 1.0)
+        p['accent_color'] = _check_hex(p.get('accent_color', '#38BDF8'), 'params.accent_color')
+        p['label_color'] = _check_hex(p.get('label_color', '#EF4444'), 'params.label_color')
+        p['bg_color'] = _check_hex(p.get('bg_color', '#F8FAFC'), 'params.bg_color')
+        p['bg_opacity'] = _check_num(p.get('bg_opacity', 82.0), 'params.bg_opacity', 10.0, 100.0)
+        side = str(p.get('side', 'left'))
+        if side not in ('left', 'right'):
+            raise ValueError("params.side must be 'left' or 'right'")
+        p['side'] = side
+    elif recipe_name == 'reaction_circle_pip':
+        corner = str(p.get('corner', 'top_right'))
+        if corner not in ('top_left', 'top_right', 'bottom_left', 'bottom_right'):
+            raise ValueError('params.corner must be top_left, top_right, bottom_left, or bottom_right')
+        p['corner'] = corner
+        p['diameter_ratio'] = _check_num(p.get('diameter_ratio', 0.26), 'params.diameter_ratio', 0.16, 0.45)
+        p['border_color'] = _check_hex(p.get('border_color', '#FFFFFF'), 'params.border_color')
+        p['border_width'] = _check_num(p.get('border_width', 7.0), 'params.border_width', 2.0, 20.0)
+        if 'badge' in p and p['badge'] is not None:
+            p['badge'] = _check_text(p['badge'], 'params.badge', 12, allow_empty=True)
+        else:
+            p['badge'] = ''
+        p['badge_color'] = _check_hex(p.get('badge_color', '#FACC15'), 'params.badge_color')
+    elif recipe_name == 'subject_interleave_stage':
+        if 'foreground' not in p:
+            raise ValueError('overlay recipe subject_interleave_stage requires params.foreground')
+        p['foreground'] = _check_media_path(p['foreground'], 'params.foreground')
+        p['background'] = _check_media_path(p['background'], 'params.background') if p.get('background') is not None else None
+        p['headline'] = _check_text(p.get('headline', ''), 'params.headline', 80, allow_empty=True)
+        p['kicker'] = _check_text(p.get('kicker', ''), 'params.kicker', 60, allow_empty=True)
+        p['accent_color'] = _check_hex(p.get('accent_color', '#38BDF8'), 'params.accent_color')
+        p['text_color'] = _check_hex(p.get('text_color', '#FFFFFF'), 'params.text_color')
+        p['ring_count'] = _check_int(p.get('ring_count', 1), 'params.ring_count', 0, 2)
+        p['ring_speed'] = _check_num(p.get('ring_speed', 42.0), 'params.ring_speed', -360.0, 360.0)
+        p['interleave_split'] = _check_num(p.get('interleave_split', 0.54), 'params.interleave_split', 0.0, 0.9)
+        cm = str(p.get('camera_motion', 'push'))
+        if cm not in ('push', 'drift', 'static'):
+            raise ValueError('params.camera_motion must be push, drift, or static')
+        p['camera_motion'] = cm
+        p['rig_scale_start'] = _check_num(p.get('rig_scale_start', 100.0), 'params.rig_scale_start', 70.0, 140.0)
+        p['rig_scale_end'] = _check_num(p.get('rig_scale_end', 108.0), 'params.rig_scale_end', 70.0, 160.0)
+        p['headline_y'] = _check_num(p.get('headline_y', 0.36), 'params.headline_y', 0.12, 0.85)
+        p['fg_scale'] = _check_num(p.get('fg_scale', 100.0), 'params.fg_scale', 40.0, 160.0)
+    elif recipe_name == 'progressive_split_reveal':
+        for req in ('clip_1', 'clip_2'):
+            if req not in p:
+                raise ValueError(f'overlay recipe progressive_split_reveal requires params.{req}')
+        p['clip_1'] = _check_media_path(p['clip_1'], 'params.clip_1')
+        p['clip_2'] = _check_media_path(p['clip_2'], 'params.clip_2')
+        p['clip_3'] = _check_media_path(p['clip_3'], 'params.clip_3') if p.get('clip_3') is not None else None
+        p['clip_4'] = _check_media_path(p['clip_4'], 'params.clip_4') if p.get('clip_4') is not None else None
+        layout = str(p.get('layout', 'vertical_strips'))
+        if layout not in ('vertical_strips', 'horizontal_strips'):
+            raise ValueError('params.layout must be vertical_strips or horizontal_strips')
+        p['layout'] = layout
+        p['stagger'] = _check_num(p.get('stagger', 0.22), 'params.stagger', 0.05, 1.5)
+        p['reveal_dur'] = _check_num(p.get('reveal_dur', 0.32), 'params.reveal_dur', 0.08, 1.5)
+        p['slide_px'] = _check_num(p.get('slide_px', 72.0), 'params.slide_px', 0.0, 400.0)
+        p['divider_color'] = _check_hex(p.get('divider_color', '#FFFFFF'), 'params.divider_color')
+        p['divider_width'] = _check_num(p.get('divider_width', 4.0), 'params.divider_width', 0.0, 16.0)
+        labels = p.get('labels', [])
+        if not isinstance(labels, list) or len(labels) > 4:
+            raise ValueError('params.labels must be an array of up to 4 short strings')
+        p['labels'] = [_check_text(lbl, f'params.labels[{i}]', 24, allow_empty=True) for i, lbl in enumerate(labels)]
+    elif recipe_name == 'text_video_knockout':
+        for req in ('video', 'text'):
+            if req not in p:
+                raise ValueError(f'overlay recipe text_video_knockout requires params.{req}')
+        p['video'] = _check_media_path(p['video'], 'params.video')
+        p['text'] = _check_text(p['text'], 'params.text', 36)
+        p['subtitle'] = _check_text(p.get('subtitle', ''), 'params.subtitle', 80, allow_empty=True)
+        p['bg_color'] = _check_hex(p.get('bg_color', '#050811'), 'params.bg_color')
+        p['bg_opacity'] = _check_num(p.get('bg_opacity', 92.0), 'params.bg_opacity', 0.0, 100.0)
+        p['stroke_color'] = _check_hex(p.get('stroke_color', '#FFFFFF'), 'params.stroke_color')
+        p['stroke_width'] = _check_num(p.get('stroke_width', 2.0), 'params.stroke_width', 0.0, 16.0)
+        p['subtitle_color'] = _check_hex(p.get('subtitle_color', '#CBD5E1'), 'params.subtitle_color')
+        if 'size' in p and p['size'] is not None:
+            p['size'] = _check_num(p['size'], 'params.size', 48.0, 420.0)
+        else:
+            p['size'] = None
+        p['zoom_start'] = _check_num(p.get('zoom_start', 100.0), 'params.zoom_start', 80.0, 140.0)
+        p['zoom_end'] = _check_num(p.get('zoom_end', 112.0), 'params.zoom_end', 80.0, 180.0)
+        p['position_y'] = _check_num(p.get('position_y', 0.5), 'params.position_y', 0.2, 0.8)
     return p
 
 
@@ -3058,6 +3166,535 @@ def _expand_fancy_callout(p, w, h, dur):
     return layers
 
 
+def _expand_two_tier_keyword_callout(p, w, h, dur):
+    """Single-rail two-tier editorial phrase: Tier-1 solid highlight pill + Tier-2 dashed underline."""
+    unit = min(w, h)
+    font_sz = round(max(28.0, min(86.0, unit * 0.056)), 1)
+    text = p['text']
+    total_units = max(1.0, _text_visual_units(text))
+    total_w = min(w * 0.86, total_units * font_sz)
+    is_left = (p['align'] == 'left')
+    margin_x = round(w * 0.08, 2)
+    cy = round(h * p['position_y'], 2)
+    text_x = margin_x if is_left else round(w * 0.5, 2)
+    left_edge = margin_x if is_left else (w * 0.5 - total_w * 0.5)
+    t_in = round(min(0.24, dur * 0.22), 3)
+    out_keys = _fade_out_keys(dur, min(0.25, dur * 0.18)) if dur >= 0.4 else []
+    op_keys = [{'time': 0.0, 'value': 0.0}, {'time': t_in, 'value': 100.0}, *out_keys]
+
+    layers = [{
+        'type': 'shape', 'kind': 'rounded', 'name': 'kw2_backdrop',
+        'size': [round(total_w + font_sz * 1.1, 1), round(font_sz * 1.75, 1)],
+        'position': [round(left_edge + total_w * 0.5, 2), cy],
+        'fill': '#F8FAFC', 'fillOpacity': 92.0, 'stroke': '#E2E8F0', 'strokeWidth': 2.0,
+        'keyframes': [{'path': 'transform/opacity', 'keys': op_keys, 'interpolation': 'easeOut'}],
+    }]
+
+    def _span_box(sub):
+        if not sub:
+            return None
+        pos = text.find(sub)
+        if pos < 0:
+            return None
+        frac0 = _text_visual_units(text[:pos]) / total_units
+        frac_w = max(0.08, _text_visual_units(sub) / total_units)
+        return round(left_edge + total_w * (frac0 + frac_w * 0.5), 2), round(max(font_sz, total_w * frac_w + font_sz * 0.3), 1)
+
+    t1 = _span_box(p['tier1_text'])
+    if t1 is not None:
+        cx1, w1 = t1
+        layers.append({
+            'type': 'shape', 'kind': 'rounded', 'name': 'kw2_tier1_pill',
+            'size': [w1, round(font_sz * 1.18, 1)],
+            'position': [cx1, cy],
+            'fill': p['accent_color'], 'fillOpacity': 88.0, 'strokeWidth': 0.0,
+            'keyframes': [
+                {'path': 'transform/scale', 'keys': [{'time': 0.0, 'value': [0.0, 100.0]}, {'time': t_in, 'value': [100.0, 100.0]}], 'interpolation': 'easyEaseOut'},
+                {'path': 'transform/opacity', 'keys': op_keys, 'interpolation': 'easeOut'},
+            ],
+        })
+
+    t2 = _span_box(p['tier2_text'])
+    if t2 is not None:
+        cx2, w2 = t2
+        n_dash = max(3, min(8, round(w2 / max(12.0, font_sz * 0.45))))
+        seg_w = round((w2 / n_dash) * 0.65, 1)
+        dash_y = round(cy + font_sz * 0.66, 2)
+        x_start = cx2 - w2 * 0.5 + seg_w * 0.5
+        step = w2 / n_dash
+        for di in range(n_dash):
+            layers.append({
+                'type': 'shape', 'kind': 'rect', 'name': f'kw2_tier2_dash_{di + 1}',
+                'size': [seg_w, max(4.0, round(font_sz * 0.11, 1))],
+                'position': [round(x_start + di * step, 2), dash_y],
+                'fill': p['underline_color'], 'fillOpacity': 95.0, 'strokeWidth': 0.0,
+                'keyframes': [{'path': 'transform/opacity', 'keys': op_keys, 'interpolation': 'easeOut'}],
+            })
+
+    highlights = []
+    for m in re.finditer(r'(\d+(?:\.\d+)?)(年|月|日|元|%|°C|万|亿|s|x)?', text):
+        s_i, e_i = m.span(1)
+        if e_i > s_i:
+            highlights.append({'start': s_i, 'end': e_i, 'color': p['underline_color']})
+
+    blur_glow = round(float(p['shadow_blur']), 1)
+    layers.append({
+        'type': 'text', 'name': 'kw2_text', 'text': text,
+        'size': font_sz, 'color': p['text_color'],
+        'stroke': False, 'stroke_width': 0.0,
+        'justify': p['align'], 'position': [text_x, round(cy + font_sz * 0.34, 2)],
+        'styles': ['dropShadow'],
+        'effects': [{'name': 'ec.stylize.glow', 'values': {'threshold': 85.0, 'radius': blur_glow, 'intensity': 0.25}}],
+        'keyframes': [{'path': 'transform/opacity', 'keys': op_keys, 'interpolation': 'easeOut'}],
+        **({'highlights': highlights} if highlights else {}),
+    })
+    return layers
+
+
+def _expand_vertical_chapter_rail(p, w, h, dur):
+    """Top-side vertical frosted progress rail with animated fill and chapter label."""
+    rail_w = max(14, round(min(w, h) * 0.022))
+    rail_h = round(h * 0.22)
+    margin_x = round(w * 0.045, 2)
+    margin_y = round(h * 0.08, 2)
+    is_left = (p['side'] == 'left')
+    cx = round(margin_x + rail_w * 0.5, 2) if is_left else round(w - margin_x - rail_w * 0.5, 2)
+    cy = round(margin_y + rail_h * 0.5, 2)
+    comp_start = round((1.0 - p['progress_start']) * 100.0, 2)
+    comp_end = round((1.0 - p['progress_end']) * 100.0, 2)
+    out_keys = _fade_out_keys(dur, min(0.25, dur * 0.16)) if dur >= 0.4 else []
+
+    layers = [
+        {
+            'type': 'shape', 'kind': 'rounded', 'name': 'vrail_track',
+            'size': [rail_w, rail_h], 'position': [cx, cy],
+            'fill': p['bg_color'], 'fillOpacity': p['bg_opacity'],
+            'stroke': '#CBD5E1', 'strokeWidth': 1.5,
+            **({'keyframes': [{'path': 'transform/opacity', 'keys': out_keys, 'interpolation': 'easeOut'}]} if out_keys else {}),
+        },
+        {
+            'type': 'shape', 'kind': 'rounded', 'name': 'vrail_fill',
+            'size': [rail_w, rail_h], 'position': [cx, cy],
+            'fill': p['accent_color'], 'fillOpacity': 95.0, 'strokeWidth': 0.0,
+            'effects': [{'name': 'Linear Wipe', 'values': {'completion': comp_start, 'angle': 180.0, 'feather': 0.0}}],
+            'keyframes': [
+                {'path': 'effects/#1/completion', 'keys': [{'time': 0.0, 'value': comp_start}, {'time': round(dur, 4), 'value': comp_end}], 'interpolation': 'linear'},
+                *([{'path': 'transform/opacity', 'keys': out_keys, 'interpolation': 'easeOut'}] if out_keys else []),
+            ],
+        },
+    ]
+    lbl_sz = round(max(18.0, min(38.0, min(w, h) * 0.028)), 1)
+    lbl_x = round((cx + rail_w * 0.9) if is_left else (cx - rail_w * 0.9), 2)
+    layers.append({
+        'type': 'text', 'name': 'vrail_label', 'text': p['label'],
+        'size': lbl_sz, 'color': p['label_color'],
+        'stroke': True, 'stroke_color': '#FFFFFF', 'stroke_width': 2.0,
+        'justify': 'left' if is_left else 'right',
+        'position': [lbl_x, round(margin_y + lbl_sz * 1.05, 2)],
+        'styles': ['dropShadow'],
+        **({'keyframes': [{'path': 'transform/opacity', 'keys': out_keys, 'interpolation': 'easeOut'}]} if out_keys else {}),
+    })
+    return layers
+
+
+def _expand_reaction_circle_pip(p, w, h, dur):
+    """Transparent-center circular white-bordered reaction ring with optional comic badge."""
+    unit = min(w, h)
+    diam = round(unit * p['diameter_ratio'])
+    mx, my = round(w * 0.055, 2), round(h * 0.065, 2)
+    is_left = p['corner'].endswith('left')
+    is_top = p['corner'].startswith('top')
+    cx = round(mx + diam * 0.5, 2) if is_left else round(w - mx - diam * 0.5, 2)
+    cy = round(my + diam * 0.5, 2) if is_top else round(h - my - diam * 0.5, 2)
+    pop_in = round(min(0.24, dur * 0.2), 3)
+    out_keys = _fade_out_keys(dur, min(0.26, dur * 0.18)) if dur >= 0.4 else []
+
+    layers = [{
+        'type': 'shape', 'kind': 'ellipse', 'name': 'reaction_ring',
+        'size': [diam, diam], 'position': [cx, cy],
+        'fillType': 'none', 'fillOpacity': 0.0,
+        'stroke': p['border_color'], 'strokeWidth': p['border_width'],
+        'styles': ['dropShadow'],
+        'keyframes': [
+            {'path': 'transform/scale', 'keys': [{'time': 0.0, 'value': [72.0, 72.0]}, {'time': pop_in, 'value': [100.0, 100.0]}], 'interpolation': 'easyEaseOut'},
+            *([{'path': 'transform/opacity', 'keys': out_keys, 'interpolation': 'easeOut'}] if out_keys else []),
+        ],
+    }]
+    if p['badge']:
+        b_sz = round(max(20.0, min(52.0, diam * 0.22)), 1)
+        bx = round(cx + diam * 0.36, 2)
+        by = round(cy - diam * 0.36, 2)
+        layers.append({
+            'type': 'text', 'name': 'reaction_badge', 'text': p['badge'],
+            'size': b_sz, 'color': p['badge_color'],
+            'stroke': True, 'stroke_color': '#0F172A', 'stroke_width': max(2.0, round(b_sz * 0.1, 1)),
+            'justify': 'center', 'position': [bx, round(by + b_sz * 0.34, 2)],
+            'styles': ['dropShadow'],
+            'keyframes': [
+                {'path': 'transform/scale', 'keys': [{'time': 0.0, 'value': [0.0, 0.0]}, {'time': pop_in, 'value': [115.0, 115.0]}, {'time': round(min(dur, pop_in + 0.08), 3), 'value': [100.0, 100.0]}], 'interpolation': 'easyEaseOut'},
+                *([{'path': 'transform/opacity', 'keys': out_keys, 'interpolation': 'easeOut'}] if out_keys else []),
+            ],
+        })
+    return layers
+
+
+def _expand_subject_interleave_stage(p, w, h, dur):
+    """Master-rigged subject cutout + behind-subject headline/ring + front-torso ring interleave & kicker."""
+    cx, cy = round(w * 0.5, 2), round(h * 0.5, 2)
+    unit = min(w, h)
+    dur_r = round(dur, 4)
+
+    rig_kfs = []
+    if p['camera_motion'] != 'static':
+        s0, s1 = round(p['rig_scale_start'], 2), round(p['rig_scale_end'], 2)
+        if abs(s1 - s0) >= 0.05:
+            rig_kfs.append({
+                'path': 'transform/scale',
+                'keys': [{'time': 0.0, 'value': [s0, s0]}, {'time': dur_r, 'value': [s1, s1]}],
+                'interpolation': 'easeOut',
+            })
+        if p['camera_motion'] == 'drift':
+            dx = round(w * 0.015, 2)
+            dy = round(h * 0.012, 2)
+            rig_kfs.append({
+                'path': 'transform/position',
+                'keys': [{'time': 0.0, 'value': [round(cx - dx, 2), round(cy + dy, 2)]}, {'time': dur_r, 'value': [round(cx + dx, 2), round(cy - dy, 2)]}],
+                'interpolation': 'easeOut',
+            })
+
+    layers = [{
+        'type': 'null',
+        'name': 'interleave_rig',
+        'position': [cx, cy],
+        **({'keyframes': rig_kfs} if rig_kfs else {}),
+    }]
+    if p['background']:
+        layers.append({
+            'type': 'footage',
+            'name': 'interleave_bg',
+            'path': p['background'],
+            'time': 0.0,
+            'out': dur_r,
+            'position': [cx, cy],
+            'parent': {'layer': 'interleave_rig'},
+        })
+
+    ring_cx = cx
+    ring_cy = round(h * 0.46, 2)
+    ring_d = round(unit * 0.64, 1)
+    ring_rot_kfs = []
+    if abs(p['ring_speed']) >= 0.1:
+        ring_rot_kfs.append({
+            'path': 'transform/rotation',
+            'keys': [{'time': 0.0, 'value': 0.0}, {'time': dur_r, 'value': round(p['ring_speed'] * dur, 2)}],
+        })
+
+    if p['ring_count'] >= 1:
+        layers.append({
+            'type': 'shape',
+            'kind': 'ellipse',
+            'name': 'interleave_back_ring',
+            'size': [ring_d, ring_d],
+            'position': [ring_cx, ring_cy],
+            'fillType': 'none',
+            'fillOpacity': 0.0,
+            'stroke': p['accent_color'],
+            'strokeWidth': max(4.0, round(unit * 0.008, 1)),
+            'dash': [max(16.0, round(unit * 0.04, 1)), max(10.0, round(unit * 0.025, 1))],
+            'parent': {'layer': 'interleave_rig'},
+            'styles': ['outerGlow'],
+            **({'keyframes': ring_rot_kfs} if ring_rot_kfs else {}),
+        })
+
+    if p['headline']:
+        h_sz = round(max(44.0, min(180.0, unit * 0.13)), 1)
+        hy = round(h * p['headline_y'] + h_sz * 0.34, 2)
+        h_in = round(min(0.28, dur * 0.2), 3)
+        h_out = _fade_out_keys(dur, min(0.26, dur * 0.16)) if dur >= 0.5 else []
+        layers.append({
+            'type': 'text',
+            'name': 'interleave_mid_headline',
+            'text': p['headline'],
+            'size': h_sz,
+            'color': p['text_color'],
+            'justify': 'center',
+            'position': [cx, hy],
+            'parent': {'layer': 'interleave_rig'},
+            'styles': ['dropShadow'],
+            'keyframes': [
+                {'path': 'transform/opacity', 'keys': _clamp_monotone_keys([{'time': 0.0, 'value': 0.0}, {'time': h_in, 'value': 100.0}, *h_out], dur_r), 'interpolation': 'easeOut'},
+            ],
+        })
+
+    fg_sc = round(p['fg_scale'], 2)
+    layers.append({
+        'type': 'footage',
+        'name': 'interleave_fg',
+        'path': p['foreground'],
+        'time': 0.0,
+        'out': dur_r,
+        'position': [cx, cy],
+        'scale': [fg_sc, fg_sc],
+        'parent': {'layer': 'interleave_rig'},
+    })
+
+    if p['ring_count'] >= 2 or (p['ring_count'] == 1 and p['interleave_split'] > 0.05):
+        split_y = round(h * p['interleave_split'], 2)
+        layers.append({
+            'type': 'shape',
+            'kind': 'ellipse',
+            'name': 'interleave_front_ring',
+            'size': [ring_d, ring_d],
+            'position': [ring_cx, ring_cy],
+            'fillType': 'none',
+            'fillOpacity': 0.0,
+            'stroke': p['accent_color'],
+            'strokeWidth': max(4.0, round(unit * 0.008, 1)),
+            'dash': [max(16.0, round(unit * 0.04, 1)), max(10.0, round(unit * 0.025, 1))],
+            'parent': {'layer': 'interleave_rig'},
+            'styles': ['outerGlow'],
+            'track_matte': {'layer': 'interleave_front_matte', 'kind': 'alpha'},
+            **({'keyframes': ring_rot_kfs} if ring_rot_kfs else {}),
+        })
+        layers.append({
+            'type': 'solid',
+            'name': 'interleave_front_matte',
+            'color': '#FFFFFF',
+            'parent': {'layer': 'interleave_rig'},
+            'masks': [{
+                'vertices': [[0.0, split_y], [float(w), split_y], [float(w), float(h)], [0.0, float(h)]],
+                'closed': True,
+                'mode': 'add',
+                'feather': 6.0,
+            }],
+        })
+
+    if p['kicker']:
+        k_sz = round(max(20.0, min(64.0, unit * 0.042)), 1)
+        ky = round(h * 0.80, 2)
+        bw = round(min(w * 0.78, max(200.0, len(p['kicker']) * k_sz * 0.92 + k_sz * 2.0)), 1)
+        bh = round(k_sz * 2.05, 1)
+        layers.append({
+            'type': 'shape',
+            'kind': 'rounded',
+            'name': 'interleave_kicker_pill',
+            'size': [bw, bh],
+            'cornerRadius': round(bh * 0.5, 1),
+            'position': [cx, ky],
+            'fill': '#0F172A',
+            'fillOpacity': 84.0,
+            'stroke': p['accent_color'],
+            'strokeWidth': 2.5,
+            'parent': {'layer': 'interleave_rig'},
+            'styles': ['dropShadow'],
+        })
+        layers.append({
+            'type': 'text',
+            'name': 'interleave_kicker_text',
+            'text': p['kicker'],
+            'size': k_sz,
+            'color': p['text_color'],
+            'justify': 'center',
+            'position': [cx, round(ky + k_sz * 0.34, 2)],
+            'parent': {'layer': 'interleave_rig'},
+        })
+    return layers
+
+
+def _expand_progressive_split_reveal(p, w, h, dur):
+    """Progressive N-panel vertical/horizontal split-screen reveal using composition-space solid mattes."""
+    clips = [p['clip_1'], p['clip_2']]
+    if p['clip_3']:
+        clips.append(p['clip_3'])
+    if p['clip_4']:
+        clips.append(p['clip_4'])
+    n = len(clips)
+    cx, cy = round(w * 0.5, 2), round(h * 0.5, 2)
+    dur_r = round(dur, 4)
+    is_vert = p['layout'] == 'vertical_strips'
+    labels = p['labels']
+    layers = []
+
+    for idx, clip_path in enumerate(clips):
+        t0 = round(min(max(0.0, dur - 0.12), idx * p['stagger']), 4)
+        t1 = round(min(dur_r, t0 + p['reveal_dur']), 4)
+        if t1 <= t0:
+            t1 = round(min(dur_r, t0 + 0.05), 4)
+
+        if is_vert:
+            x0 = round(w * (idx / n), 2)
+            x1 = round(w * ((idx + 1) / n), 2)
+            y0, y1 = 0.0, float(h)
+            start_pos = [cx, round(cy + p['slide_px'] * (1 if idx % 2 == 0 else -1), 2)]
+        else:
+            x0, x1 = 0.0, float(w)
+            y0 = round(h * (idx / n), 2)
+            y1 = round(h * ((idx + 1) / n), 2)
+            start_pos = [round(cx + p['slide_px'] * (1 if idx % 2 == 0 else -1), 2), cy]
+
+        op_keys = _clamp_monotone_keys(
+            ([{'time': 0.0, 'value': 0.0}, {'time': t0, 'value': 0.0}, {'time': t1, 'value': 100.0}]
+             if t0 > 0.01 else [{'time': 0.0, 'value': 0.0}, {'time': t1, 'value': 100.0}]),
+            dur_r,
+        )
+        pos_keys = _clamp_monotone_keys(
+            ([{'time': t0, 'value': start_pos}, {'time': t1, 'value': [cx, cy]}]
+             if p['slide_px'] > 0.5 else [{'time': 0.0, 'value': [cx, cy]}]),
+            dur_r,
+        )
+        matte_name = f'split_matte_{idx + 1}'
+        layers.append({
+            'type': 'footage',
+            'name': f'split_clip_{idx + 1}',
+            'path': clip_path,
+            'time': 0.0,
+            'out': dur_r,
+            'position': [cx, cy],
+            'track_matte': {'layer': matte_name, 'kind': 'alpha'},
+            'keyframes': [
+                {'path': 'transform/opacity', 'keys': op_keys, 'interpolation': 'easeOut'},
+                *([{'path': 'transform/position', 'keys': pos_keys, 'interpolation': 'easyEaseOut'}] if p['slide_px'] > 0.5 else []),
+            ],
+        })
+        layers.append({
+            'type': 'solid',
+            'name': matte_name,
+            'color': '#FFFFFF',
+            'masks': [{'vertices': [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], 'closed': True, 'mode': 'add', 'feather': 0.0}],
+        })
+
+        if idx < len(labels) and labels[idx]:
+            lsz = round(max(20.0, min(46.0, min(w, h) * 0.036)), 1)
+            lx = round((x0 + x1) * 0.5, 2)
+            ly = round(y1 - lsz * 1.4, 2) if is_vert else round((y0 + y1) * 0.5 + lsz * 0.34, 2)
+            layers.append({
+                'type': 'text',
+                'name': f'split_label_{idx + 1}',
+                'text': labels[idx],
+                'size': lsz,
+                'color': '#FFFFFF',
+                'stroke': True,
+                'stroke_color': '#0F172A',
+                'stroke_width': max(2.0, round(lsz * 0.1, 1)),
+                'justify': 'center',
+                'position': [lx, ly],
+                'styles': ['dropShadow'],
+                'keyframes': [{'path': 'transform/opacity', 'keys': op_keys, 'interpolation': 'easeOut'}],
+            })
+
+    if p['divider_width'] > 0.2:
+        for idx in range(1, n):
+            t0 = round(min(max(0.0, dur - 0.12), idx * p['stagger']), 4)
+            t1 = round(min(dur_r, t0 + p['reveal_dur'] * 0.7), 4)
+            if t1 <= t0:
+                t1 = round(min(dur_r, t0 + 0.04), 4)
+            div_op = _clamp_monotone_keys(
+                ([{'time': 0.0, 'value': 0.0}, {'time': t0, 'value': 0.0}, {'time': t1, 'value': 100.0}]
+                 if t0 > 0.01 else [{'time': 0.0, 'value': 0.0}, {'time': t1, 'value': 100.0}]),
+                dur_r,
+            )
+            if is_vert:
+                dx = round(w * (idx / n), 2)
+                dsize, dpos = [p['divider_width'], float(h)], [dx, cy]
+            else:
+                dy = round(h * (idx / n), 2)
+                dsize, dpos = [float(w), p['divider_width']], [cx, dy]
+            layers.append({
+                'type': 'shape',
+                'kind': 'rect',
+                'name': f'split_divider_{idx}',
+                'size': dsize,
+                'position': dpos,
+                'fill': p['divider_color'],
+                'strokeWidth': 0.0,
+                'keyframes': [{'path': 'transform/opacity', 'keys': div_op, 'interpolation': 'easeOut'}],
+            })
+    return layers
+
+
+def _expand_text_video_knockout(p, w, h, dur):
+    """Display text alpha track-matte filled with live video, optional poster backdrop and outline."""
+    cx, cy = round(w * 0.5, 2), round(h * p['position_y'], 2)
+    unit = min(w, h)
+    dur_r = round(dur, 4)
+    sz = p['size'] if p['size'] is not None else round(max(64.0, min(320.0, unit * 0.24)), 1)
+    text_y = round(cy + sz * 0.34, 2)
+    fade_in = round(min(0.28, dur * 0.18), 3)
+    out_keys = _fade_out_keys(dur, min(0.28, dur * 0.18)) if dur >= 0.5 else []
+
+    layers = []
+    if p['bg_opacity'] > 0.5:
+        layers.append({
+            'type': 'solid',
+            'name': 'knockout_backdrop',
+            'color': p['bg_color'],
+            'opacity': p['bg_opacity'],
+        })
+
+    z0, z1 = round(p['zoom_start'], 2), round(p['zoom_end'], 2)
+    fill_kfs = [
+        {'path': 'transform/opacity', 'keys': _clamp_monotone_keys([{'time': 0.0, 'value': 0.0}, {'time': fade_in, 'value': 100.0}, *out_keys], dur_r), 'interpolation': 'easeOut'},
+    ]
+    if abs(z1 - z0) >= 0.05:
+        fill_kfs.append({
+            'path': 'transform/scale',
+            'keys': [{'time': 0.0, 'value': [z0, z0]}, {'time': dur_r, 'value': [z1, z1]}],
+            'interpolation': 'easeOut',
+        })
+    layers.append({
+        'type': 'footage',
+        'name': 'knockout_fill_video',
+        'path': p['video'],
+        'time': 0.0,
+        'out': dur_r,
+        'position': [round(w * 0.5, 2), round(h * 0.5, 2)],
+        'track_matte': {'layer': 'knockout_matte_text', 'kind': 'alpha'},
+        'keyframes': fill_kfs,
+    })
+    layers.append({
+        'type': 'text',
+        'name': 'knockout_matte_text',
+        'text': p['text'],
+        'size': sz,
+        'color': '#FFFFFF',
+        'justify': 'center',
+        'position': [cx, text_y],
+    })
+    if p['stroke_width'] > 0.2:
+        layers.append({
+            'type': 'text',
+            'name': 'knockout_outline',
+            'text': p['text'],
+            'size': sz,
+            'color': '#FFFFFF',
+            'fillOpacity': 0.0,
+            'stroke': True,
+            'stroke_color': p['stroke_color'],
+            'stroke_width': p['stroke_width'],
+            'justify': 'center',
+            'position': [cx, text_y],
+            'keyframes': [
+                {'path': 'transform/opacity', 'keys': _clamp_monotone_keys([{'time': 0.0, 'value': 0.0}, {'time': fade_in, 'value': 100.0}, *out_keys], dur_r), 'interpolation': 'easeOut'},
+            ],
+        })
+    if p['subtitle']:
+        sub_sz = round(max(20.0, min(56.0, sz * 0.24)), 1)
+        layers.append({
+            'type': 'text',
+            'name': 'knockout_subtitle',
+            'text': p['subtitle'],
+            'size': sub_sz,
+            'color': p['subtitle_color'],
+            'justify': 'center',
+            'position': [cx, round(cy + sz * 0.85, 2)],
+            'styles': ['dropShadow'],
+            'keyframes': [
+                {'path': 'transform/opacity', 'keys': _clamp_monotone_keys([{'time': 0.0, 'value': 0.0}, {'time': fade_in, 'value': 100.0}, *out_keys], dur_r), 'interpolation': 'easeOut'},
+            ],
+        })
+    return layers
+
+
 RECIPES = {
     'title_card': {
         'description': 'Centered rounded backdrop + accent line + main/subtitle text with wipe reveal, highlights, and drop shadow.',
@@ -3431,6 +4068,102 @@ RECIPES = {
             'size': '20..300 px headline font size',
         },
         'builder': _expand_fancy_callout,
+    },
+    'two_tier_keyword_callout': {
+        'description': 'Single-rail two-tier keyword phrase with Tier-1 highlight pill, Tier-2 dashed underline, numeric boost, and soft shadow.',
+        'params': {
+            'text': 'required display text (<=160 chars)',
+            'tier1_text': 'optional substring emphasized with solid Tier-1 highlight block',
+            'tier2_text': 'optional substring underlined with Tier-2 dashed accent segments',
+            'accent_color': 'hex color for Tier-1 highlight pill (default #F59E0B)',
+            'underline_color': 'hex color for Tier-2 dashes and numeric accent (default #EF4444)',
+            'text_color': 'hex color for text (default #111827)',
+            'shadow_blur': '3..15 shadow/halo blur radius (default 10)',
+            'align': 'left | center single-rail alignment (default left)',
+            'position_y': '0.10..0.90 vertical position fraction (default 0.72)',
+        },
+        'builder': _expand_two_tier_keyword_callout,
+    },
+    'vertical_chapter_rail': {
+        'description': 'Top-side vertical frosted progress rail with animated vertical fill and chapter label.',
+        'params': {
+            'label': 'required short section label (<=24 chars)',
+            'progress_start': '0..1 initial progress fill fraction (default 0.0)',
+            'progress_end': '0..1 final progress fill fraction (default 1.0)',
+            'accent_color': 'hex color for fill bar (default #38BDF8)',
+            'label_color': 'hex color for chapter text (default #EF4444)',
+            'bg_color': 'hex color for rail track (default #F8FAFC)',
+            'bg_opacity': '10..100 rail background opacity (default 82)',
+            'side': 'left | right placement side (default left)',
+        },
+        'builder': _expand_vertical_chapter_rail,
+    },
+    'reaction_circle_pip': {
+        'description': 'Transparent-center circular white-bordered PiP reaction ring with optional pop-in comic badge.',
+        'params': {
+            'corner': 'top_left | top_right | bottom_left | bottom_right (default top_right)',
+            'diameter_ratio': '0.16..0.45 ring diameter relative to frame short edge (default 0.26)',
+            'border_color': 'hex ring stroke color (default #FFFFFF)',
+            'border_width': '2..20 px ring stroke thickness (default 7)',
+            'badge': 'optional comic accent tag e.g. "!!!" (<=12 chars)',
+            'badge_color': 'hex color for badge text (default #FACC15)',
+        },
+        'builder': _expand_reaction_circle_pip,
+    },
+    'subject_interleave_stage': {
+        'description': 'Master-rigged subject foreground/midground/background interleave with behind-subject headline, split ring wrap, and front kicker.',
+        'params': {
+            'foreground': 'required local RGBA/ProRes4444 cutout video or image',
+            'background': 'optional local background video/image (omit for transparent stage)',
+            'headline': 'optional giant behind-subject headline (<=80)',
+            'kicker': 'optional foreground pill kicker (<=60)',
+            'accent_color': 'hex ring/pill border color (default #38BDF8)',
+            'text_color': 'hex text color (default #FFFFFF)',
+            'ring_count': '0..2 interleaved geometric rings (default 1)',
+            'ring_speed': '-360..360 deg/s rotation (default 42)',
+            'interleave_split': '0.0..0.9 normalized torso front-wrap boundary (default 0.54)',
+            'camera_motion': 'push | drift | static (default push)',
+            'rig_scale_start': '70..140 initial master rig scale (default 100)',
+            'rig_scale_end': '70..160 ending master rig scale (default 108)',
+            'headline_y': '0.12..0.85 normalized vertical anchor (default 0.36)',
+            'fg_scale': '40..160 foreground cutout scale percent (default 100)',
+        },
+        'builder': _expand_subject_interleave_stage,
+    },
+    'progressive_split_reveal': {
+        'description': 'Progressive 2-4 strip split-screen reveal using composition-space solid alpha mattes and optional dividers/labels.',
+        'params': {
+            'clip_1': 'required local video/image for strip 1',
+            'clip_2': 'required local video/image for strip 2',
+            'clip_3': 'optional local video/image for strip 3',
+            'clip_4': 'optional local video/image for strip 4',
+            'layout': 'vertical_strips | horizontal_strips (default vertical_strips)',
+            'stagger': '0.05..1.5s delay between strip reveals (default 0.22)',
+            'reveal_dur': '0.08..1.5s reveal duration per strip (default 0.32)',
+            'slide_px': '0..400 px entry slide offset (default 72)',
+            'divider_color': 'hex divider bar color (default #FFFFFF)',
+            'divider_width': '0..16 px divider thickness (default 4)',
+            'labels': 'optional array of up to 4 short strip labels (<=24 chars each)',
+        },
+        'builder': _expand_progressive_split_reveal,
+    },
+    'text_video_knockout': {
+        'description': 'Display text alpha track-matte filled with live moving video, subtle zoom, optional backdrop and outline.',
+        'params': {
+            'video': 'required local video/image filling the text silhouette',
+            'text': 'required display text (<=36 chars)',
+            'subtitle': 'optional subtitle beneath display text (<=80)',
+            'bg_color': 'hex poster backdrop color (default #050811)',
+            'bg_opacity': '0..100 backdrop opacity, 0 omits opaque poster background (default 92)',
+            'stroke_color': 'hex optional glyph outline color (default #FFFFFF)',
+            'stroke_width': '0..16 px glyph outline width (default 2)',
+            'subtitle_color': 'hex subtitle color (default #CBD5E1)',
+            'size': 'optional 48..420 px font size',
+            'zoom_start': '80..140 initial fill video scale (default 100)',
+            'zoom_end': '80..180 ending fill video scale (default 112)',
+            'position_y': '0.2..0.8 normalized text center (default 0.5)',
+        },
+        'builder': _expand_text_video_knockout,
     },
 }
 

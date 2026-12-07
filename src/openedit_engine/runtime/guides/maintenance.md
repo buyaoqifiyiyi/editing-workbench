@@ -79,10 +79,10 @@ FC/EC 新版本进入 `upstream-upgrade` 的候选验证时，完整 `contract-c
 2. 发版前，在 `bootstrap_tools.py` 的核心组件清单固定两个后端的版本及各架构便携包的 SHA-256。同步修改 `pyproject.toml`、`openedit_engine.__version__` 和更新日志。在对应源码提交上创建 `vX.Y.Z` 正式 Release。发布说明写清用户可见变化、验证平台和已知限制。GitHub 自动生成的标签源码包对应这次发布。
 3. 用户通过工作台仓库的 Releases 接收更新，也可在仓库 Watch 设置中只订阅 Releases。Agent 连接时自动查询该仓库的最新正式版，使用 `describe_operations` 查看版本及发布链接。后端的上游扫描、候选验证与切换由开发者按需运行。
 
-### 经验复盘的三层消化规则（持续进化门禁）
+### 学习新知识与经验复盘的「代码 + 知识库」双向并行规则（三层消化门禁）
 
-凡收到项目复盘、实战踩坑或“把这次经验沉淀进工作台”，严禁把长篇过程直接追加到核心指南末尾（防上下文膨胀与中段遗忘），统一按三层消化：
+凡学习新教程、拆解创作者方法、做项目复盘或沉淀实战经验，严禁把长篇过程直接堆进核心指南（防上下文膨胀与中段遗忘），统一采用**代码 + 知识库双向并行**的三层消化规则：
 
-1. **第一层 · 代码与门禁优先（100% 自动执行）**：可量化判定的工程约束（如字幕整帧碰撞、句末「。」清理、AAC `-1.8 dBTP` 余量、`yuva444p12le` Alpha 提醒、帧残影/冻屏拦截）优先写入 `audit_project.py`、`captions.py`、`audio_master.py`、`media_prep.py`、`validate` 等代码层并补对应单元测试与 Schema。
-2. **第二层 · 命名配方与预设固化**：高频可复用的视听版式、声场母带或转场参数组合，固化为 `EffectCraft` / `HyperFrames` 命名配方或 `PRESETS`，让工作台一叫即出、零理解偏差。
-3. **第三层 · 主文档精炼合入 + 案例库归档**：仅跨项目通用的创作规律精炼合入对应主指南（若新经验替代旧经验须删除旧文字，守住 `test_knowledge_search.py` 的篇幅上限与全部 `#` 锚点）；单次成片的实测数据、参数基线与拉片流水账统一归档至 `src/openedit_engine/runtime/references/cases/`（`commercial-cases.md` / `corporate-cases.md` / `creative-cases.md`），平日常驻零占用，按需通过 `search_knowledge` 召回。
+1. **第一层 · 代码与门禁优先（确定性手艺与硬红线）**：跨项目高频可复用的量化约束与工程操作（如字幕碰撞、句末「。」清理、AAC `-1.8 dBTP` 余量、9:16 平台安全区、硬切占比、节奏停顿、防冻屏/溢色拦截等）优先下沉进 `audit_project.py`、`style_profiles.py`、`editorial_ops.py`、`captions.py`、`audio_master.py`、`motion_curves.py` 等代码层，并补最小单元测试与 `api.py` Schema；一次性奇招或纯主观审美取舍不强行写死。
+2. **第二层 · 命名配方与预设固化**：高频可复用的视听版式、转场/滤镜链、声场母带或赛道参数组合，固化为 `EffectCraft` / `HyperFrames` 命名配方、`shader-fx chain` 预设或 `STYLE_PROFILES`，让工作台一叫即出、零理解偏差。
+3. **第三层 · 知识库极简路由 + 案例库归档（双向同步瘦身）**：主文档只保留代码无法替人拍板的审美取舍、实拍/策划思路与一行“目标 → 代码/配方入口”极简路由；凡某段方法已落成代码，须同步删减旧文档里的重复参数教学，守住 `test_knowledge_search.py` 的篇幅上限与全部 `#` 锚点；单次成片的实测数据、参数基线与拉片流水账归档至 `src/openedit_engine/runtime/references/cases/`（`commercial-cases.md` / `corporate-cases.md` / `creative-cases.md`），平日常驻零占用，按需通过 `search_knowledge` 召回。

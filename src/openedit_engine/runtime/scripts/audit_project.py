@@ -1773,6 +1773,14 @@ def run_audit(args):
         plan, v1_clips, probes, visual_qc, pacing_qc, connection_qc, audio_qc, frame_metrics,
         rhythm_alignment=rhythm_alignment,
     )
+    profile_name = getattr(args, 'profile', None)
+    if profile_name:
+        import style_profiles
+        p_qc = style_profiles.evaluate_plan_against_profile(
+            plan, profile_name, caption_qc=caption_qc, visual_qc=visual_qc, editorial_qc=editorial_qc,
+        )
+        editorial_qc['profile_qc'] = p_qc
+        editorial_qc['warnings'].extend(p_qc['warnings'])
 
     report = {
         'status': 'attention' if attention_reasons else 'passed',
@@ -1827,6 +1835,14 @@ def main(argv=None):
     parser.add_argument('--font-check', default=None, help='Optional TTF/OTF/TTC font path to check caption/overlay glyph coverage')
     parser.add_argument('--sheet-frames', type=int, default=16, help='Target frames in [4, 120] for contact sheet (default 16)')
     parser.add_argument('--overlap-tolerance', type=float, default=0.01, help='Tolerance in seconds for source interval overlap check (default 0.01)')
+    parser.add_argument(
+        '--profile', default=None,
+        choices=(
+            'anime_mix', 'lyrical_mv', 'vlog', 'explainer_vertical', 'explainer_horizontal',
+            'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary',
+        ),
+        help='Optional genre style profile for profile discipline checks',
+    )
     args = parser.parse_args(argv)
     try:
         report = run_audit(args)

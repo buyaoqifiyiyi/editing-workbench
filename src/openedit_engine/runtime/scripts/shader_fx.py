@@ -5,8 +5,10 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 import cv2
 import moderngl
@@ -3045,6 +3047,197 @@ def run_effect(args):
     return report
 
 
+CHAIN_PRESETS = {
+    'warm_cinematic': [
+        {
+            'preset': 'duotone_grade',
+            'params': {
+                'shadowColor': [0.06, 0.04, 0.04],
+                'midColor': [0.62, 0.42, 0.28],
+                'highlightColor': [1.0, 0.94, 0.84],
+                'gamma': 1.05,
+                'highlightCap': 0.98,
+                'mixAmount': 0.35,
+                'grain': 0.03,
+            },
+        },
+        {
+            'preset': 'light_sweep',
+            'params': {
+                'direction': 115.0,
+                'width': 0.10,
+                'intensity': 1.1,
+                'color': [1.0, 0.92, 0.75],
+                'start': 0.1,
+                'duration': 0.9,
+                'travel': 1.4,
+            },
+        },
+        {
+            'preset': 'lens_flare',
+            'params': {
+                'source': [0.82, 0.80],
+                'brightness': 0.75,
+                'coreSize': 0.06,
+                'streakLength': 0.45,
+                'ringCount': 3.0,
+                'color': [1.0, 0.85, 0.55],
+                'ringColor': [1.0, 0.72, 0.38],
+            },
+        },
+    ],
+    'neon_night': [
+        {
+            'preset': 'duotone_grade',
+            'params': {
+                'shadowColor': [0.04, 0.05, 0.16],
+                'midColor': [0.16, 0.36, 0.62],
+                'highlightColor': [0.72, 0.96, 1.0],
+                'gamma': 1.2,
+                'highlightCap': 0.98,
+                'mixAmount': 0.45,
+                'grain': 0.025,
+            },
+        },
+        {
+            'preset': 'light_sweep',
+            'params': {
+                'direction': 70.0,
+                'width': 0.08,
+                'intensity': 1.6,
+                'color': [0.68, 0.95, 1.0],
+                'start': 0.1,
+                'duration': 0.7,
+                'travel': 1.5,
+            },
+        },
+        {
+            'preset': 'lens_flare',
+            'params': {
+                'source': [0.78, 0.78],
+                'brightness': 0.82,
+                'coreSize': 0.055,
+                'streakLength': 0.55,
+                'ringCount': 5.0,
+                'color': [0.55, 0.92, 1.0],
+                'ringColor': [0.72, 0.45, 1.0],
+            },
+        },
+    ],
+    'action_impact': [
+        {
+            'preset': 'duotone_grade',
+            'params': {
+                'shadowColor': [0.04, 0.04, 0.05],
+                'midColor': [0.46, 0.46, 0.48],
+                'highlightColor': [0.98, 0.96, 0.92],
+                'gamma': 0.85,
+                'highlightCap': 0.97,
+                'mixAmount': 0.30,
+                'grain': 0.035,
+            },
+        },
+        {
+            'preset': 'light_sweep',
+            'params': {
+                'direction': 95.0,
+                'width': 0.14,
+                'intensity': 2.0,
+                'color': [1.0, 0.96, 0.88],
+                'start': 0.05,
+                'duration': 0.4,
+                'travel': 1.6,
+            },
+        },
+        {
+            'preset': 'lens_flare',
+            'params': {
+                'source': [0.76, 0.76],
+                'brightness': 0.88,
+                'coreSize': 0.065,
+                'streakLength': 0.65,
+                'ringCount': 4.0,
+                'color': [1.0, 0.92, 0.80],
+                'ringColor': [1.0, 0.58, 0.25],
+            },
+        },
+    ],
+}
+
+
+def run_chain(args):
+    """Execute a curated 3-step shader effect chain (grade -> sweep -> flare)."""
+    chain_name = args.preset
+    if chain_name not in CHAIN_PRESETS:
+        raise ValueError(f'Unknown chain preset: {chain_name}')
+    src = Path(args.input).resolve()
+    if not src.is_file():
+        raise ValueError(f'--input media not found: {args.input}')
+    out_dir = core.new_directory(args.out)
+    want_alpha = bool(args.alpha)
+    extra = json.loads(args.params) if args.params else {}
+    if not isinstance(extra, dict):
+        raise ValueError('--params must decode to a JSON object keyed by step preset name')
+
+    steps_meta = []
+    cur_input = src
+    last_report = None
+    with tempfile.TemporaryDirectory(prefix='oe_shader_chain_') as tmp:
+        tmp_root = Path(tmp)
+        for idx, step in enumerate(CHAIN_PRESETS[chain_name]):
+            preset = step['preset']
+            merged_params = {**step['params'], **(extra.get(preset, {}) if isinstance(extra.get(preset), dict) else {})}
+            step_out = tmp_root / f'step_{idx + 1}_{preset}'
+            step_args = argparse.Namespace(
+                input=str(cur_input),
+                out=str(step_out),
+                preset=preset,
+                shader=None,
+                duration=args.duration,
+                fps=args.fps,
+                max_frames=args.max_frames,
+                params=json.dumps(merged_params, ensure_ascii=False),
+                bg=args.bg,
+                alpha=want_alpha,
+            )
+            last_report = run_effect(step_args)
+            cur_input = Path(last_report['output'])
+            steps_meta.append({
+                'step': idx + 1,
+                'preset': preset,
+                'params': merged_params,
+                'frames': last_report['frames'],
+            })
+
+        ext = '.mov' if want_alpha else '.mp4'
+        final_media = out_dir / f'chain{ext}'
+        final_preview = out_dir / 'preview_mid.png'
+        shutil.copy2(last_report['output'], final_media)
+        shutil.copy2(last_report['preview_png'], final_preview)
+
+    report = {
+        'status': 'passed',
+        'operation': 'shader-fx',
+        'mode': 'chain',
+        'preset': chain_name,
+        'renderer': last_report['renderer'],
+        'opengl_version': last_report['opengl_version'],
+        'width': last_report['width'],
+        'height': last_report['height'],
+        'fps': last_report['fps'],
+        'frames': last_report['frames'],
+        'alpha': want_alpha,
+        'pix_fmt': last_report['pix_fmt'],
+        'steps': steps_meta,
+        'input_sha256': file_hash.sha256(src),
+        'output': str(final_media),
+        'preview_png': str(final_preview),
+        'strict_decode': 'passed',
+    }
+    core.write_json(out_dir / 'shader-fx-report.json', report)
+    return report
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, 'reconfigure'):
@@ -3077,9 +3270,25 @@ def main(argv=None):
     p_fx.add_argument('--bg', default=None, help='Optional background image/video for optical light_wrap')
     p_fx.add_argument('--alpha', action='store_true', help='Export RGBA ProRes 4444 (yuva444p12le) .mov')
 
+    p_ch = sub.add_parser('chain', help='Render curated 3-step shader chain (duotone_grade -> light_sweep -> lens_flare)')
+    p_ch.add_argument('--input', required=True, help='Input video or image file')
+    p_ch.add_argument('--out', required=True, help='New output directory for chain.mp4 or chain.mov')
+    p_ch.add_argument('--preset', choices=tuple(CHAIN_PRESETS), default='warm_cinematic')
+    p_ch.add_argument('--duration', type=float, default=2.0)
+    p_ch.add_argument('--fps', type=float, default=30.0)
+    p_ch.add_argument('--max-frames', type=int, default=900)
+    p_ch.add_argument('--params', default=None, help='Optional JSON step uniform overrides keyed by preset name')
+    p_ch.add_argument('--bg', default=None, help='Optional background file')
+    p_ch.add_argument('--alpha', action='store_true', help='Export RGBA ProRes 4444 (yuva444p12le) .mov')
+
     args = parser.parse_args(argv)
     try:
-        report = run_transition(args) if args.subcommand == 'transition' else run_effect(args)
+        if args.subcommand == 'transition':
+            report = run_transition(args)
+        elif args.subcommand == 'chain':
+            report = run_chain(args)
+        else:
+            report = run_effect(args)
     except Exception as exc:
         print(json.dumps({'status': 'failed', 'error': str(exc)}, ensure_ascii=False, indent=1))
         return 1

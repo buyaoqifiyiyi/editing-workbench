@@ -13,6 +13,7 @@ CURVE_PRESETS = {
     'smooth_io': (0.35, 0.0, 0.65, 1.0),    # 柔和对称缓入缓出，叙事段运镜
     'hard_out': (0.0, 0.05, 0.0, 1.0),      # 快起长尾：起步快、尾段顺滑拉长（比 snap_out 柔）
     'hard_in': (1.0, 0.0, 1.0, 1.0),        # 极端缓入：前段几乎不动，末尾快速到位
+    'hover_hold': (0.85, 0.0, 0.15, 1.0),    # 滞空感（发布会风）：快冲 -> 中间慢漂悬停 -> 快收
     'overshoot': None,
 }
 
@@ -480,3 +481,32 @@ def compile_beat_reframe_jumps(beat_times, positions, duration, *, ramp_s=0.12, 
         xs.append({'property': 'position_x', 'time': round(dur, 6), 'value': round(cur_x, 5), 'interpolation': 'linear'})
         ys.append({'property': 'position_y', 'time': round(dur, 6), 'value': round(cur_y, 5), 'interpolation': 'linear'})
     return xs + ys
+
+
+AE_EXPRESSION_PRESETS = {
+    'hover_float': 'value + [0, Math.sin(time * {freq:g}) * {amp:g}, 0]',
+    'wiggle_air': 'wiggle({freq:g}, {amp:g})',
+    'counter_rotate': 'thisComp.layer("{parent}").transform.rotation * -1',
+    'loop_pingpong': 'loopOut("pingpong", {keyframes:d})',
+    'loop_cycle': 'loopOut("cycle", {keyframes:d})',
+    'counter_floor': 'Math.floor(linear(time, {t0:g}, {t1:g}, {v0:g}, {v1:g})).toFixed(0)',
+    'anti_scale_stroke': 'value / (length(toComp([0, 0]), toComp([0.7071, 0.7071])) || 0.001)',
+}
+
+_AE_EXPRESSION_DEFAULTS = {
+    'hover_float': {'freq': 3.2, 'amp': 5.0},
+    'wiggle_air': {'freq': 0.5, 'amp': 8.0},
+    'counter_rotate': {'parent': 'MasterRig'},
+    'loop_pingpong': {'keyframes': 0},
+    'loop_cycle': {'keyframes': 0},
+    'counter_floor': {'t0': 0.0, 't1': 1.2, 'v0': 0.0, 'v1': 100.0},
+    'anti_scale_stroke': {},
+}
+
+
+def get_ae_expression(name, **overrides):
+    """Return a battle-tested AE/EffectCraft JS expression preset with optional parameter overrides."""
+    if name not in AE_EXPRESSION_PRESETS:
+        raise ValueError(f'Unknown AE expression preset: {name!r}; choose from {", ".join(sorted(AE_EXPRESSION_PRESETS))}')
+    params = {**_AE_EXPRESSION_DEFAULTS[name], **overrides}
+    return AE_EXPRESSION_PRESETS[name].format(**params)

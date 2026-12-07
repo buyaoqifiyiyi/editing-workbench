@@ -97,6 +97,66 @@ def mark_audio(args, plan, before, source_plan, out, every):
                             'Plan only; no project build or export performed']}
 
 
+def _parse_stride_pattern(raw_pattern):
+    if not raw_pattern:
+        return None
+    parts = [p.strip() for p in str(raw_pattern).split(',') if p.strip()]
+    if not parts:
+        raise ValueError('--stride-pattern must contain one or more comma-separated numbers')
+    strides = []
+    for p in parts:
+        val = float(p)
+        if val < 0.25 or val > 16.0:
+            raise ValueError(f'--stride-pattern entries must be in [0.25, 16.0], got {val}')
+        strides.append(val)
+    return strides
+
+
+def _select_candidate_beats(cand_fracs, clip_count, *, every, stride_pattern, drop_us_list, withhold_s, groove_mode):
+    if withhold_s > 0 and drop_us_list:
+        w_us = round(withhold_s * 1_000_000)
+        cand_fracs = [
+            f for f in cand_fracs
+            if not any((d - w_us) <= f <= (d - 150_000) for d in drop_us_list)
+        ]
+
+    if stride_pattern is None and groove_mode == 'strict':
+        chosen = cand_fracs[every - 1::every][:clip_count]
+        return cand_fracs, chosen
+
+    sub = 4 if (stride_pattern and any(abs(s - round(s)) > 1e-6 for s in stride_pattern)) else 1
+    if sub > 1 and len(cand_fracs) >= 2:
+        grid = []
+        for a, b in zip(cand_fracs, cand_fracs[1:]):
+            step = (b - a) / sub
+            for k in range(sub):
+                grid.append(a + step * k)
+        grid.append(cand_fracs[-1])
+    else:
+        grid = list(cand_fracs)
+
+    chosen = []
+    idx = -1
+    equal_streak = 0
+    prev_step = None
+    for ci in range(clip_count):
+        base_beats = stride_pattern[ci % len(stride_pattern)] if stride_pattern else float(every)
+        step_ticks = max(1, round(base_beats * sub))
+        if prev_step == step_ticks:
+            equal_streak += 1
+        else:
+            equal_streak = 1
+        if groove_mode == 'tight_loose' and equal_streak >= 4:
+            step_ticks += sub
+            equal_streak = 0
+        prev_step = round(base_beats * sub)
+        idx += step_ticks
+        if idx >= len(grid):
+            break
+        chosen.append(grid[idx])
+    return cand_fracs, chosen
+
+
 def apply(args):
     import beats
     source_plan = Path(args.plan).resolve()
@@ -107,6 +167,13 @@ def apply(args):
     every = args.every
     if type(every) is not int or not 1 <= every <= 16:
         raise ValueError('Beat interval must be an integer from 1 to 16')
+    stride_pattern = _parse_stride_pattern(getattr(args, 'stride_pattern', None))
+    withhold_s = float(getattr(args, 'withhold_before_drop', 0.0) or 0.0)
+    if withhold_s < 0.0 or withhold_s > 20.0:
+        raise ValueError('--withhold-before-drop must be in [0.0, 20.0]')
+    groove_mode = getattr(args, 'groove_mode', 'strict') or 'strict'
+    if groove_mode not in ('strict', 'tight_loose'):
+        raise ValueError('--groove-mode must be strict|tight_loose')
     if source_plan == out or out.exists():
         raise ValueError('Beat application requires a new output file; never overwrite a plan')
     if not out.parent.is_dir():
@@ -138,19 +205,29 @@ def apply(args):
     use_downbeats = bool(getattr(args, 'use_downbeats', False))
     fps = Fraction(str(plan['canvas']['fps']))
     if _is_structure_source(args.beats):
-        _, pts_us, cov_low, cov_high = _load_structure_grid(args.beats, music, use_downbeats=use_downbeats)
-        candidates_us = [pt - offset for pt in pts_us if 0 < (pt - offset) < original_duration]
-        chosen_us = candidates_us[every - 1::every][:len(plan['clips'])]
-        if len(chosen_us) != len(plan['clips']):
+        grid, pts_us, cov_low, cov_high = _load_structure_grid(args.beats, music, use_downbeats=use_downbeats)
+        raw_cands = [Fraction(pt - offset, 1) for pt in pts_us if 0 < (pt - offset) < original_duration]
+        start_off_us = round(Decimal(str(grid['start_seconds'])) * 1_000_000) - offset
+        drop_us_list = [
+            start_off_us + round(Decimal(str(dp['time'])) * 1_000_000)
+            for dp in (grid.get('drop_points') or []) if isinstance(dp, dict) and 'time' in dp
+        ]
+        filtered_cands, chosen_fracs = _select_candidate_beats(
+            raw_cands, len(plan['clips']),
+            every=every, stride_pattern=stride_pattern,
+            drop_us_list=drop_us_list, withhold_s=withhold_s, groove_mode=groove_mode,
+        )
+        if len(chosen_fracs) != len(plan['clips']):
             raise ValueError('Insufficient candidate boundaries; no invented beats or looping source clips')
-        frame_numbers = [0] + [round(Fraction(pt_us, 1_000_000) * fps) for pt_us in chosen_us]
+        chosen_us = [round(f) for f in chosen_fracs]
+        frame_numbers = [0] + [round(Fraction(f, 1_000_000) * fps) for f in chosen_fracs]
         if any(a >= b for a, b in zip(frame_numbers, frame_numbers[1:])):
             raise ValueError('Beat frame quantization produced duplicate or reversed boundaries')
         frame_times = [Fraction(frame * 1_000_000, 1) / fps for frame in frame_numbers]
         boundaries = [round(point) for point in frame_times]
         detection_start = Fraction(cov_low - offset, 1)
         detection_end = Fraction(cov_high - offset, 1)
-        eligible_count = len(candidates_us)
+        eligible_count = len(filtered_cands)
         selected_us_list = chosen_us
     else:
         result = beats.load_result(Path(args.beats).resolve())
@@ -159,26 +236,30 @@ def apply(args):
             raise ValueError('Beat report source must be the exact plan music source')
         selection = result['selection']
         rate = selection['sample_rate']
-        candidates = []
+        raw_cands = []
         for sample in result['beat_samples']:
             # Samples are indices inside the analyzed source selection; cuts use the music-local clock.
             if not 0 <= sample < selection['sample_count']:
                 raise ValueError('Beat sample falls outside the analyzed selection')
             numerator = (selection['start_us'] - offset) * rate + sample * 1_000_000
             if 0 < numerator < original_duration * rate:
-                candidates.append(numerator)
-        chosen = candidates[every - 1::every][:len(plan['clips'])]
-        if len(chosen) != len(plan['clips']):
+                raw_cands.append(Fraction(numerator, rate))
+        filtered_cands, chosen_fracs = _select_candidate_beats(
+            raw_cands, len(plan['clips']),
+            every=every, stride_pattern=stride_pattern,
+            drop_us_list=[], withhold_s=0.0, groove_mode=groove_mode,
+        )
+        if len(chosen_fracs) != len(plan['clips']):
             raise ValueError('Insufficient candidate boundaries; no invented beats or looping source clips')
-        frame_numbers = [0] + [round(Fraction(numerator, rate * 1_000_000) * fps) for numerator in chosen]
+        frame_numbers = [0] + [round((f / 1_000_000) * fps) for f in chosen_fracs]
         if any(a >= b for a, b in zip(frame_numbers, frame_numbers[1:])):
             raise ValueError('Beat frame quantization produced duplicate or reversed boundaries')
         frame_times = [Fraction(frame * 1_000_000, 1) / fps for frame in frame_numbers]
         boundaries = [round(point) for point in frame_times]
         detection_start = Fraction(selection['start_us'] - offset, 1)
         detection_end = detection_start + Fraction(selection['sample_count'] * 1_000_000, rate)
-        eligible_count = len(candidates)
-        selected_us_list = [round(Fraction(numerator, rate)) for numerator in chosen]
+        eligible_count = len(filtered_cands)
+        selected_us_list = [round(f) for f in chosen_fracs]
     if any(not (0 < point < original_duration and detection_start <= point < detection_end)
            for point in frame_times[1:] + boundaries[1:]):
         raise ValueError('Quantized cuts fall outside the music range or analyzed coverage')
@@ -230,6 +311,9 @@ def apply(args):
     warnings = write_plan(output, out, source_plan, before)
     return {'status': 'candidate_plan_created', 'plan': str(out), 'source_plan': str(source_plan),
             'beats': str(Path(args.beats).resolve()), 'every': every, 'use_downbeats': use_downbeats,
+            'stride_pattern': stride_pattern,
+            'withhold_before_drop': withhold_s,
+            'groove_mode': groove_mode,
             'eligible_candidates': eligible_count,
             'selected_candidate_us': selected_us_list,
             'frame_numbers': frame_numbers, 'boundaries_us': boundaries,
@@ -280,6 +364,12 @@ def main(argv=None):
     parser.add_argument('--flash-frames', type=int, default=2, help='Strobe duration in frames [1..4] (default 2)')
     parser.add_argument('--peak-offsets', default=None,
                         help='Optional JSON map {"clip_idx": peak_source_time} aligning in-clip action peaks to outgoing beats')
+    parser.add_argument('--stride-pattern', default=None,
+                        help='Optional comma-separated beat strides e.g. "4,2,1,1,0.5,0.5" cycling per clip')
+    parser.add_argument('--withhold-before-drop', type=float, default=0.0,
+                        help='Skip beat cuts in [drop_t - seconds, drop_t - 0.15] so tension holds until drop (structure.json)')
+    parser.add_argument('--groove-mode', choices=('strict', 'tight_loose'), default='strict',
+                        help='tight_loose breaks >=4 equal-stride metronome cuts with a +1 beat breathing pocket')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
     try:

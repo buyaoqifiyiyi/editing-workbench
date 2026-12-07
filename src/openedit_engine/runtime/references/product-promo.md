@@ -1,69 +1,17 @@
 # 产品宣传片与 3C 硬件商业广告实战（节奏 → 3D/AI 协同 → 声场排版 → 交付）
 
-本指南沉淀跨项目通用的 3C 硬件与旗舰产品商业片施工规则，覆盖**如何做出大厂旗舰质感，避免滑向企业 PPT 翻页或廉价电商快切**；单次拉片实测对照、9 条教程来源明细与 `SONIQ X1` / `玄金游龙` / `古井贡酒` 逐片完整基线已归档至 [商业片标杆与案例库](cases/commercial-cases.md) 按需检索。
+> **一键工程预设与审片门禁**：起稿调用 **`openedit style-profile scaffold --profile product_promo`**（`1920×1080 @ 30fps`，`streaming_aac`），交付前跑 **`openedit audit --profile product_promo`** 自动检验爆点快切与长呼吸镜的节奏波浪反差（禁止 `[10,10,10,10]` 等长平铺）、高调白底亮度告警豁免与字幕句末句号清理。逐片案例与教程基线详见 [商业片标杆与案例库](cases/commercial-cases.md)。
 
----
+结合 [企业宣传片实战](corporate-promo.md)：产品广告重“物理质感、感知反差与功能爽点”，而不是流水账汇报：
 
-## 一、产品宣传片 vs 企业宣传片：6 项本质差异
+## 一、核心节奏、声场与 3C 镜头法则
 
-结合 [企业宣传片实战](corporate-promo.md)：企宣重“组织规模与秩序”，产品商业片重“物理质感、感知反差与功能瞬间的爽点”。
+1. **先声后画 + 微节奏波浪**：先定 `A1` 音乐重拍；按“慢→加速→高潮前 **`5–8 帧`全静黑场句号气口**→重锤全貌句号镜”组织极值反差（如 `0.45s` 快切接 `7s+` 定格呼吸，配合 `reference --detector pyscenedetect` 复核 `pacing_quarters_cpm`）；转场靠图形/动势/前景遮挡与声音搭桥。
+2. **五层立体声场（禁用廉价 `whoosh`/`glitch`）**：① 开场 `1–2s` 真实环境底噪 → ② `sfx-search`/`stock` 物理拟音（触瓷/按键/气泡/电机）→ ③ `Riser` 气口接低通重低音 `Hit` → ④ `separate` 抽空鼓/贝斯制造 `8–12 dB` 卖点静默 → ⑤ **`audio-master --preset streaming_aac`**（`-14 LUFS / -1.8 dBTP`）按需同步交无 BGM 版与干声 `.wav`。
+3. **钟形动效与 80% 单色基底**：优先 `cubic-bezier(0.16, 1, 0.3, 1)` 与极简纯白留白/高反差光影；白大理石/亮底卡片切深色轮廓字并避让产品主视觉与底部 `y >= 910px` 字幕区。
 
-| 施工维度 | 传统企业宣传片 | 旗舰产品商业片（Apple / Sony / Nothing / TVC） |
-|---|---|---|
-| **1. 声音与 BGM** | 1 轨大气 BGM 铺到底 + 专题旁白压场 | **10–13 轨立体声场**：环境底噪与物理拟音优先于 BGM；音乐**分段进出或抽空鼓点留白**，高潮前留 2–8 帧黑场/全静气口 |
-| **2. 叙事与文字密度** | 大段解说词 + 标题栏驱动 | **极简金句（4–8 字）或局部零文字**；苹果风用**居中大字与产品互动 + 65% 底部浅灰注脚**替代说明书 |
-| **3. 节奏与镜长曲线** | `3–5s` 均匀平铺推进 | **极值反差 + 微变速波浪**：如 `0.45–0.87s` 爆破碎切接 `7–11.6s` 定格长呼吸（如 `10.8 → 37.8 → 10.8 cpm`），禁全程 `[10,10,10,10]` 均拍 |
-| **4. 转场与时空连接** | 叠化、推拉预设、光效盒硬连 | **图形匹配、运动轨迹重合、前景物遮挡划过、光学折射与声音搭桥**；3D 内构经暗穹顶/光学特写进入，忌黑屏突丢孤立零件 |
-| **5. 动效曲线与排版** | 线性匀速位移、四角模板黑框 | **强非线性钟形缓动**（两头极缓中段加速，`cubic-bezier(0.16, 1, 0.3, 1)`）；字与产品轴线互动（“字在物中/物代字母”） |
-| **6. 光影色彩世界观** | 实拍统一 Rec.709 中间调 | **80%+ 单色极简基底 + 目的性局部反差**：极白棚配极短暗部微距顿点，或压暗后于高潮单段释放 5–6 秒高饱和亮色 |
+## 二、3D/AI 一致性、旁白红线与工作台工具流
 
----
-
-## 二、剪辑、转场与“句号镜头”施工铁律
-
-1. **苹果风三大底层规则**：**先定 `A1` 音乐重拍再剪画面**；位移/缩放/擦除全用**钟形贝塞尔曲线**（禁用匀速直线）；宁用纯白错位滑入或局部高斯渐变，不加花哨边框与杂乱炫光。
-2. **微节奏波浪与 5–8 帧“句号气口”**：按“先声后画引子 → 反转破节奏 → 递进起拍 → 气口停顿 → 快切爬坡 → **全静 5–8 帧黑场归零 → 重锤砸入全貌/核心数据句号镜头** → 干脆落版”组织波浪，导出后跑 `openedit reference` 复核 `pacing_quarters_cpm` 是否真实起伏。
-3. **三类无痕匹配与轨迹重合**：利用圆形/轮廓/水平线的**图形匹配**、同推拉角速度或前景高速擦屏的**运动/轨迹匹配**，以及风声↔白噪/电机声的**声音搭桥**。
-
----
-
-## 三、真实五层立体声场（禁用廉价合成 `whoosh` / `glitch`）
-
-绝不“裸配乐 + 凭空丢合成怪音效”；正确顺序为 **真实环境底噪（立空间）→ 物理拟音（立触感）→ 质感 SFX（立张力）→ 音乐分轨（立情绪）**：
-
-1. **L1 环境底噪（1–2 轨）**：开场先声后画裸铺 `1–2s` 真实环境声。
-2. **L2 物理拟音（2–3 轨）**：用 `sfx-search` / `stock` 检真实 CC0 材质声（触瓷、按钮咔哒、气泡、电机），配距离音量包络。
-3. **L3 蓄能与句号组**：`Riser` 配短气口后接**低通滤波重低音 `Hit`/`Slam`** 收束。
-4. **L4 Stems 分轨留白**：用 `openedit separate` 拆出鼓点/贝斯，在核心功能或降噪卖点时刻刻意抽空制造 `8–12 dB` 声压反差。
-5. **L5 母带余量与交片格式**：封装 MP4/AAC 时用 **`openedit audio-master --preset streaming_aac`**（`-14 LUFS` / `-1.8 dBTP` 安全余量防重采样过冲削波）；用户需自配乐时同步交付“旁白+拟音无 BGM 版”和纯干声 `.wav`。
-
----
-
-## 四、AI 实拍 × 3D CG 质感统一与防穿帮施工规范
-
-1. **3D 外观 1:1 融合（方案 2+3 工业解）**：`BiRefNet` 抠单主体喂 **`Hunyuan3D-2mini`**（`.glb` 几何一致），进 Blender 用 `Light Path -> Is Camera Ray` 隔离背景并**全片共用同一套 Poly Haven CC0 棚拍 HDRI** 与 `AgX` 曲线；爆炸前保留未剖切 **`IntactShell`** 消灭垂直切缝，内件按壳腔 `~62%–65%` 放大。禁用视频模型直接重绘芯片微距。
-2. **AI 原片保真与尾帧全段排查**：所有 AI 视频必须**抽密集接触表查到片尾全段**（禁只看前 1.5s）。自带丝滑扫光/过渡的原片整段原生保留并配拟音（**禁同机位碎切叠缩放造成机械抽动**）；若中后段多画或形变穿帮，改用已验真 **2K 原图浮点亚像素仿射变换**（`PIL.Image.Transform.AFFINE` + `BICUBIC`，压轴用 100% 静态帧，避开 FFmpeg `zoompan` 1px 阶梯微抖），液体末段发糊则裁干净前段配 `minterpolate` 慢放。
-3. **光学推镜与着色器零跳变**：用 EffectCraft `velocity_cut` 做外观钻入时，前后切片 `vc_a*` / `vc_b*` 须提前按主轨完全一致的缩放比（如 `1.18x cover`）预裁；跨色系/跨产品用 `shader-fx transition` 桥接前先统一 `1080p @ 30fps` 与一致色调预烘焙，**邻片与过渡桥严禁再叠 `camera_motion` 或二次 `grading`**（`audit` 会报 `shader_seam_mismatches`）；同色系压轴揭幕优先 `1.0s` 暖光晕 `burn`。
-4. **100px 坐标网格校准 SVG**：在经过最终主轨缩放的渲染帧上叠 **`100px` 坐标网格**读数更新 HyperFrames `<path>`/`<circle>`，核对标注名称与屏幕居中零件 100% 一致，跑 `npx hyperframes check` 验证 0 错。
-
----
-
-## 五、奢品书法排版、商业旁白与字幕红线
-
-1. **亮底反相与避让禁区**：白大理石/亮背景产品卡**禁用左上角暗色圆角黑框**，改用深色字口轮廓+柔影；手写书法（`font_path` 行楷 + `overlays[].fonts` 中宋 + 朱印）及所有叠层严格避让主产品/瓶盖（如 `y <= 255px`）、斜向炫光束与底部字幕区（`y >= 910px`），年份短语如 `2027羊年` 紧排不换行不加空格。
-2. **高奢旁白锁声线与全片语速一致性**：**严禁使用本机机械 TTS（Edge TTS / Piper）合成商业旁白**；优先真人录音或高表现力语音渠道（如 `LibTV` `synthesize_speech`），保持 `1.0x` 自然语速并按段落与切点编排真实断句和呼吸气口；长多品广告可用参考声线锚点锁全片稳定低音；**必须逐句审计字速（`字/秒`，`atempo <= 1.15`）保持全片平稳**，严禁给孤立段落单加“语速略快”。
-3. **商业电影字幕硬门禁**：默认配齐居中纯白+微黑描边+投影无黑框底部 `captions[]`，运行 **`captions --strip-trailing-periods`** 清光全部句末「。」；交付前由 **`audit`** 内的 **`caption_qc`** 自动拦截图形字幕整帧四舍五入碰撞、残留句末「。」与语速突变。
-
----
-
-## 六、完整工作台落地速查与案例归档入口
-
-| 阶段 | 工具链与关键参数 | 必过验证 |
-|---|---|---|
-| **1. 策划、拉片与音频** | `LibTV` Skill + Agent（`autoGenerate: false` 0 积分免费策划，结合实情独立改编、禁照搬）→ `reference --detector pyscenedetect` → `stock`/`sfx-search` + 真人/`LibTV` 高表现力配音（禁本机机械 TTS）+ `separate` + `music-structure` | 四分位 CPM 有呼吸波浪；禁合成怪音与机械配音 |
-| **2. 生图与 AI/3D** | 中文包装高字准 2K 生图（拼 `text_crops_qa.jpg`）→ `gflow` / `colab-sr`（只超分无字原片）→ `colab-3d` | `1:1` 汉字 0 错；尾帧密集表无穿帮；Colab 停机归零 |
-| **3. 合成与字幕** | `shader-fx` / `velocity_cut` / `HyperFrames`（`100px` 网格校准）+ `captions --strip-trailing-periods` + `audio-master --preset streaming_aac` | `npx hyperframes check` 0 错；`-14 LUFS / <= -1.8 dBTP` |
-| **4. 审计交付** | `validate` → `build --preview-times ... --export ...` → `audit --contact-sheet --visual-qc --motion-review` | `caption_qc` / `motion_qc` / `ffmpeg -xerror` 全绿；双版成品/无 BGM/干声按需齐交 |
-
-- 关联深入阅读：[发布片编排与 Magic UI 映射](launch-choreography.md)、[商业展示规范](styles/commercial.md)、[运镜转场与节奏](camera-transitions-rhythm.md)、[全链路制片指南](../guides/production.md)、[Colab 3D](colab-3d.md) 与 [Colab 超分](colab-sr.md)。
-- 过往实测标杆与逐片基线（含 Apple / Sony / Nothing / 华为 / `SONIQ X1` / `玄金游龙` / `古井贡酒·羊年有礼`）：按需查询 [商业片标杆与案例库](cases/commercial-cases.md)。
+- **AI × 3D 保真**：`openedit matting`（`BiRefNet`）+ **`colab-3d`**（`Hunyuan3D-2mini` + Blender `Is Camera Ray` + 共用棚拍 HDRI/`AgX`，爆炸前保留 `IntactShell`）；AI 原片查到片尾，禁用同机位硬切加机械抽搐缩放；1080p 统一预裁进 `velocity_cut` / `shader-fx`（严禁对桥接片段叠加二次 `camera_motion`/`grading`）；HyperFrames `overlays[]` 叠 `100px` 网格校对后跑 `npx hyperframes check`。
+- **高奢旁白禁令**：**严禁本机机械 TTS（Edge TTS/Piper）做商业旁白**，必须用真人录音或 `LibTV synthesize_speech` 等高表现力配音锁声线、`1.0x` 自然断句并逐句核对字速一致性（`atempo <= 1.15`）。
+- **关联深入**：[发布片编排与 Magic UI 映射](launch-choreography.md)、[商业展示规范](styles/commercial.md)、[运镜转场与节奏](camera-transitions-rhythm.md)、[全链路制片指南](../guides/production.md)、[Colab 3D](colab-3d.md) 与 [Colab 超分](colab-sr.md)。

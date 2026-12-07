@@ -1,0 +1,517 @@
+"""Executable genre style profiles: canvas, grading, loudness presets, recipe allow/deny policies, and starter plan scaffolding."""
+import argparse
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+import runtime_core as core
+
+STYLE_PROFILES = {
+    'anime_mix': {
+        'label': '漫剪与高密度节奏混剪',
+        'source_doc': 'styles/anime-mix.md',
+        'canvas': {'width': 1920, 'height': 1080, 'fps': 30.0},
+        'loudness_preset': 'streaming',
+        'theme': 'neon_cyber',
+        'grading_preset': 'idol_stage_rosy',
+        'preferred_transitions': ['whip', 'velocity_cut', 'diagonal_slice_shear', 'suction_shake', 'rotating_jaws'],
+        'preferred_recipes': [
+            'beat_flash', 'impact_punch', 'kinetic_text', 'zone_matte_motion',
+            'subject_interleave_stage', 'progressive_split_reveal', 'text_video_knockout',
+        ],
+        'forbidden_recipes': [],
+        'audit_policy': {
+            'max_hard_cut_ratio': 0.70,
+            'allow_light_ui_blowout': False,
+            'max_metronome_streak': 3,
+            'max_concurrent_text': 2,
+            'wall_of_sound_limit_s': 40.0,
+            'require_delayed_bgm_open': False,
+            'strip_trailing_periods': False,
+        },
+    },
+    'lyrical_mv': {
+        'label': '抒情与空间羁绊 MV',
+        'source_doc': 'styles/anime-mix.md',
+        'canvas': {'width': 1920, 'height': 1080, 'fps': 24.0},
+        'loudness_preset': 'streaming',
+        'theme': 'cinema_clean',
+        'grading_preset': 'high_key_dreamy',
+        'preferred_transitions': [
+            'Cross Dissolve', 'luma_highlight', 'luma_shadow', 'wind',
+            'ripple', 'crystal_prism_dissolve', 'burn', 'organic_diagonal_wipe',
+        ],
+        'preferred_recipes': ['cinematic_bars'],
+        'forbidden_recipes': ['filmstrip_reel', 'title_card', 'kpi_bar_chart', 'beat_flash', 'fancy_callout'],
+        'audit_policy': {
+            'min_climax_hold_s': 3.5,
+            'allow_light_ui_blowout': False,
+            'max_concurrent_text': 2,
+            'wall_of_sound_limit_s': 45.0,
+            'require_delayed_bgm_open': False,
+            'strip_trailing_periods': False,
+        },
+    },
+    'vlog': {
+        'label': '慢节奏与生活旅行 Vlog',
+        'source_doc': 'styles/vlog.md',
+        'canvas': {'width': 1920, 'height': 1080, 'fps': 30.0},
+        'loudness_preset': 'streaming',
+        'theme': 'cinema_clean',
+        'grading_preset': 'sunset_warm',
+        'preferred_transitions': ['Cross Dissolve', 'wipe_transition'],
+        'preferred_recipes': ['title_card', 'lower_third', 'viewfinder_hud', 'polaroid_grid'],
+        'forbidden_recipes': ['neon_strobe', 'fancy_callout'],
+        'audit_policy': {
+            'require_delayed_bgm_open': True,
+            'max_info_clip_s': 2.5,
+            'max_heavy_opening_transitions': 1,
+            'max_concurrent_text': 2,
+            'wall_of_sound_limit_s': 40.0,
+            'allow_light_ui_blowout': False,
+            'strip_trailing_periods': False,
+        },
+    },
+    'explainer_vertical': {
+        'label': '竖屏精品与网感口播',
+        'source_doc': 'styles/explainer.md',
+        'canvas': {'width': 1080, 'height': 1920, 'fps': 30.0},
+        'loudness_preset': 'podcast',
+        'theme': 'editorial_scrapbook',
+        'grading_preset': None,
+        'caption_y': -0.78,
+        'preferred_transitions': ['Cross Dissolve', 'wipe_transition'],
+        'preferred_recipes': [
+            'two_tier_keyword_callout', 'vertical_chapter_rail', 'reaction_circle_pip',
+            'editorial_collage_card', 'chapter_opener', 'progress_banner',
+        ],
+        'forbidden_recipes': [],
+        'audit_policy': {
+            'max_concurrent_text': 2,
+            'max_heavy_opening_transitions': 2,
+            'sfx_spam_min_interval_s': 4.0,
+            'max_info_clip_s': 2.5,
+            'allow_light_ui_blowout': False,
+            'require_delayed_bgm_open': False,
+            'strip_trailing_periods': True,
+        },
+    },
+    'commercial': {
+        'label': '商业大片、产品发布与时尚穿搭',
+        'source_doc': 'styles/commercial.md',
+        'canvas': {'width': 1920, 'height': 1080, 'fps': 30.0},
+        'loudness_preset': 'streaming_aac',
+        'theme': 'cinema_clean',
+        'grading_preset': None,
+        'preferred_transitions': [
+            'luma_highlight', 'organic_diagonal_wipe', 'burn',
+            'crystal_prism_dissolve', 'anamorphic_whip',
+        ],
+        'preferred_recipes': [
+            'frosted_glass_tag', 'portal_mirror_composite', 'ghost_clone_echo',
+            'match_cut_mask_wipe', 'kpi_counter_banner', 'kinetic_ui_title',
+        ],
+        'forbidden_recipes': [],
+        'audit_policy': {
+            'allow_light_ui_blowout': True,
+            'strip_trailing_periods': True,
+            'max_hard_cut_ratio': 0.65,
+            'max_concurrent_text': 2,
+            'wall_of_sound_limit_s': 45.0,
+            'require_delayed_bgm_open': False,
+        },
+    },
+    'documentary': {
+        'label': '纪录片、纪实与深度访谈',
+        'source_doc': 'styles/documentary.md',
+        'canvas': {'width': 1920, 'height': 1080, 'fps': 25.0},
+        'loudness_preset': 'broadcast',
+        'theme': 'cinema_clean',
+        'grading_preset': None,
+        'preferred_transitions': ['Cross Dissolve'],
+        'preferred_recipes': ['lower_third', 'chapter_opener', 'cinematic_bars', 'editorial_card', 'milestone_progress'],
+        'forbidden_recipes': ['beat_flash', 'impact_punch', 'velocity_cut', 'fancy_callout'],
+        'audit_policy': {
+            'max_heavy_opening_transitions': 1,
+            'max_concurrent_text': 2,
+            'wall_of_sound_limit_s': 45.0,
+            'allow_light_ui_blowout': False,
+            'require_delayed_bgm_open': False,
+            'strip_trailing_periods': False,
+        },
+    },
+    'short_drama': {
+        'label': '竖屏微短剧与强情绪反转剧',
+        'source_doc': 'short-drama.md',
+        'canvas': {'width': 1080, 'height': 1920, 'fps': 30.0},
+        'loudness_preset': 'streaming',
+        'theme': 'cinema_clean',
+        'grading_preset': None,
+        'caption_y': -0.48,
+        'preferred_transitions': ['Cross Dissolve', 'velocity_cut', 'whip'],
+        'preferred_recipes': ['progressive_split_reveal', 'keyword_callout', 'two_tier_keyword_callout'],
+        'forbidden_recipes': ['kpi_bar_chart', 'candlestick_chart', 'viewfinder_hud', 'filmstrip_reel'],
+        'audit_policy': {
+            'require_aspect': 'vertical',
+            'max_opening_cut_s': 3.5,
+            'require_9_16_safe_zone': True,
+            'strip_trailing_periods': True,
+            'max_concurrent_text': 2,
+            'allow_light_ui_blowout': False,
+            'require_delayed_bgm_open': False,
+        },
+    },
+    'corporate_promo': {
+        'label': '企业宣传片、智造工厂与政企片',
+        'source_doc': 'corporate-promo.md',
+        'canvas': {'width': 1920, 'height': 1080, 'fps': 25.0},
+        'loudness_preset': 'streaming_aac',
+        'theme': 'cinema_clean',
+        'grading_preset': None,
+        'preferred_transitions': ['Cross Dissolve'],
+        'preferred_recipes': ['lower_third', 'chapter_opener', 'kpi_counter_banner', 'milestone_progress', 'editorial_card'],
+        'forbidden_recipes': ['beat_flash', 'neon_strobe', 'impact_punch', 'fancy_callout', 'velocity_cut'],
+        'audit_policy': {
+            'require_aspect': 'horizontal',
+            'min_hard_cut_ratio': 0.85,
+            'max_shader_transitions': 4,
+            'forbid_scene_bounce': True,
+            'strip_trailing_periods': True,
+            'allow_light_ui_blowout': True,
+            'require_delayed_bgm_open': False,
+        },
+    },
+    'product_promo': {
+        'label': '3C 硬件商业片与旗舰产品广告',
+        'source_doc': 'product-promo.md',
+        'canvas': {'width': 1920, 'height': 1080, 'fps': 30.0},
+        'loudness_preset': 'streaming_aac',
+        'theme': 'cinema_clean',
+        'grading_preset': None,
+        'preferred_transitions': ['velocity_cut', 'luma_highlight', 'burn', 'organic_diagonal_wipe', 'crystal_prism_dissolve'],
+        'preferred_recipes': ['kinetic_ui_title', 'ui_flow_stage', 'magic_bento_beam', 'spotlight_reveal', 'comparison_table', 'frosted_glass_tag'],
+        'forbidden_recipes': ['fancy_callout', 'neon_strobe'],
+        'audit_policy': {
+            'require_aspect': 'horizontal',
+            'require_rhythm_contrast': True,
+            'allow_light_ui_blowout': True,
+            'strip_trailing_periods': True,
+            'max_concurrent_text': 2,
+            'require_delayed_bgm_open': False,
+        },
+    },
+    'explainer_horizontal': {
+        'label': '16:9 横屏知识解说与发布会口播',
+        'source_doc': 'styles/explainer.md',
+        'canvas': {'width': 1920, 'height': 1080, 'fps': 30.0},
+        'loudness_preset': 'podcast',
+        'theme': 'editorial_scrapbook',
+        'grading_preset': None,
+        'preferred_transitions': ['Cross Dissolve', 'wipe_transition'],
+        'preferred_recipes': ['kpi_bar_chart', 'comparison_table', 'magic_bento_beam', 'ui_flow_stage', 'kinetic_ui_title', 'editorial_collage_card', 'lower_third'],
+        'forbidden_recipes': ['neon_strobe', 'impact_punch'],
+        'audit_policy': {
+            'require_aspect': 'horizontal',
+            'allow_light_ui_blowout': True,
+            'strip_trailing_periods': True,
+            'max_concurrent_text': 2,
+            'max_info_clip_s': 2.5,
+            'require_delayed_bgm_open': False,
+        },
+    },
+}
+
+
+def list_profiles():
+    """Return summary metadata for all registered style profiles."""
+    return {
+        name: {
+            'label': cfg['label'],
+            'canvas': dict(cfg['canvas']),
+            'loudness_preset': cfg['loudness_preset'],
+            'theme': cfg['theme'],
+            'grading_preset': cfg['grading_preset'],
+            'forbidden_recipes': list(cfg['forbidden_recipes']),
+        }
+        for name, cfg in STYLE_PROFILES.items()
+    }
+
+
+def get_profile(name):
+    """Return full configuration dict for a registered style profile."""
+    if not isinstance(name, str) or name not in STYLE_PROFILES:
+        raise ValueError(f'Unknown style profile: {name!r}; choose from {", ".join(sorted(STYLE_PROFILES))}')
+    return STYLE_PROFILES[name]
+
+
+def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual_qc=None, editorial_qc=None):
+    """Check an edit plan against genre-specific style discipline policies."""
+    cfg = get_profile(profile_name)
+    policy = cfg['audit_policy']
+    forbidden = set(cfg['forbidden_recipes'])
+    violations = []
+    warnings = []
+    canvas = plan.get('canvas') or {}
+    cw = float(canvas.get('width') or cfg['canvas']['width'])
+    ch = float(canvas.get('height') or cfg['canvas']['height'])
+    mt = str(plan.get('main_track') or 'video')
+    v1 = [c for c in (plan.get('clips') or []) if isinstance(c, dict) and c.get('track', 'video') == mt]
+
+    used_forbidden = sorted({
+        str(ov.get('recipe')) for ov in (plan.get('overlays') or [])
+        if isinstance(ov, dict) and ov.get('recipe') in forbidden
+    })
+    if used_forbidden:
+        msg = f'Profile {profile_name} forbids decorative overlay recipe(s): {", ".join(used_forbidden)}'
+        violations.append({'rule': 'forbidden_recipes', 'items': used_forbidden})
+        warnings.append(msg)
+
+    req_aspect = policy.get('require_aspect')
+    if req_aspect == 'vertical' and cw >= ch:
+        msg = f'Profile {profile_name} requires vertical canvas (got {int(cw)}x{int(ch)}).'
+        violations.append({'rule': 'aspect_mismatch', 'canvas': [int(cw), int(ch)]})
+        warnings.append(msg)
+    elif req_aspect == 'horizontal' and cw <= ch:
+        msg = f'Profile {profile_name} requires horizontal canvas (got {int(cw)}x{int(ch)}).'
+        violations.append({'rule': 'aspect_mismatch', 'canvas': [int(cw), int(ch)]})
+        warnings.append(msg)
+
+    if policy.get('require_delayed_bgm_open'):
+        music_items = [a for a in (plan.get('audio') or []) if isinstance(a, dict) and a.get('track') == 'music']
+        immediate = []
+        for a in music_items:
+            if float(a.get('start', 0.0)) < 1.0:
+                base_v = max(1e-4, float(a.get('volume', 1.0)))
+                kfs = a.get('keyframes') or []
+                starts_silent = bool(kfs and float(kfs[0].get('value', base_v)) <= 0.1 * base_v)
+                if not starts_silent:
+                    immediate.append(Path(str(a.get('path', 'music'))).name)
+        if immediate:
+            msg = f'Profile {profile_name} recommends delayed BGM open (>=1.0s ambience/VO cold open before music enters).'
+            violations.append({'rule': 'delayed_bgm_open', 'items': immediate})
+            warnings.append(msg)
+
+    max_open = policy.get('max_opening_cut_s')
+    if max_open is not None and v1 and float(v1[0].get('duration', 0.0)) > float(max_open):
+        dur0 = round(float(v1[0].get('duration', 0.0)), 3)
+        msg = f'Profile {profile_name} expects an opening cut within <= {max_open}s (first clip is {dur0}s).'
+        violations.append({'rule': 'slow_opening_hook', 'duration': dur0, 'max': float(max_open)})
+        warnings.append(msg)
+
+    if policy.get('require_9_16_safe_zone'):
+        unsafe_caps = []
+        for idx, cap in enumerate(plan.get('captions') or []):
+            if not isinstance(cap, dict):
+                continue
+            pos = cap.get('position')
+            if isinstance(pos, (list, tuple)) and len(pos) >= 2:
+                screen_y = float(pos[1]) / max(1.0, ch)
+            else:
+                screen_y = (1.0 - float(cap.get('y', -0.7))) * 0.5
+            if screen_y > 0.78 or screen_y < 0.12:
+                unsafe_caps.append({'index': idx, 'screen_y_pct': round(screen_y, 3)})
+        if unsafe_caps:
+            msg = (
+                f'Profile {profile_name}: {len(unsafe_caps)} caption(s) fall in 9:16 platform UI deadzone '
+                '(top 12% or bottom 22%; place dialogue around y=-0.48 i.e. 72%-78% height).'
+            )
+            violations.append({'rule': 'platform_safe_zone', 'items': unsafe_caps})
+            warnings.append(msg)
+
+    min_hc = policy.get('min_hard_cut_ratio')
+    if min_hc is not None and len(v1) >= 4:
+        tr_count = sum(
+            1 for c in v1
+            if isinstance(c.get('transition'), dict) and c['transition'].get('name') not in (None, 'cut', 'hard_cut')
+        )
+        hc_ratio = (len(v1) - tr_count) / len(v1)
+        if hc_ratio < float(min_hc):
+            msg = f'Profile {profile_name} expects >= {int(float(min_hc) * 100)}% clean hard cuts (got {int(hc_ratio * 100)}%).'
+            violations.append({'rule': 'low_hard_cut_ratio', 'ratio': round(hc_ratio, 3), 'required': float(min_hc)})
+            warnings.append(msg)
+
+    max_sh = policy.get('max_shader_transitions')
+    if max_sh is not None:
+        tr_clips = sum(
+            1 for c in v1
+            if isinstance(c.get('transition'), dict) and c['transition'].get('name') not in (None, 'cut', 'hard_cut')
+        )
+        tr_ovs = sum(
+            1 for ov in (plan.get('overlays') or [])
+            if isinstance(ov, dict) and ov.get('recipe') in ('wipe_transition', 'whip_transition', 'velocity_cut', 'impact_punch', 'match_cut_mask_wipe')
+        )
+        if tr_clips + tr_ovs > int(max_sh):
+            msg = f'Profile {profile_name} limits special transitions to <= {int(max_sh)} across the cut (got {tr_clips + tr_ovs}).'
+            violations.append({'rule': 'excess_shader_transitions', 'count': tr_clips + tr_ovs, 'max': int(max_sh)})
+            warnings.append(msg)
+
+    if policy.get('forbid_scene_bounce') and editorial_qc:
+        bounces = (editorial_qc.get('shot_group_and_scale') or {}).get('orphan_scene_bounces') or []
+        if bounces:
+            msg = f'Profile {profile_name} forbids A->B->A single-shot scene bounces ({len(bounces)} found); group shots by physical space.'
+            violations.append({'rule': 'orphan_scene_bounce', 'items': bounces})
+            warnings.append(msg)
+
+    if policy.get('require_rhythm_contrast') and len(v1) >= 4:
+        durs = [float(c.get('duration', 0.0)) for c in v1 if float(c.get('duration', 0.0)) > 0.0]
+        if durs and (max(durs) / max(min(durs), 0.05) < 2.0):
+            msg = f'Profile {profile_name} expects contrast between burst cuts and breathing holds (max/min duration < 2.0x across {len(v1)} clips).'
+            violations.append({'rule': 'flat_rhythm_contrast', 'min_s': round(min(durs), 3), 'max_s': round(max(durs), 3)})
+            warnings.append(msg)
+
+    if policy.get('strip_trailing_periods') and caption_qc and int(caption_qc.get('trailing_period_count') or 0) > 0:
+        msg = f'Profile {profile_name} recommends stripping trailing Chinese full-stop periods (found {caption_qc["trailing_period_count"]}).'
+        violations.append({'rule': 'trailing_periods', 'count': caption_qc['trailing_period_count']})
+        warnings.append(msg)
+
+    min_hold = policy.get('min_climax_hold_s')
+    if min_hold is not None:
+        if len(v1) >= 3 and max((float(c.get('duration', 0.0)) for c in v1), default=0.0) < float(min_hold):
+            msg = f'Profile {profile_name} expects a breath/climax hold >= {min_hold}s (none found).'
+            violations.append({'rule': 'min_climax_hold_s', 'required': min_hold})
+            warnings.append(msg)
+
+    light_exempt = bool(policy.get('allow_light_ui_blowout'))
+    if light_exempt and visual_qc and visual_qc.get('blowout_frames'):
+        warnings.append(
+            f'Profile {profile_name}: light/high-key UI blowout alerts ({len(visual_qc["blowout_frames"])}) are expected '
+            'and must not be darkened artificially.'
+        )
+
+    return {
+        'profile': profile_name,
+        'label': cfg['label'],
+        'recommended_loudness_preset': cfg['loudness_preset'],
+        'light_ui_blowout_exempt': light_exempt,
+        'violations': violations,
+        'warnings': warnings,
+        'pass_profile_qc': len(violations) == 0,
+    }
+
+
+def scaffold_plan(profile_name, clips, out_path, *, audio=None, clip_duration=2.5, name=None):
+    """Build a starter edit-plan.json configured cleanly for a genre profile."""
+    cfg = get_profile(profile_name)
+    if not clips:
+        raise ValueError('scaffold requires at least one --clips media path')
+    target_dur = float(core.number(clip_duration, 'clip_duration', 0.1, 120.0))
+    out_p = Path(out_path).resolve()
+    if out_p.exists() or out_p.is_symlink():
+        raise ValueError(f'Output plan already exists: {out_p}')
+
+    plan_clips = []
+    cursor = 0.0
+    for idx, raw_p in enumerate(clips):
+        cp = Path(raw_p).expanduser().resolve()
+        info = core.probe(cp)
+        if info['kind'] not in ('video', 'image'):
+            raise ValueError(f'Expected video or image clip at index {idx}: {cp}')
+        dur = target_dur if info['kind'] == 'image' else min(target_dur, max(0.1, float(info['duration']) - 0.02))
+        entry = {
+            'path': str(cp),
+            'track': 'video',
+            'start': round(cursor, 6),
+            'duration': round(dur, 6),
+            'source_in': 0.0,
+            'volume': 1.0 if (info.get('has_audio') and profile_name in ('vlog', 'explainer_vertical', 'explainer_horizontal', 'documentary', 'short_drama')) else 0.0,
+        }
+        if cfg['grading_preset'] and idx == 0:
+            entry['grading'] = {'preset': cfg['grading_preset']}
+        plan_clips.append(entry)
+        cursor = round(cursor + dur, 6)
+
+    audio_items = []
+    layers = ['video']
+    if audio:
+        ap = Path(audio).expanduser().resolve()
+        a_info = core.probe(ap)
+        if not a_info.get('has_audio'):
+            raise ValueError(f'Audio input has no audio stream: {ap}')
+        a_dur = min(cursor, float(a_info.get('duration') or cursor))
+        delay_start = 1.5 if (cfg['audit_policy'].get('require_delayed_bgm_open') and cursor >= 3.0) else 0.0
+        audio_items.append({
+            'path': str(ap),
+            'track': 'music',
+            'start': delay_start,
+            'duration': round(max(0.1, min(a_dur, cursor - delay_start)), 6),
+            'source_in': 0.0,
+            'volume': 0.7 if profile_name in ('vlog', 'explainer_vertical', 'explainer_horizontal', 'documentary', 'short_drama', 'corporate_promo') else 1.0,
+        })
+        layers.append('music')
+
+    plan = {
+        'schema_version': 2,
+        'name': name or f'{profile_name}_starter',
+        'canvas': dict(cfg['canvas']),
+        'layer_order': layers,
+        'clips': plan_clips,
+        'audio': audio_items,
+        'notes': [
+            f'Scaffolded from style-profile {profile_name} ({cfg["label"]}); recommended loudness preset={cfg["loudness_preset"]}.'
+        ],
+    }
+    tmp_p = None
+    try:
+        with tempfile.NamedTemporaryFile('w', encoding='utf-8', suffix='.json', dir=out_p.parent, delete=False) as fh:
+            tmp_p = Path(fh.name)
+            json.dump(plan, fh, ensure_ascii=False, indent=2)
+        norm_plan, _, warnings = core.validate_plan(tmp_p)
+    finally:
+        if tmp_p is not None:
+            tmp_p.unlink(missing_ok=True)
+    core.write_json(out_p, norm_plan)
+    return {
+        'status': 'passed',
+        'action': 'scaffold',
+        'profile': profile_name,
+        'loudness_preset': cfg['loudness_preset'],
+        'clip_count': len(norm_plan['clips']),
+        'duration': round(cursor, 4),
+        'plan': str(out_p),
+        'warnings': warnings,
+    }
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest='action', required=True)
+
+    sub.add_parser('list', help='List all executable genre style profiles')
+
+    p_show = sub.add_parser('show', help='Inspect full policy and recipe list for a style profile')
+    p_show.add_argument('--profile', required=True, choices=tuple(STYLE_PROFILES))
+
+    p_sc = sub.add_parser('scaffold', help='Create a starter edit-plan.json configured for a genre style profile')
+    p_sc.add_argument('--profile', required=True, choices=tuple(STYLE_PROFILES))
+    p_sc.add_argument('--clips', nargs='+', required=True, help='Ordered local clip/image paths')
+    p_sc.add_argument('--out', required=True, help='New output edit-plan.json path')
+    p_sc.add_argument('--audio', default=None, help='Optional music WAV/MP3 path')
+    p_sc.add_argument('--clip-duration', type=float, default=2.5)
+    p_sc.add_argument('--name', default=None)
+
+    args = parser.parse_args(argv)
+    try:
+        if args.action == 'list':
+            rep = {'status': 'passed', 'action': 'list', 'profiles': list_profiles()}
+        elif args.action == 'show':
+            rep = {'status': 'passed', 'action': 'show', 'profile': args.profile, **get_profile(args.profile)}
+        elif args.action == 'scaffold':
+            rep = scaffold_plan(
+                args.profile, args.clips, args.out,
+                audio=args.audio, clip_duration=args.clip_duration, name=args.name,
+            )
+        else:
+            raise ValueError(f'Unknown action: {args.action}')
+    except Exception as exc:
+        print(json.dumps({'status': 'failed', 'error': str(exc)}, ensure_ascii=False, indent=1))
+        return 1
+    print(json.dumps(rep, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

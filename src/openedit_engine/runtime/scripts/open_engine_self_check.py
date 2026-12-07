@@ -45,7 +45,7 @@ class _FakeEffectCraft:
                 self.size = (int(p.get('width', 320)), int(p.get('height', 180)))
             elif cmd == 'file.import':
                 return {'items': ['item_1'], 'errors': []}
-            elif cmd in ('layer.newText', 'layer.newSolid', 'layer.newShape', 'layer.newCamera', 'layer.addItem'):
+            elif cmd in ('layer.newText', 'layer.newSolid', 'layer.newShape', 'layer.newCamera', 'layer.newNull', 'layer.newAdjustment', 'layer.addItem'):
                 return {'layer': f'L_{len(self.calls)}'}
             elif cmd in ('layer.addMask', 'mask.new'):
                 return {'mask': 1}
@@ -518,6 +518,8 @@ class OpenEngineTests(unittest.TestCase):
                 'hero_ring_cutout', 'editorial_card', 'frosted_glass_tag',
                 'portal_mirror_composite', 'ghost_clone_echo', 'match_cut_mask_wipe',
                 'kinetic_text', 'line_draw', 'zone_matte_motion', 'fancy_callout',
+                'two_tier_keyword_callout', 'vertical_chapter_rail', 'reaction_circle_pip',
+                'subject_interleave_stage', 'progressive_split_reveal', 'text_video_knockout',
             },
         )
         sample_specs = [
@@ -600,6 +602,30 @@ class OpenEngineTests(unittest.TestCase):
             ('match_cut_mask_wipe', (1920, 1080), {
                 'name': 'r_mcwipe', 'duration': 0.9, 'recipe': 'match_cut_mask_wipe',
                 'params': {'clip_a': str(self.v1), 'clip_b': str(self.v2), 'direction': 'left_to_right'},
+            }),
+            ('two_tier_keyword_callout', (1080, 1920), {
+                'name': 'r_kw2', 'duration': 1.4, 'recipe': 'two_tier_keyword_callout',
+                'params': {'text': '护肤在旅行中很重要的', 'tier1_text': '护肤', 'tier2_text': '很重要的'},
+            }),
+            ('vertical_chapter_rail', (1080, 1920), {
+                'name': 'r_vrail', 'duration': 1.6, 'recipe': 'vertical_chapter_rail',
+                'params': {'label': '认知逻辑', 'progress_start': 0.2, 'progress_end': 0.8},
+            }),
+            ('reaction_circle_pip', (1920, 1080), {
+                'name': 'r_rpip', 'duration': 1.5, 'recipe': 'reaction_circle_pip',
+                'params': {'corner': 'top_right', 'badge': '!!!'},
+            }),
+            ('subject_interleave_stage', (1920, 1080), {
+                'name': 'r_interleave', 'duration': 1.6, 'recipe': 'subject_interleave_stage',
+                'params': {'foreground': str(self.v1), 'background': str(self.v2), 'headline': 'BEHIND', 'kicker': 'FRONT'},
+            }),
+            ('progressive_split_reveal', (1920, 1080), {
+                'name': 'r_splitrev', 'duration': 1.8, 'recipe': 'progressive_split_reveal',
+                'params': {'clip_1': str(self.v1), 'clip_2': str(self.v2), 'clip_3': str(self.v1), 'labels': ['A', 'B', 'C']},
+            }),
+            ('text_video_knockout', (1920, 1080), {
+                'name': 'r_txtko', 'duration': 1.5, 'recipe': 'text_video_knockout',
+                'params': {'video': str(self.v1), 'text': 'OPENEDIT', 'subtitle': 'LIVE FILL'},
             }),
         ]
         all_calls = []

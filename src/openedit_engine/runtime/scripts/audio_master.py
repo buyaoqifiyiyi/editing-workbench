@@ -88,6 +88,15 @@ def _apply_audio_fx(
     drone_bridge=None,
     drone_solo_ratio=0.40,
     drone_gain_db=-3.0,
+    sfx_hinge_splice=None,
+    splice_at=None,
+    hinge_sfx=None,
+    splice_gap=0.15,
+    muffle_span=None,
+    muffle_hz=600.0,
+    muffle_db=-5.0,
+    delayed_bgm_start=None,
+    bgm_fade_in=0.25,
 ):
     """Apply optional FFmpeg sidechaincompress ducking, afir reverb, tail-isolated stop, or drone bridge."""
     ffmpeg = core.tool('ffmpeg')
@@ -257,6 +266,106 @@ def _apply_audio_fx(
         ])
         cur = rev_out
         fx_meta['reverb'] = {'ir': ir_label, 'wet': reverb_wet, 'dry': dry_gain}
+
+    if sfx_hinge_splice is not None:
+        if splice_at is None:
+            raise ValueError('--sfx-hinge-splice requires --splice-at <seconds>')
+        sp_t = float(splice_at)
+        gap_s = max(0.0, min(1.5, float(splice_gap)))
+        if sp_t <= 0.05:
+            raise ValueError(f'--splice-at must be > 0.05s, got {sp_t}')
+        tb_path = Path(os.path.expanduser(os.path.expandvars(str(sfx_hinge_splice)))).resolve()
+        if not tb_path.is_file() or not core.probe(tb_path).get('has_audio'):
+            raise ValueError(f'Splice incoming track invalid or missing audio: {tb_path}')
+        sp_out = Path(work_dir) / 'hinge_spliced.wav'
+        fade_a = min(0.08, sp_t * 0.4)
+        b_delay_ms = int(round((sp_t + gap_s) * 1000.0))
+        inputs = ['-i', str(cur), '-i', str(tb_path)]
+        fc_parts = [
+            f'[0:a:0]aformat=sample_rates={sample_rate}:channel_layouts={layout},'
+            f'atrim=0:{sp_t:.6f},asetpts=PTS-STARTPTS,'
+            f'afade=t=out:st={max(0.0, sp_t - fade_a):.6f}:d={fade_a:.6f}[ta];',
+            f'[1:a:0]aformat=sample_rates={sample_rate}:channel_layouts={layout},'
+            f'afade=t=in:st=0:d=0.03,adelay={b_delay_ms}|{b_delay_ms}[tb];',
+        ]
+        mix_labels = '[ta][tb]'
+        n_mix = 2
+        hx_label = None
+        if hinge_sfx is not None:
+            hx_path = Path(os.path.expanduser(os.path.expandvars(str(hinge_sfx)))).resolve()
+            if not hx_path.is_file() or not core.probe(hx_path).get('has_audio'):
+                raise ValueError(f'Hinge SFX file invalid or missing audio: {hx_path}')
+            hx_delay_ms = int(round(max(0.0, sp_t - 0.03) * 1000.0))
+            inputs.extend(['-i', str(hx_path)])
+            fc_parts.append(f'[2:a:0]aformat=sample_rates={sample_rate}:channel_layouts={layout},adelay={hx_delay_ms}|{hx_delay_ms}[hx];')
+            mix_labels += '[hx]'
+            n_mix = 3
+            hx_label = str(hx_path)
+        fc_parts.append(f'{mix_labels}amix=inputs={n_mix}:duration=longest:normalize=0[out]')
+        _run_ffmpeg_capture([
+            ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-n',
+            '-protocol_whitelist', 'file,pipe', *inputs,
+            '-filter_complex', ''.join(fc_parts), '-map', '[out]', '-c:a', 'pcm_f32le', str(sp_out),
+        ])
+        cur = sp_out
+        src_duration = float(core.probe(cur).get('duration') or (src_duration or 1.0))
+        fx_meta['sfx_hinge_splice'] = {
+            'track_b': str(tb_path),
+            'splice_at': round(sp_t, 4),
+            'splice_gap_s': round(gap_s, 4),
+            'hinge_sfx': hx_label,
+        }
+
+    if delayed_bgm_start is not None:
+        del_s = float(delayed_bgm_start)
+        if del_s < 0.0 or del_s > 60.0:
+            raise ValueError(f'--delayed-bgm-start must be in [0.0, 60.0], got {del_s}')
+        fade_in_s = max(0.01, min(5.0, float(bgm_fade_in)))
+        del_ms = int(round(del_s * 1000.0))
+        del_out = Path(work_dir) / 'delayed_bgm.wav'
+        fc = (
+            f'[0:a:0]aformat=sample_rates={sample_rate}:channel_layouts={layout},'
+            f'adelay={del_ms}|{del_ms},afade=t=in:st={del_s:.6f}:d={fade_in_s:.6f}:curve=qsin[out]'
+        )
+        _run_ffmpeg_capture([
+            ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-n',
+            '-protocol_whitelist', 'file,pipe', '-i', str(cur),
+            '-filter_complex', fc, '-map', '[out]', '-c:a', 'pcm_f32le', str(del_out),
+        ])
+        cur = del_out
+        src_duration = float(core.probe(cur).get('duration') or (src_duration or 1.0))
+        fx_meta['delayed_bgm_start'] = {'delay_s': round(del_s, 4), 'fade_in_s': round(fade_in_s, 4)}
+
+    if muffle_span is not None:
+        parts = str(muffle_span).split(':')
+        if len(parts) != 2:
+            raise ValueError(f'--muffle-span must be START:END in seconds, got {muffle_span!r}')
+        m_start, m_end = float(parts[0]), float(parts[1])
+        if not (0.0 <= m_start < m_end):
+            raise ValueError(f'--muffle-span requires 0 <= start < end, got {muffle_span!r}')
+        cf = min(0.25, max(0.02, (m_end - m_start) * 0.2))
+        wet_expr = f'clip((t-{m_start:.6f})/{cf:.6f}+1,0,1)*(1-clip((t-{m_end:.6f})/{cf:.6f},0,1))'
+        dry_expr = f'1-({wet_expr})'
+        muf_out = Path(work_dir) / 'muffled.wav'
+        fc = (
+            f'[0:a:0]aformat=sample_rates={sample_rate}:channel_layouts={layout},asplit=2[mdry][mwet];'
+            f"[mdry]volume='{dry_expr}':eval=frame[d];"
+            f"[mwet]lowpass=f={float(muffle_hz):.2f},lowpass=f={float(muffle_hz):.2f},"
+            f"volume={float(muffle_db):.2f}dB,volume='{wet_expr}':eval=frame[w];"
+            f'[d][w]amix=inputs=2:duration=longest:normalize=0[out]'
+        )
+        _run_ffmpeg_capture([
+            ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-n',
+            '-protocol_whitelist', 'file,pipe', '-i', str(cur),
+            '-filter_complex', fc, '-map', '[out]', '-c:a', 'pcm_f32le', str(muf_out),
+        ])
+        cur = muf_out
+        fx_meta['muffle_span'] = {
+            'start_s': round(m_start, 4),
+            'end_s': round(m_end, 4),
+            'lowpass_hz': float(muffle_hz),
+            'gain_db': float(muffle_db),
+        }
 
     return cur, fx_meta
 
@@ -476,9 +585,23 @@ def run_audio_master(args):
     drone_bridge = getattr(args, 'drone_bridge', None)
     drone_solo_ratio = core.number(getattr(args, 'drone_solo_ratio', 0.40), 'drone_solo_ratio', 0.05, 0.85)
     drone_gain_db = core.number(getattr(args, 'drone_gain_db', -3.0), 'drone_gain_db', -24.0, 6.0)
-    has_fx = bool(reverb_ir is not None or sidechain is not None or tail_stop_at is not None or drone_bridge is not None)
+    sfx_hinge_splice = getattr(args, 'sfx_hinge_splice', None)
+    splice_at_raw = getattr(args, 'splice_at', None)
+    splice_at = core.number(splice_at_raw, 'splice_at', 0.05, 86400.0) if splice_at_raw is not None else None
+    hinge_sfx = getattr(args, 'hinge_sfx', None)
+    splice_gap = core.number(getattr(args, 'splice_gap', 0.15), 'splice_gap', 0.0, 1.5)
+    muffle_span = getattr(args, 'muffle_span', None)
+    muffle_hz = core.number(getattr(args, 'muffle_hz', 600.0), 'muffle_hz', 150.0, 4000.0)
+    muffle_db = core.number(getattr(args, 'muffle_db', -5.0), 'muffle_db', -18.0, 0.0)
+    delayed_raw = getattr(args, 'delayed_bgm_start', None)
+    delayed_bgm_start = core.number(delayed_raw, 'delayed_bgm_start', 0.0, 60.0) if delayed_raw is not None else None
+    bgm_fade_in = core.number(getattr(args, 'bgm_fade_in', 0.25), 'bgm_fade_in', 0.01, 5.0)
+    has_fx = bool(
+        reverb_ir is not None or sidechain is not None or tail_stop_at is not None or drone_bridge is not None
+        or sfx_hinge_splice is not None or muffle_span is not None or delayed_bgm_start is not None
+    )
     if args.measure_only and has_fx:
-        raise ValueError('--measure-only cannot be combined with --reverb-ir, --sidechain, --tail-stop-at, or --drone-bridge')
+        raise ValueError('--measure-only cannot be combined with FX options (--reverb-ir, --sidechain, --tail-stop-at, --drone-bridge, --sfx-hinge-splice, --muffle-span, --delayed-bgm-start)')
 
     out_cand = Path(args.out).resolve()
     if out_cand.exists() or out_cand.is_symlink():
@@ -520,6 +643,9 @@ def run_audio_master(args):
                 tail_stop_at=tail_stop_at, tail_note_window=tail_note_window,
                 tail_pad=tail_pad, tail_reverb_ir=tail_reverb_ir, tail_reverb_wet=tail_reverb_wet,
                 drone_bridge=drone_bridge, drone_solo_ratio=drone_solo_ratio, drone_gain_db=drone_gain_db,
+                sfx_hinge_splice=sfx_hinge_splice, splice_at=splice_at, hinge_sfx=hinge_sfx, splice_gap=splice_gap,
+                muffle_span=muffle_span, muffle_hz=muffle_hz, muffle_db=muffle_db,
+                delayed_bgm_start=delayed_bgm_start, bgm_fade_in=bgm_fade_in,
             )
             work_ebur = ebur_before if not fx_meta else _measure_ebur128(
                 work_source, i_target=target_i, tp_target=target_tp, lra_target=target_lra,
@@ -673,6 +799,15 @@ def main(argv=None):
     parser.add_argument('--drone-bridge', default=None, help='Optional drone WAV to play solo first and crossfade smoothly into incoming track')
     parser.add_argument('--drone-solo-ratio', type=float, default=0.40, help='Fraction of drone played solo before music enters (default 0.40)')
     parser.add_argument('--drone-gain-db', type=float, default=-3.0, help='Gain trim dB for --drone-bridge (default -3.0)')
+    parser.add_argument('--sfx-hinge-splice', default=None, help='Incoming Track B WAV spliced after --splice-at via impact SFX hinge')
+    parser.add_argument('--splice-at', type=float, default=None, help='Timeline timestamp (sec) to cut Track A and fire --hinge-sfx')
+    parser.add_argument('--hinge-sfx', default=None, help='Optional impact/gunshot SFX WAV mixed across --splice-at')
+    parser.add_argument('--splice-gap', type=float, default=0.15, help='Gap seconds before Track B enters after --splice-at (default 0.15)')
+    parser.add_argument('--muffle-span', default=None, help='Optional START:END seconds for subjective low-pass muffle immersion block')
+    parser.add_argument('--muffle-hz', type=float, default=600.0, help='Low-pass cutoff Hz during --muffle-span (default 600.0)')
+    parser.add_argument('--muffle-db', type=float, default=-5.0, help='Gain dB during --muffle-span (default -5.0)')
+    parser.add_argument('--delayed-bgm-start', type=float, default=None, help='Prepend cold-open silence (sec) before BGM fades in')
+    parser.add_argument('--bgm-fade-in', type=float, default=0.25, help='Fade-in seconds for --delayed-bgm-start (default 0.25)')
     parser.add_argument('--measure-only', action='store_true', help='Measure loudness & clipping QC without rendering mastered.wav')
     args = parser.parse_args(argv)
     try:

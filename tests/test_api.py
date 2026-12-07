@@ -52,10 +52,10 @@ class EngineInterfaceTests(unittest.TestCase):
                      'auto-reframe', 'rough-cut', 'audio-master', 'sfx', 'sfx-search',
                      'music-structure', 'motion-analyze', 'interpolate', 'depth',
                      'shot-search', 'shader-fx', 'stock', 'gflow', 'colab-sr', 'colab-3d', 'mesh-avatar', 'audit', 'bootstrap',
-                     'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover', 'craft-tools', 'craft-cli', 'craft-session', 'effectcraft-layout', 'hyperframes-catalog', 'manim', 'sam2', 'music-gen'):
+                     'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover', 'craft-tools', 'craft-cli', 'craft-session', 'effectcraft-layout', 'hyperframes-catalog', 'manim', 'sam2', 'music-gen', 'editorial-ops', 'style-profile'):
             self.assertIn(name, schemas)
         self.assertEqual(set(schemas), set(api.operations()))
-        self.assertEqual(len(schemas), 67)
+        self.assertEqual(len(schemas), 69)
         self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'project': 'cut.ecproj'}),
                          ['--backend', 'effectcraft', '--project', 'cut.ecproj'])
         self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'bridge_port': 9278}),

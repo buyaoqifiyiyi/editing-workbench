@@ -284,6 +284,10 @@ def _resolve_cue_timing(cue, idx):
         raise ValueError(f'cues[{idx}].type must be one of {SFX_TYPES}, got {ctype!r}')
     defaults = _DEFAULT_PARAMS[ctype]
     dur = float(cue.get('duration', defaults['duration']))
+    jcut_pre_lap = float(cue.get('jcut_pre_lap', 0.0) or 0.0)
+    if not math.isfinite(jcut_pre_lap) or jcut_pre_lap < 0.0 or jcut_pre_lap > 15.0:
+        raise ValueError(f'cues[{idx}].jcut_pre_lap must be in [0.0, 15.0], got {jcut_pre_lap}')
+    dur = dur + jcut_pre_lap
     if not math.isfinite(dur) or dur <= 0.02 or dur > 60.0:
         raise ValueError(f'cues[{idx}].duration must be within (0.02, 60.0], got {dur}')
     rev = bool(cue.get('reverse', False))
@@ -311,6 +315,8 @@ def _resolve_cue_timing(cue, idx):
             start = anchor - peak_frac * dur
         else:
             raise ValueError(f'cues[{idx}].align must be start|peak|end, got {align!r}')
+    if jcut_pre_lap > 0.0:
+        start = max(0.0, start - jcut_pre_lap)
     if not math.isfinite(start):
         raise ValueError(f'cues[{idx}] resolved to non-finite start time')
     return ctype, start, dur, peak_frac, align, anchor
@@ -521,8 +527,14 @@ def generate_sfx(args):
                 {'type': 'slowmo_whoosh', 'time': t_ref, 'duration': s_dur, 'gain_db': gain_db},
                 {'type': 'bass_swell', 'time': t_ref, 'duration': min(1.2, s_dur), 'gain_db': gain_db - 4.5},
             ])
+        elif recipe == 'hinge_splice_hit':
+            expanded_cues.extend([
+                {'type': 'whoosh', 'time': max(0.05, t_ref - 0.14), 'duration': 0.36, 'gain_db': gain_db - 2.5},
+                {'type': 'impact', 'time': t_ref, 'duration': 0.55, 'gain_db': gain_db, 'duck_db': raw_cue.get('duck_db', -3.0)},
+                {'type': 'sub_drop', 'start': t_ref, 'duration': 0.95, 'gain_db': gain_db - 3.0},
+            ])
         else:
-            raise ValueError(f'cues[{idx}].layer_recipe must be tension_stack|action_impact_stack|ethereal_slowmo, got {recipe!r}')
+            raise ValueError(f'cues[{idx}].layer_recipe must be tension_stack|action_impact_stack|ethereal_slowmo|hinge_splice_hit, got {recipe!r}')
     cues = expanded_cues
 
     out_cand = Path(args.out).resolve()
@@ -550,6 +562,9 @@ def generate_sfx(args):
             raise ValueError(f'cues[{idx}] pan must be in [-1.0, 1.0]')
 
         mono = _synth_mono_cue(ctype, dur, sr, cue, rng) * gain_lin
+        jcut_lap = float(cue.get('jcut_pre_lap', 0.0) or 0.0)
+        if jcut_lap > 0.0:
+            mono = mono * _edge_fade(len(mono), sr, min(0.4, jcut_lap), 0.01)
         theta = (np.linspace(pan0, pan1, len(mono)) + 1.0) * (0.25 * np.pi)
         stereo = np.column_stack((mono * np.cos(theta), mono * np.sin(theta)))
 

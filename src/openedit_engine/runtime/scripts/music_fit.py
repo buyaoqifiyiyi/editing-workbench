@@ -222,6 +222,45 @@ def _ending_fit(cuts, grid, span, motion):
     return entry
 
 
+def _groove_fit(cuts, beats, drops, tol):
+    """Detect >=4 strictly uniform on-beat metronome streaks and pre-drop oversync."""
+    on_beats = [c for c in cuts if beats and _nearest(c, beats) <= tol]
+    intervals = [b - a for a, b in zip(on_beats, on_beats[1:])]
+    max_streak = 1 if len(on_beats) >= 2 else 0
+    cur = 1 if len(on_beats) >= 2 else 0
+    for idx in range(1, len(intervals)):
+        if abs(intervals[idx] - intervals[idx - 1]) <= max(0.06, tol * 1.5):
+            cur += 1
+        else:
+            cur = 2
+        max_streak = max(max_streak, cur)
+    metronome_fatigue = bool(max_streak >= 4)
+
+    pre_drop_oversync = False
+    for d in drops or []:
+        dt = float(d['time'])
+        w0, w1 = dt - 4.0, dt - 0.5
+        if w1 <= w0:
+            continue
+        beats_in = sum(1 for b in (beats or []) if w0 <= b <= w1)
+        cuts_in = sum(1 for c in cuts if w0 <= c <= w1)
+        if beats_in >= 2 and (cuts_in / float(beats_in)) > 0.75:
+            pre_drop_oversync = True
+            break
+
+    notes = []
+    if metronome_fatigue:
+        notes.append(f'连续 {max_streak} 个等距卡拍切点，建议按“三紧一松”放宽其中 1 拍防审美疲劳')
+    if pre_drop_oversync:
+        notes.append('音乐爆点前 0.5–4.0s 切点密度过高（>0.75/拍），建议爆点前蓄力少切再爆发')
+    return {
+        'max_strict_beat_streak': max_streak,
+        'metronome_fatigue': metronome_fatigue,
+        'pre_drop_oversync': pre_drop_oversync,
+        **({'observation': '；'.join(notes)} if notes else {}),
+    }
+
+
 _LABEL_COLORS = {'intro': (70, 90, 120), 'verse': (80, 120, 170), 'buildup': (170, 140, 70),
                  'chorus': (210, 110, 80), 'outro': (90, 90, 110)}
 
@@ -353,6 +392,7 @@ def run(args):
         'music': grid,
         'cuts': cuts,
         'beat_fit': _beat_fit(cuts, grid['beats'], grid['downbeats'], span, tol),
+        'groove_fit': _groove_fit(cuts, grid['beats'], grid['drops'], tol),
         'density_fit': _density_fit(cuts, grid['segments'], span),
         'drop_fit': _drop_fit(cuts, grid['drops']),
         'ending_fit': _ending_fit(cuts, grid, span, motion),

@@ -188,6 +188,18 @@
 
 - **必填**：`text`（`<= 80`）。**可选**：`subtitle`、`style`（`gold_glow|cyan_neon|variety_stroke|neon_bevel`）、`in_anim`（`slingshot_pop|blur_slide_left|curtain_open|scale_snap`）、`loop_anim`（`none|gentle_bounce|pulse_glow|wave_sway`）、`out_anim`（`fade_out|pop_down|slide_out`）、`tilt_y_deg`。
 
+### 25–27. 口播双级重点与拉片封装（`two_tier_keyword_callout` / `vertical_chapter_rail` / `reaction_circle_pip`）
+
+- `two_tier_keyword_callout`：单左轴对齐、实心底标高亮（`tier1_text`）+ 红色虚线下划线（`tier2_text`）+ 数字放大标红 + 柔光阴影（`shadow_blur` `3..15`）。
+- `vertical_chapter_rail`：左上/右上极简毛玻璃竖向进度条（`label`, `progress_start/end`, `side`）。
+- `reaction_circle_pip`：双人互动圆形白边透明内框浮窗（`corner`, `diameter_ratio`, `badge`）。
+
+### 28–30. 高频复合图层配方（`subject_interleave_stage` / `progressive_split_reveal` / `text_video_knockout`）
+
+- `subject_interleave_stage`：单 `interleave_rig` 主控点同步推动透明前景（`foreground`）、背后大字（`headline`）、前后穿插分裂圆环（`ring_count`/`interleave_split`）与前端胶囊标签（`kicker`），可选 `background`（省略时直接透明叠加主轨）。
+- `progressive_split_reveal`：`2..4` 路视频/图片（`clip_1..4`）通过合成坐标系纯色 Alpha 轨道遮罩错拍划入分屏（`vertical_strips` \| `horizontal_strips`），支持分隔线与底栏标签，避免源素材分辨率不一致引起的裁切错位。
+- `text_video_knockout`：粗体大字直接作为 Alpha 轨道遮罩实时透视下方流动视频（`video`、`zoom_start/end`、`bg_opacity` 设 `0` 可透明直叠主时间轴），彻底免去手工烘焙静态图片。
+
 > 边界：上述素材驱动配方引用的媒体文件同样会经过 `validate_plan` 本地安全路径解析与 `.provenance.json` 来源 SHA-256 核验；EffectCraft 渲染时自动加入内容寻址缓存键。
 
 ---
@@ -260,7 +272,7 @@ openedit render-overlay --spec hero_title.json --out .\test_overlay --no-video
 
 ## 参考工程扫光+镜头光斑+调色 风格预设（2026-11-28）
 
-取自参考 AE 工程的 Optical Flares / CC Light Sweep 用法，结合引擎已有调色滤镜，整理成 3 套可直接复用的"调色 → 扫光 → 镜头光斑"三步链式叠加方案（每步都是 `shader-fx effect`，上一步输出接下一步输入）。用试验台真实人物画面渲染验证过，色调区分明显、人物始终清晰可辨。
+取自参考 AE 工程的 Optical Flares / CC Light Sweep 用法，结合引擎已有调色滤镜，已直接封装为 **`openedit shader-fx chain --preset warm_cinematic|neon_night|action_impact`**（MCP `shader-fx` `chain` 子命令）一键三步串联输出；每步亦可在单滤镜模式单独微调或用 `--params` 按阶段覆写参数：
 
 | 风格 | 调色 | 扫光 `light_sweep` | 镜头光斑 `lens_flare` | 适用场景 |
 |---|---|---|---|---|

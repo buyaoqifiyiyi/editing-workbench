@@ -114,16 +114,21 @@ def merge_ramps(intervals, gap_s):
     return merged
 
 
-def ducking_keys(intervals, item, duck_db=-12.0, attack=0.15, release=0.35, min_spacing=0.02):
+def ducking_keys(intervals, item, duck_db=-12.0, attack=0.15, release=0.35, min_spacing=0.02,
+                 pause_swell_db=0.0, min_swell_gap=0.6):
     """Clip-local volume keyframes for one audio item: base outside speech, ducked inside, ramps on both edges.
 
     `intervals` are media times of the voice stem; keyframe time is clip-local, so each edge maps through
-    (media − source_in) / speed exactly like the plan format's own source-time rule.
+    (media - source_in) / speed exactly like the plan format's own source-time rule.
+    When `pause_swell_db > 0`, silent gaps >= `min_swell_gap` swell above `volume` cleanly (`inverse VO/BGM arc`).
     """
     duration, volume = item['duration'], item.get('volume', 1)
     source_in, speed = item.get('source_in', 0), item.get('speed', 1)
     switch_step = 0.000002 / min(1.0, speed)
     ducked = volume * (10.0 ** (duck_db / 20.0))
+    swelled = min(10.0, volume * (10.0 ** (float(pause_swell_db) / 20.0)))
+    use_swell = float(pause_swell_db) > 0.0
+    base_hold = swelled if use_swell else volume
     points = [(0.0, volume)]
 
     def add(time, value):
@@ -135,9 +140,30 @@ def ducking_keys(intervals, item, duck_db=-12.0, attack=0.15, release=0.35, min_
         points.append((float(time), float(value)))
 
     local = [[(begin - source_in) / speed, (end - source_in) / speed] for begin, end in intervals]
-    for begin, end in merge_ramps(local, attack + release):
-        if end <= 0 or begin >= duration:
-            continue
+    merged_speech = [
+        iv for iv in merge_ramps(local, attack + release)
+        if not (iv[1] <= 0 or iv[0] >= duration)
+    ]
+    if not merged_speech:
+        return []
+
+    if use_swell:
+        gap_spans = []
+        first_begin = max(0.0, merged_speech[0][0])
+        if first_begin >= min_swell_gap + attack:
+            gap_spans.append((0.0, first_begin - attack))
+        for (_, prev_end), (next_begin, _) in zip(merged_speech, merged_speech[1:]):
+            g0 = max(0.0, prev_end + release)
+            g1 = min(duration - min_spacing, next_begin - attack)
+            if g1 - g0 >= min_swell_gap:
+                gap_spans.append((g0, g1))
+        last_end = min(duration, merged_speech[-1][1])
+        if duration - last_end >= min_swell_gap + release:
+            gap_spans.append((last_end + release, duration - min_spacing))
+    else:
+        gap_spans = []
+
+    for begin, end in merged_speech:
         # Native keys interpolate linearly; retain distinct keys in both local and source microseconds.
         add(max(begin - max(attack, switch_step), 0.0), volume)
         add(min(max(begin, 0.0), duration), ducked)
@@ -145,6 +171,11 @@ def ducking_keys(intervals, item, duck_db=-12.0, attack=0.15, release=0.35, min_
         release_at = min(end + max(release, switch_step), duration - (switch_step if release == 0 else min_spacing))
         if release_at > end:
             add(release_at, volume)
+
+    for g0, g1 in gap_spans:
+        add(g0, base_hold)
+        if g1 > g0 + switch_step:
+            add(g1, base_hold)
 
     keys, last_us = [], -1
     for time, value in sorted(points, key=lambda point: point[0]):
@@ -160,13 +191,17 @@ def ducking_keys(intervals, item, duck_db=-12.0, attack=0.15, release=0.35, min_
     return keys
 
 
-def duck_plan(plan, intervals, track='music', duck_db=-12.0, attack=0.15, release=0.35):
+def duck_plan(plan, intervals, track='music', duck_db=-12.0, attack=0.15, release=0.35,
+              pause_swell_db=0.0, min_swell_gap=0.6):
     """Write the envelope into every audio item on `track`; other tracks and clips stay untouched."""
     report = []
     for item in plan.get('audio', []):
         if item.get('track', 'voice') != track:
             continue
-        keys = ducking_keys(intervals, item, duck_db=duck_db, attack=attack, release=release)
+        keys = ducking_keys(
+            intervals, item, duck_db=duck_db, attack=attack, release=release,
+            pause_swell_db=pause_swell_db, min_swell_gap=min_swell_gap,
+        )
         if keys:
             item['keyframes'] = keys
         report.append({'path': item['path'], 'start': item['start'], 'duration': item['duration'],
@@ -189,16 +224,22 @@ def main(argv=None):
     parser.add_argument('--threshold-floor-db', type=float, default=-55.0)
     parser.add_argument('--min-speech', type=float, default=0.15, help='drop speech bursts shorter than this')
     parser.add_argument('--merge-gap', type=float, default=0.25, help='merge speech separated by less than this')
+    parser.add_argument('--pause-swell-db', type=float, default=0.0, help='boost dB during pauses >= min-swell-gap (0..9)')
+    parser.add_argument('--min-swell-gap', type=float, default=0.6, help='minimum silence gap seconds for music swell')
     args = parser.parse_args(argv)
 
     if (args.vocals is None) == (args.speech_json is None):
         raise ValueError('Give exactly one of --vocals or --speech-json')
     for name in ('duck_db', 'attack', 'release', 'floor_margin_db', 'threshold_floor_db',
-                 'min_speech', 'merge_gap'):
+                 'min_speech', 'merge_gap', 'pause_swell_db', 'min_swell_gap'):
         if not math.isfinite(getattr(args, name)):
             raise ValueError('--' + name.replace('_', '-') + ' must be finite')
     if args.duck_db >= 0:
         raise ValueError('--duck-db must be negative; ducking lowers the music, it never boosts it')
+    if not 0.0 <= args.pause_swell_db <= 9.0:
+        raise ValueError('--pause-swell-db must be in [0.0, 9.0]')
+    if args.min_swell_gap < 0.1:
+        raise ValueError('--min-swell-gap must be >= 0.1')
     if args.attack < 0 or args.release < 0 or args.merge_gap < 0 or args.min_speech < 0:
         raise ValueError('Ramp, gap and minimum-speech seconds cannot be negative')
 
@@ -225,7 +266,10 @@ def main(argv=None):
         source = {'kind': 'stem', 'path': str(Path(args.vocals).resolve()), 'sample_rate': rate,
                   'seconds': round(len(samples) / rate, 6), 'noise_floor_db': round(float(np.percentile(db, 20)), 3),
                   'threshold_db': round(threshold_db, 3)}
-    clips = duck_plan(plan, intervals, args.track, args.duck_db, args.attack, args.release)
+    clips = duck_plan(
+        plan, intervals, args.track, args.duck_db, args.attack, args.release,
+        pause_swell_db=args.pause_swell_db, min_swell_gap=args.min_swell_gap,
+    )
     if not clips:
         raise ValueError(f'No audio item on track {args.track!r}; nothing to duck')
     out_path.parent.mkdir(parents=True, exist_ok=True)

@@ -1316,7 +1316,7 @@ def validate_plan(plan_path, user_data=None):
         'path', 'start', 'duration', 'source_in', 'speed', 'reverse', 'volume', 'track', 'fit',
         'transform', 'keyframes', 'motion_easing', 'camera_motion', 'mix_mode', 'blend_mode', 'transition',
         'grading', 'effects', 'filters', 'mask', 'background', 'animations', 'reason', 'notes',
-        'loudness', 'denoise', 'chroma', 'shader_fx', 'speed_curve', 'sticker',
+        'loudness', 'denoise', 'chroma', 'shader_fx', 'speed_curve', 'sticker', 'editorial',
     }
     for index, clip in enumerate(clips):
         label = f'clips[{index}]'
@@ -1384,6 +1384,24 @@ def validate_plan(plan_path, user_data=None):
             _validate_effect_entries(clip['filters'], f'{label}.filters')
         if 'shader_fx' in clip:
             _validate_shader_fx(clip['shader_fx'], base_dir, f'{label}.shader_fx')
+        if 'editorial' in clip:
+            ed = clip['editorial']
+            ed_label = f'{label}.editorial'
+            fields(ed, {'role', 'scene_id', 'shot_scale', 'camera_id', 'state_group', 'info_weight'}, ed_label)
+            if 'role' in ed:
+                valid_roles = ('info', 'emotion', 'transit', 'prep', 'action', 'reaction', 'hook', 'finale')
+                if ed['role'] not in valid_roles:
+                    raise ValueError(f'{ed_label}.role must be one of {valid_roles}, got {ed["role"]!r}')
+            if 'shot_scale' in ed:
+                valid_scales = ('ECU', 'CU', 'MCU', 'MS', 'FS', 'WS', 'EWS')
+                if ed['shot_scale'] not in valid_scales:
+                    raise ValueError(f'{ed_label}.shot_scale must be one of {valid_scales}, got {ed["shot_scale"]!r}')
+            if 'info_weight' in ed:
+                if ed['info_weight'] not in ('low', 'medium', 'high'):
+                    raise ValueError(f'{ed_label}.info_weight must be low|medium|high, got {ed["info_weight"]!r}')
+            for skey in ('scene_id', 'camera_id', 'state_group'):
+                if skey in ed:
+                    check_text(ed[skey], f'{ed_label}.{skey}', 64)
         if 'loudness' in clip:
             _validate_loudness(clip['loudness'], label)
             if not (info.get('has_audio') and float(clip.get('volume', 0)) > 0):

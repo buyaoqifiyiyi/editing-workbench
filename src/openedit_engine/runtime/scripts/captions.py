@@ -1,13 +1,19 @@
 """Import transcript segments or plain-text SRT into a new plan; never transcribes or publishes."""
 import argparse
 import json
+import os
 import re
+import statistics
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
 
+import numpy as np
+
 import editor
 import migrate
+import runtime_core as core
 import transcribe
 import karaoke
 
@@ -93,6 +99,84 @@ def map_segments(segments, clip, track, timebase, carry_group=False):
         editor.snap_range(cue, f'imported caption {index}')
         imported.append(cue)
     return imported, (start_us, start_us + editor.us(selected_range['duration']))
+
+
+def classify_caption_stress(cues, wav_path, *, base_size=48.0, accent_color='#FACC15'):
+    """Measure per-cue RMS loudness from wav_path and map cues to 4 stress tiers (normal/underline/bold/accent)."""
+    if not cues:
+        return []
+    src = Path(wav_path).expanduser().resolve()
+    info = core.probe(src)
+    if not info.get('has_audio'):
+        raise ValueError(f'Stress audio has no audio stream: {src}')
+    sr = 16000
+    proc = subprocess.run([
+        core.tool('ffmpeg'), '-hide_banner', '-loglevel', 'error', '-nostdin',
+        '-i', str(src), '-vn', '-sn', '-dn', '-ac', '1', '-ar', str(sr), '-f', 'f32le', '-',
+    ], capture_output=True, timeout=60, check=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+    pcm = np.frombuffer(proc.stdout or b'', dtype='<f4').astype(np.float64)
+
+    dbs = []
+    for cue in cues:
+        a = max(0, min(len(pcm), int(round(float(cue['start']) * sr))))
+        b = max(a + 1, min(len(pcm), int(round((float(cue['start']) + float(cue['duration'])) * sr))))
+        seg = pcm[a:b]
+        rms = float(np.sqrt(np.mean(seg ** 2))) if seg.size else 1e-6
+        dbs.append(20.0 * np.log10(max(rms, 1e-6)))
+
+    active_dbs = [d for d in dbs if d > -70.0] or dbs
+    mean_db = statistics.mean(active_dbs)
+    std_db = max(1.5, statistics.pstdev(active_dbs) if len(active_dbs) > 1 else 1.5)
+    sz = float(core.number(base_size, 'base_size', 8.0, 200.0))
+
+    summary = []
+    for idx, (cue, db) in enumerate(zip(cues, dbs)):
+        z = (db - mean_db) / std_db
+        if z >= 1.25:
+            tier = 'accent'
+            cue['bold'] = True
+            cue['size'] = round(sz * 1.28, 1)
+            cue['color'] = accent_color
+        elif z >= 0.60:
+            tier = 'bold'
+            cue['bold'] = True
+            cue['size'] = round(sz * 1.14, 1)
+        elif z >= -0.15:
+            tier = 'underline'
+            cue['bold'] = False
+            cue['size'] = round(sz, 1)
+        else:
+            tier = 'normal'
+            cue['bold'] = False
+            cue['size'] = round(sz * 0.94, 1)
+        summary.append({'index': idx, 'text': cue['text'][:24], 'rms_db': round(db, 2), 'tier': tier})
+    return summary
+
+
+def _group_cues_by_pause(cues, pause_split_s, *, max_chars=18):
+    """Merge tightly adjacent short cues inside pauses < pause_split_s into breath-phrased lines."""
+    if not cues or pause_split_s is None:
+        return cues
+    gap_thresh = float(pause_split_s)
+    grouped = []
+    cur = None
+    for cue in sorted(cues, key=lambda c: editor.us(c['start'])):
+        c_end = float(cue['start']) + float(cue['duration'])
+        if cur is None:
+            cur = dict(cue)
+            continue
+        cur_end = float(cur['start']) + float(cur['duration'])
+        gap = float(cue['start']) - cur_end
+        if gap < gap_thresh and len(cur['text']) + len(cue['text']) <= max_chars:
+            joiner = ' ' if (cur['text'][-1:].isascii() and cue['text'][:1].isascii()) else ''
+            cur['text'] = f"{cur['text']}{joiner}{cue['text']}"
+            cur['duration'] = round(max(0.05, c_end - float(cur['start'])), 6)
+        else:
+            grouped.append(cur)
+            cur = dict(cue)
+    if cur is not None:
+        grouped.append(cur)
+    return grouped
 
 
 def execute(args):
@@ -206,6 +290,17 @@ def execute(args):
     imported.sort(key=lambda cue: editor.us(cue['start']))
     if not imported:
         raise ValueError('No complete transcript segment intersects the selected source range')
+    pause_split = getattr(args, 'pause_split', None)
+    if pause_split is not None and not karaoke_mode:
+        imported = _group_cues_by_pause(imported, core.number(pause_split, 'pause_split', 0.02, 5.0))
+    stress_summary = None
+    stress_audio = getattr(args, 'stress_audio', None)
+    if stress_audio:
+        base_sz = float(getattr(args, 'karaoke_size', None) or 48.0)
+        stress_summary = classify_caption_stress(
+            imported, stress_audio, base_size=base_sz,
+            accent_color=getattr(args, 'karaoke_color', None) or '#FACC15',
+        )
     text_modified = False
     if getattr(args, 'strip_trailing_periods', False):
         for cue in imported:
@@ -247,6 +342,7 @@ def execute(args):
                          'continuous_color_sweep': False} if karaoke_mode else None),
             'timing': ('model-word-level linear mapping; partial words refused; not forced alignment'
                        if level == 'word' else 'segment-level linear mapping; partial segments refused'),
+            'stress_summary': stress_summary,
             'ui_compatibility': 'unverified'}
 
 
@@ -275,6 +371,10 @@ def main(argv=None):
                         help='word requires original word-timestamp transcript; without karaoke mode it makes one editable cue per word')
     parser.add_argument('--strip-trailing-periods', action='store_true',
                         help='Strip trailing Chinese full-stop periods (。) from imported captions for commercial styling')
+    parser.add_argument('--stress-audio', default=None,
+                        help='Optional dialogue WAV path to scale caption bold/size/color across 4 RMS stress tiers')
+    parser.add_argument('--pause-split', type=float, default=None,
+                        help='Optional speech silence gap seconds to break dense cues cleanly at breath pauses')
     args = parser.parse_args(argv)
     try:
         editor.emit(execute(args))
