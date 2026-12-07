@@ -1,6 +1,6 @@
 # OpenEdit Engine（纯开源 Agent 剪辑引擎 v1.3.1）
 
-**OpenEdit Engine** 是一个面向 AI Agent（Codex、Antigravity、DSH、OpenCode 等）与命令行的**纯开源视频剪辑、动效合成与媒体处理引擎**，由 **ArtCraft FilmCraft**、**ArtCraft EffectCraft**、**FFmpeg / FFprobe** 以及可插拔本地开源 AI 音频/视觉工具组成。
+**OpenEdit Engine** 是一个面向 AI Agent（Codex、Antigravity、DSH、OpenCode 等）与命令行的**纯开源视频剪辑、动效合成与媒体处理引擎**，由 **ArtCraft FilmCraft**、**ArtCraft EffectCraft**、**FFmpeg / FFprobe** 以及可插拔本地开源 AI 音频/视觉工具组成，支持 **Windows x64 与 macOS（Apple Silicon / Intel）双平台一键部署**。
 
 > **架构声明**：自 `1.0.0` 起，引擎已全面移除商业剪辑宿主（剪映、DaVinci Resolve、Adobe Premiere / After Effects）依赖与历史独立桌面/Web 工作台（商业闭源适配基线已冻结并保存在 Git 标签 `archive/commercial-v0.6.3`）。
 
@@ -26,6 +26,8 @@
 
 正式版及更新说明见 [GitHub Releases](https://github.com/buyaoqifiyiyi/editing-workbench/releases)。下载所选正式版的源码 ZIP 可获得安装脚本和 Agent Skill 模板；Python wheel 用于已有 Python 3.12 环境的用户。
 
+#### Windows x64 一键安装
+
 在联网的 Windows x64 电脑上，下载并解压项目 ZIP，双击根目录的 **`Install.cmd`** 即可完成 **`core` 基础档**安装（看到 `OpenEdit setup completed.` 表示成功；首次安装会通过 WinGet 补齐 Python 3.12、FFmpeg 和 FFprobe，安装 FilmCraft、EffectCraft 和 MCP 支持，并在尚未安装剪辑 Skill 时复制模板；若缺少 WinGet，请在 Microsoft Store 安装或更新「应用安装程序」后重试）。安装完成后即可移走解压目录，重新打开 Agent 客户端加载 Skill。
 
 > **注意**：双击 `Install.cmd` **仅安装基础档**；换新机要安装包含离线 AI 模型与 HyperFrames 的**完全体**，请在仓库目录用 PowerShell 运行 `scripts\setup.ps1`：
@@ -49,19 +51,22 @@
 
 #### macOS（Apple Silicon / Intel）一键安装
 
-Mac 端通过 `scripts/setup.sh` 自动安装 Python 3.12（可经 Homebrew 补齐）、FFmpeg、**FilmCraft / EffectCraft macOS Universal CLI**、RIFE macOS 版、离线 AI 权重与 HyperFrames（自动跳过 NVIDIA CUDA 依赖）：
+Mac 端（原生支持 M 系列 Apple Silicon 与 Intel）通过 `scripts/setup.sh` 自动安装 Python 3.12（可经 Homebrew 补齐）、FFmpeg、**FilmCraft / EffectCraft macOS Universal CLI**、RIFE macOS 版、离线 AI 权重与 HyperFrames（自动跳过 NVIDIA CUDA 依赖）；默认将引擎装在 `~/OpenEditEngine`、工具与模型装在 `~/OpenEditTools`，加 `--sync-skill` 时会自动同步 Skill 至 `~/.agents/skills/editing-workbench`（若存在 `~/.gemini/config/skills` 也会同步过去，不会改动 `.magpie-library`）：
 
 ```bash
 chmod +x ./scripts/setup.sh
 
+# 预览将要安装的组件与体积（零下载）
+./scripts/setup.sh --tier full --dry-run
+
 # 标准完全体（推荐，约 2.9 GB）：含全套常用离线 AI + HyperFrames 动效（需 Node.js >=22.19 + Chrome/Edge）
 ./scripts/setup.sh --tier full --install-copy --hf-mirror --sync-skill
 
-# 重型满血版（约 8.2 GB）：追加 PyTorch / MatAnyone 2 / Video Depth Anything / allin1
+# 重型满血版（约 8.2 GB）：追加标准版 PyTorch（支持 Apple Silicon MPS 加速）/ MatAnyone 2 / Video Depth Anything / allin1
 ./scripts/setup.sh --tier gpu-heavy --install-copy --hf-mirror --sync-skill
 ```
 
-Mac 端本地 MCP 启动程序填 `~/OpenEditEngine/venv/bin/openedit-mcp` 展开后的完整路径（无参数）。首次在 Mac 实机安装后建议跑一遍 `~/OpenEditEngine/venv/bin/openedit doctor` 核验所有组件就绪。
+Mac 端本地 MCP 启动程序填 `~/OpenEditEngine/venv/bin/openedit-mcp` 展开后的完整路径（无参数），外部云端服务（`LibTV` / `gflow` / `Colab`）与可选 `hyperframes` 技能按前文清单接入。注：macOS 适配与包校验已通过跨平台模拟单测，首次在 Mac 实机安装后建议跑一遍 `~/OpenEditEngine/venv/bin/openedit doctor` 核验全部组件就绪。
 
 也可以在激活虚拟环境后单独调用内置 `openedit bootstrap` 分级安装器（`core` / `ai` / `full` / `gpu-heavy`）：
 
@@ -81,7 +86,7 @@ $enginePython = Join-Path $engineVenv 'Scripts\python.exe'
 | `core` | ~550 MB | **FilmCraft** + **EffectCraft** 便携版 + 系统 `ffmpeg`/`ffprobe` 检测（MIT / Apache-2.0 / LGPL） |
 | `ai`（推荐默认） | ~2.7 GB | `core` + **RIFE** Vulkan 补帧、PySceneDetect（无冲突独立挂载）、Demucs、faster-whisper-base、Silero VAD、YuNet、BiRefNet（MIT）、RVM（GPL-3.0）、Beat This!、CLAP、NeuFlow v2、Depth Anything V2、SigLIP 2 |
 | `full` | ~2.9 GB | `ai` + **HyperFrames** 数据动画（需本机 Node.js >=22.19 + Chrome/Edge，Apache-2.0） |
-| `gpu-heavy` | ~8.2 GB | `full` + 独立 CUDA PyTorch 工作环境、**MatAnyone 2**（NTU S-Lab License 1.0，默认仅非商用；商用需另获作者授权或改用 BiRefNet/RVM）、**Video Depth Anything**（Apache-2.0）与 **allin1**（MIT） |
+| `gpu-heavy` | ~8.2 GB | `full` + 独立 PyTorch 工作环境（Windows 用 CUDA，macOS 自动使用标准版 MPS/CPU）、**MatAnyone 2**（NTU S-Lab License 1.0，默认仅非商用；商用需另获作者授权或改用 BiRefNet/RVM）、**Video Depth Anything**（Apache-2.0）与 **allin1**（MIT） |
 
 ### 日常诊断与剪辑指令（也可直接调用安装后的 `openedit`）：
 
