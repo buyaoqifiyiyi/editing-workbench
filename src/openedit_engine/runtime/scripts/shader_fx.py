@@ -621,6 +621,145 @@ vec4 transition(vec2 uv) {
 }
 """,
     },
+    'diagonal_slice_shear': {
+        'defaults': {
+            'angleDeg': 6.5,
+            'cutY': 0.50,
+            'feather': 0.008,
+            'shiftAmount': 0.55,
+            'blurSamples': 9.0,
+            'blurStrength': 0.045,
+        },
+        'glsl': """
+uniform float angleDeg;
+uniform float cutY;
+uniform float feather;
+uniform float shiftAmount;
+uniform float blurSamples;
+uniform float blurStrength;
+vec2 _mirror_uv(vec2 p) {
+    return abs(fract(p * 0.5) * 2.0 - 1.0);
+}
+vec4 transition(vec2 uv) {
+    float p = clamp(progress, 0.0, 1.0);
+    float rad = radians(angleDeg);
+    vec2 dir = vec2(cos(rad), sin(rad));
+    vec2 nrm = vec2(-dir.y, dir.x);
+    float sd = dot(uv - vec2(0.5, cutY), nrm);
+    float side = smoothstep(-max(feather, 1e-4), max(feather, 1e-4), sd);
+    float sgn = side * 2.0 - 1.0;
+    bool is_out = (p < 0.5);
+    float local_t = is_out ? (p * 2.0) : ((1.0 - p) * 2.0);
+    float disp_curve = pow(clamp(local_t, 0.0, 1.0), 2.6);
+    float vel = 2.6 * pow(clamp(local_t, 0.001, 1.0), 1.6);
+    float shift = (is_out ? 1.0 : -1.0) * sgn * shiftAmount * disp_curve;
+    vec2 base_uv = uv - dir * shift;
+    int taps = int(clamp(blurSamples, 3.0, 15.0));
+    float half_t = 0.5 * float(taps - 1);
+    vec2 blur_vec = dir * blurStrength * clamp(vel * 0.65, 0.0, 1.5);
+    vec4 acc = vec4(0.0);
+    float wsum = 0.0;
+    for (int i = 0; i < 15; i++) {
+        if (i >= taps) break;
+        float fi = (float(i) - half_t) / max(half_t, 1.0);
+        float w = 1.0 - abs(fi) * 0.45;
+        vec2 suv = _mirror_uv(base_uv + blur_vec * fi);
+        acc += (is_out ? getFromColor(suv) : getToColor(suv)) * w;
+        wsum += w;
+    }
+    return acc / max(wsum, 1e-5);
+}
+""",
+    },
+    'suction_shake': {
+        'defaults': {
+            'bend': -0.80,
+            'shakeAmp': 0.065,
+            'shakeFreq': 48.0,
+            'blurSamples': 9.0,
+            'cutPoint': 0.50,
+        },
+        'glsl': """
+uniform float bend;
+uniform float shakeAmp;
+uniform float shakeFreq;
+uniform float blurSamples;
+uniform float cutPoint;
+vec2 _mirror_uv_s(vec2 p) {
+    return abs(fract(p * 0.5) * 2.0 - 1.0);
+}
+vec4 transition(vec2 uv) {
+    float p = clamp(progress, 0.0, 1.0);
+    float cp = clamp(cutPoint, 0.2, 0.8);
+    if (p < cp) {
+        float u = clamp(p / cp, 0.0, 1.0);
+        float k = u * u * (3.0 - 2.0 * u);
+        k = mix(k, u * u * u, 0.45);
+        vec2 d = uv - vec2(0.5);
+        float r2 = dot(d, d) * 2.0;
+        vec2 suv = vec2(0.5) + d * (1.0 + (-bend) * k * max(1.0 - r2, 0.0));
+        return getFromColor(_mirror_uv_s(suv));
+    }
+    float t2 = clamp((p - cp) / max(1.0 - cp, 1e-4), 0.0, 1.0);
+    float env = exp(-5.5 * t2);
+    float dx = env * sin(t2 * shakeFreq) * shakeAmp;
+    vec2 center_uv = uv + vec2(dx, 0.0);
+    int taps = int(clamp(blurSamples, 3.0, 15.0));
+    float half_t = 0.5 * float(taps - 1);
+    vec2 blur_v = vec2(shakeAmp * env * 0.85, 0.0);
+    vec4 acc = vec4(0.0);
+    float wsum = 0.0;
+    for (int i = 0; i < 15; i++) {
+        if (i >= taps) break;
+        float fi = (float(i) - half_t) / max(half_t, 1.0);
+        float w = 1.0 - abs(fi) * 0.45;
+        acc += getToColor(_mirror_uv_s(center_uv + blur_v * fi)) * w;
+        wsum += w;
+    }
+    return acc / max(wsum, 1e-5);
+}
+""",
+    },
+    'rotating_jaws': {
+        'defaults': {
+            'minOpen': 0.25,
+            'startAngle': 0.0,
+            'midAngle': 90.0,
+            'endAngle': 150.0,
+            'flashWhite': 1.0,
+            'barColor': (0.0, 0.0, 0.0),
+            'peakColor': (1.0, 1.0, 1.0),
+        },
+        'glsl': """
+uniform float minOpen;
+uniform float startAngle;
+uniform float midAngle;
+uniform float endAngle;
+uniform float flashWhite;
+uniform vec3 barColor;
+uniform vec3 peakColor;
+vec4 transition(vec2 uv) {
+    float p = clamp(progress, 0.0, 1.0);
+    float half_u = (p < 0.5) ? (p * 2.0) : ((1.0 - p) * 2.0);
+    float ease_u = half_u * half_u * (3.0 - 2.0 * half_u);
+    float open_amt = mix(1.0, clamp(minOpen, 0.02, 0.9), ease_u);
+    float deg = (p < 0.5)
+        ? mix(startAngle, midAngle, ease_u)
+        : mix(midAngle, endAngle, 1.0 - ease_u);
+    float rad = radians(deg);
+    vec2 nrm = vec2(cos(rad), sin(rad));
+    vec2 aspect_uv = vec2((uv.x - 0.5) * ratio, uv.y - 0.5);
+    float d = abs(dot(aspect_uv, nrm));
+    float thresh = open_amt * 0.5 * mix(1.0, ratio, abs(nrm.x));
+    float aa = 0.004;
+    float bar_mask = smoothstep(thresh - aa, thresh + aa, d);
+    vec4 scene = (p < 0.5) ? getFromColor(uv) : getToColor(uv);
+    float cusp = pow(max(1.0 - abs(p - 0.5) * 2.0, 0.0), 3.0) * clamp(flashWhite, 0.0, 1.0);
+    vec3 col_bar = mix(barColor, peakColor, cusp);
+    return vec4(mix(scene.rgb, col_bar, bar_mask), 1.0);
+}
+""",
+    },
 }
 
 ISF_PRESETS = {
@@ -1764,6 +1903,263 @@ void main() {
     float a_avg = (sG.a * 2.0 + b1.a + b2.a + b3.a + b4.a) / 6.0;
     vec3 final_rgb = clamp(glass_col + vec3(ridge * specular) * a_avg, 0.0, 1.0);
     gl_FragColor = vec4(final_rgb, clamp(sG.a * 0.7 + a_avg * 0.3, 0.0, 1.0));
+}
+""",
+    'glass_swipe': """/*{
+  "DESCRIPTION": "Diagonal refractive magnified glass bar sweep with white rim and drop shadow (ISF MIT)",
+  "INPUTS": [
+    {"NAME": "angleDeg", "TYPE": "float", "DEFAULT": 22.0, "MIN": -75.0, "MAX": 75.0},
+    {"NAME": "stripWidth", "TYPE": "float", "DEFAULT": 0.22, "MIN": 0.05, "MAX": 0.6},
+    {"NAME": "magnify", "TYPE": "float", "DEFAULT": 1.25, "MIN": 1.0, "MAX": 2.2},
+    {"NAME": "contrast", "TYPE": "float", "DEFAULT": 0.26, "MIN": -0.5, "MAX": 0.8},
+    {"NAME": "tintStrength", "TYPE": "float", "DEFAULT": 0.16, "MIN": 0.0, "MAX": 0.6},
+    {"NAME": "rimWidth", "TYPE": "float", "DEFAULT": 0.012, "MIN": 0.0, "MAX": 0.05},
+    {"NAME": "rimOpacity", "TYPE": "float", "DEFAULT": 0.95, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "shadowDist", "TYPE": "float", "DEFAULT": 0.022, "MIN": 0.0, "MAX": 0.08},
+    {"NAME": "shadowSoft", "TYPE": "float", "DEFAULT": 0.032, "MIN": 0.002, "MAX": 0.1},
+    {"NAME": "shadowOpacity", "TYPE": "float", "DEFAULT": 0.50, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "start", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 30.0},
+    {"NAME": "span", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.1, "MAX": 10.0}
+  ]
+}*/
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec4 base = IMG_NORM_PIXEL(inputImage, uv);
+    float u = clamp((TIME - start) / max(span, 1e-4), 0.0, 1.0);
+    float ease_u = 1.0 - pow(1.0 - u, 2.8);
+    float center_x = mix(-0.35, 1.35, ease_u);
+    float rad = radians(angleDeg);
+    vec2 nrm = vec2(cos(rad), sin(rad));
+    float d = abs(dot(uv - vec2(center_x, 0.5), nrm));
+    float half_w = stripWidth * 0.5;
+    float strip_mask = 1.0 - smoothstep(half_w - 0.003, half_w + 0.003, d);
+
+    vec2 sh_off = vec2(-0.7071, 0.7071) * shadowDist;
+    float d_sh = abs(dot((uv + sh_off) - vec2(center_x, 0.5), nrm));
+    float sh_mask = (1.0 - smoothstep(half_w - 0.002, half_w + shadowSoft, d_sh)) * (1.0 - strip_mask);
+
+    vec2 zoom_uv = clamp((uv - 0.5) / max(magnify, 1.0) + 0.5, 0.0, 1.0);
+    vec3 inner = IMG_NORM_PIXEL(inputImage, zoom_uv).rgb;
+    inner = clamp((inner - 0.5) * (1.0 + contrast) + 0.5, 0.0, 1.0);
+    inner = mix(inner, inner * vec3(1.06, 0.93, 1.08) + vec3(0.03, 0.0, 0.04), tintStrength);
+
+    float rim_dist = abs(d - half_w);
+    float rim = (1.0 - smoothstep(0.0, max(rimWidth, 1e-4), rim_dist)) * rimOpacity;
+
+    vec3 out_rgb = base.rgb * (1.0 - sh_mask * shadowOpacity);
+    out_rgb = mix(out_rgb, inner, strip_mask);
+    out_rgb = mix(out_rgb, vec3(1.0), clamp(rim * 0.9, 0.0, 1.0));
+    gl_FragColor = vec4(clamp(out_rgb, 0.0, 1.0), base.a);
+}
+""",
+    'outline_pop': """/*{
+  "DESCRIPTION": "Additive zooming neon edge-outline shockwave burst with multi-echo stagger (ISF MIT)",
+  "INPUTS": [
+    {"NAME": "start", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 30.0},
+    {"NAME": "span", "TYPE": "float", "DEFAULT": 0.67, "MIN": 0.1, "MAX": 10.0},
+    {"NAME": "maxScale", "TYPE": "float", "DEFAULT": 1.80, "MIN": 1.05, "MAX": 3.0},
+    {"NAME": "edgeGain", "TYPE": "float", "DEFAULT": 2.2, "MIN": 0.5, "MAX": 6.0},
+    {"NAME": "edgeThreshold", "TYPE": "float", "DEFAULT": 0.12, "MIN": 0.0, "MAX": 0.6},
+    {"NAME": "echoCount", "TYPE": "float", "DEFAULT": 1.0, "MIN": 1.0, "MAX": 4.0},
+    {"NAME": "stagger", "TYPE": "float", "DEFAULT": 0.08, "MIN": 0.01, "MAX": 0.4},
+    {"NAME": "blurTaps", "TYPE": "float", "DEFAULT": 7.0, "MIN": 1.0, "MAX": 11.0},
+    {"NAME": "tintR", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 1.5},
+    {"NAME": "tintG", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 1.5},
+    {"NAME": "tintB", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 1.5},
+    {"NAME": "mixAmount", "TYPE": "float", "DEFAULT": 0.95, "MIN": 0.0, "MAX": 2.0}
+  ]
+}*/
+float _luma_op(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+float _sobel_edge(vec2 uv, vec2 px) {
+    float tl = _luma_op(IMG_NORM_PIXEL(inputImage, uv + vec2(-px.x, -px.y)).rgb);
+    float tc = _luma_op(IMG_NORM_PIXEL(inputImage, uv + vec2(0.0,   -px.y)).rgb);
+    float tr = _luma_op(IMG_NORM_PIXEL(inputImage, uv + vec2(px.x,  -px.y)).rgb);
+    float ml = _luma_op(IMG_NORM_PIXEL(inputImage, uv + vec2(-px.x,  0.0)).rgb);
+    float mr = _luma_op(IMG_NORM_PIXEL(inputImage, uv + vec2(px.x,   0.0)).rgb);
+    float bl = _luma_op(IMG_NORM_PIXEL(inputImage, uv + vec2(-px.x,  px.y)).rgb);
+    float bc = _luma_op(IMG_NORM_PIXEL(inputImage, uv + vec2(0.0,    px.y)).rgb);
+    float br = _luma_op(IMG_NORM_PIXEL(inputImage, uv + vec2(px.x,   px.y)).rgb);
+    float gx = -tl - 2.0 * ml - bl + tr + 2.0 * mr + br;
+    float gy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
+    return length(vec2(gx, gy));
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec4 base = IMG_NORM_PIXEL(inputImage, uv);
+    vec2 px = 1.0 / max(RENDERSIZE, vec2(1.0));
+    int n_echo = int(clamp(echoCount, 1.0, 4.0));
+    int taps = int(clamp(blurTaps, 1.0, 11.0));
+    vec3 accum = vec3(0.0);
+    vec3 tint_col = vec3(tintR, tintG, tintB);
+    for (int k = 0; k < 4; k++) {
+        if (k >= n_echo) break;
+        float t_local = TIME - start - float(k) * stagger;
+        if (t_local < 0.0 || t_local > span) continue;
+        float u = clamp(t_local / max(span, 1e-4), 0.0, 1.0);
+        float ease_u = 1.0 - pow(1.0 - u, 3.0);
+        float sc = mix(1.0, maxScale, ease_u);
+        float env = smoothstep(0.0, 0.22, u) * (1.0 - smoothstep(0.25, 1.0, u));
+        float edge_sum = 0.0;
+        for (int i = 0; i < 11; i++) {
+            if (i >= taps) break;
+            float fi = (taps > 1) ? (float(i) / float(taps - 1) - 0.5) : 0.0;
+            float s_tap = max(sc * (1.0 + fi * 0.06), 1.0);
+            vec2 suv = (uv - 0.5) / s_tap + 0.5;
+            if (suv.x >= 0.0 && suv.x <= 1.0 && suv.y >= 0.0 && suv.y <= 1.0) {
+                edge_sum += _sobel_edge(suv, px);
+            }
+        }
+        float e = max(edge_sum / float(taps) * edgeGain - edgeThreshold, 0.0);
+        accum += tint_col * clamp(e, 0.0, 1.5) * env;
+    }
+    vec3 out_rgb = clamp(base.rgb + accum * mixAmount, 0.0, 1.0);
+    gl_FragColor = vec4(out_rgb, base.a);
+}
+""",
+    'optical_clarity': """/*{
+  "DESCRIPTION": "Idol-stage S-curve contrast, overhead spotlight, highlight diffusion & multiscale clarity (ISF MIT)",
+  "INPUTS": [
+    {"NAME": "contrast", "TYPE": "float", "DEFAULT": 1.22, "MIN": 0.6, "MAX": 2.0},
+    {"NAME": "spotStops", "TYPE": "float", "DEFAULT": 0.55, "MIN": -1.5, "MAX": 2.0},
+    {"NAME": "spotCenterY", "TYPE": "float", "DEFAULT": 0.12, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "diffusionDensity", "TYPE": "float", "DEFAULT": 0.26, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "diffusionRadius", "TYPE": "float", "DEFAULT": 0.024, "MIN": 0.002, "MAX": 0.08},
+    {"NAME": "highlightThresh", "TYPE": "float", "DEFAULT": 0.58, "MIN": 0.2, "MAX": 0.95},
+    {"NAME": "sharpenAmp", "TYPE": "float", "DEFAULT": 0.32, "MIN": 0.0, "MAX": 1.2},
+    {"NAME": "unsharpRadius", "TYPE": "float", "DEFAULT": 0.008, "MIN": 0.001, "MAX": 0.03},
+    {"NAME": "rosyTint", "TYPE": "float", "DEFAULT": 0.18, "MIN": 0.0, "MAX": 0.8}
+  ]
+}*/
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec4 src = IMG_NORM_PIXEL(inputImage, uv);
+    vec2 px = 1.0 / max(RENDERSIZE, vec2(1.0));
+    vec3 c = src.rgb;
+
+    vec3 lo = IMG_NORM_PIXEL(inputImage, uv + vec2(px.x * 2.0, 0.0)).rgb
+            + IMG_NORM_PIXEL(inputImage, uv - vec2(px.x * 2.0, 0.0)).rgb
+            + IMG_NORM_PIXEL(inputImage, uv + vec2(0.0, px.y * 2.0)).rgb
+            + IMG_NORM_PIXEL(inputImage, uv - vec2(0.0, px.y * 2.0)).rgb;
+    lo *= 0.25;
+    vec3 wide = IMG_NORM_PIXEL(inputImage, uv + vec2(unsharpRadius, 0.0)).rgb
+              + IMG_NORM_PIXEL(inputImage, uv - vec2(unsharpRadius, 0.0)).rgb
+              + IMG_NORM_PIXEL(inputImage, uv + vec2(0.0, unsharpRadius)).rgb
+              + IMG_NORM_PIXEL(inputImage, uv - vec2(0.0, unsharpRadius)).rgb;
+    wide *= 0.25;
+    c = c + (c - lo) * sharpenAmp + (c - wide) * (sharpenAmp * 0.45);
+
+    vec3 diff = vec3(0.0);
+    for (int i = 0; i < 8; i++) {
+        float ang = float(i) * 0.78539816;
+        vec2 off = vec2(cos(ang), sin(ang)) * diffusionRadius;
+        vec3 s = IMG_NORM_PIXEL(inputImage, uv + off).rgb;
+        float br = max(s.r, max(s.g, s.b));
+        float gate = smoothstep(highlightThresh, 1.0, br);
+        diff += s * gate;
+    }
+    diff *= 0.125;
+    c = c + diff * diffusionDensity;
+
+    vec2 sp = (uv - vec2(0.5, spotCenterY)) * vec2(0.55, 1.25);
+    float spot = exp(-dot(sp, sp) * 2.4);
+    c *= pow(2.0, spotStops * spot);
+
+    c = clamp((c - 0.5) * contrast + 0.5, 0.0, 1.0);
+    c = mix(c, c * vec3(1.08, 0.90, 1.04), rosyTint);
+    gl_FragColor = vec4(clamp(c, 0.0, 1.0), src.a);
+}
+""",
+    'depth_parallax': """/*{
+  "DESCRIPTION": "2.5D depth-map camera parallax shift with depth-edge softening and edge-safe overscan (ISF MIT)",
+  "INPUTS": [
+    {"NAME": "shiftX", "TYPE": "float", "DEFAULT": 0.020, "MIN": -0.08, "MAX": 0.08},
+    {"NAME": "shiftY", "TYPE": "float", "DEFAULT": 0.004, "MIN": -0.08, "MAX": 0.08},
+    {"NAME": "zoom", "TYPE": "float", "DEFAULT": 0.04, "MIN": 0.0, "MAX": 0.25},
+    {"NAME": "focusDepth", "TYPE": "float", "DEFAULT": 0.5, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "depthSoften", "TYPE": "float", "DEFAULT": 0.004, "MIN": 0.0, "MAX": 0.025},
+    {"NAME": "motionMode", "TYPE": "float", "DEFAULT": 0.0, "MIN": 0.0, "MAX": 2.0}
+  ]
+}*/
+float _sample_depth(vec2 uv, float soft) {
+    if (hasBgImage > 0) {
+        float d0 = IMG_NORM_PIXEL(bgImage, uv).r;
+        if (soft <= 1e-5) return d0;
+        float d1 = IMG_NORM_PIXEL(bgImage, uv + vec2(soft, 0.0)).r;
+        float d2 = IMG_NORM_PIXEL(bgImage, uv - vec2(soft, 0.0)).r;
+        float d3 = IMG_NORM_PIXEL(bgImage, uv + vec2(0.0, soft)).r;
+        float d4 = IMG_NORM_PIXEL(bgImage, uv - vec2(0.0, soft)).r;
+        return (d0 * 2.0 + d1 + d2 + d3 + d4) / 6.0;
+    }
+    vec3 rgb = IMG_NORM_PIXEL(inputImage, uv).rgb;
+    return dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    float prog = clamp(TIME / max(DURATION, 1e-4), 0.0, 1.0);
+    float d = _sample_depth(uv, depthSoften);
+    float rel = d - focusDepth;
+    vec2 delta = vec2(0.0);
+    if (motionMode < 0.5) {
+        float s = sin((prog - 0.5) * 3.14159265);
+        delta = vec2(shiftX * s, shiftY * s);
+    } else if (motionMode < 1.5) {
+        float ang = prog * 6.2831853;
+        delta = vec2(shiftX * cos(ang), shiftY * sin(ang));
+    } else {
+        delta = (uv - 0.5) * (-zoom * prog * 1.5);
+    }
+    float safe_zoom = 1.0 + max(abs(shiftX), abs(shiftY)) * 1.4 + zoom;
+    vec2 suv = (uv - 0.5) / safe_zoom + 0.5 - delta * rel;
+    gl_FragColor = IMG_NORM_PIXEL(inputImage, clamp(suv, 0.0, 1.0));
+}
+""",
+    'alpha_rim_glow': """/*{
+  "DESCRIPTION": "Silhouette or full-color RGBA subject with neon inner/outer edge rim and soft outer bloom (ISF MIT)",
+  "INPUTS": [
+    {"NAME": "silhouetteMix", "TYPE": "float", "DEFAULT": 0.85, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "edgeThickness", "TYPE": "float", "DEFAULT": 4.0, "MIN": 0.5, "MAX": 16.0},
+    {"NAME": "edgeIntensity", "TYPE": "float", "DEFAULT": 2.4, "MIN": 0.0, "MAX": 6.0},
+    {"NAME": "glowRadius", "TYPE": "float", "DEFAULT": 14.0, "MIN": 1.0, "MAX": 48.0},
+    {"NAME": "glowIntensity", "TYPE": "float", "DEFAULT": 0.75, "MIN": 0.0, "MAX": 3.0},
+    {"NAME": "rimR", "TYPE": "float", "DEFAULT": 0.22, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "rimG", "TYPE": "float", "DEFAULT": 0.74, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "rimB", "TYPE": "float", "DEFAULT": 0.97, "MIN": 0.0, "MAX": 1.0}
+  ]
+}*/
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec4 src = IMG_NORM_PIXEL(inputImage, uv);
+    vec2 px = (1.0 / max(RENDERSIZE, vec2(1.0))) * (RENDERSIZE.y / 1080.0);
+    float inner_min = src.a;
+    float outer_max = src.a;
+    for (int i = 0; i < 8; i++) {
+        float ang = float(i) * 0.78539816;
+        vec2 off = vec2(cos(ang), sin(ang)) * px * edgeThickness;
+        float a_s = IMG_NORM_PIXEL(inputImage, uv + off).a;
+        inner_min = min(inner_min, a_s);
+        outer_max = max(outer_max, a_s);
+    }
+    float rim_band = clamp(src.a - inner_min, 0.0, 1.0) * edgeIntensity;
+    float outer_ring = clamp(outer_max - src.a, 0.0, 1.0);
+    float glow_acc = 0.0;
+    for (int i = 0; i < 12; i++) {
+        float ang = float(i) * 0.52359878;
+        vec2 off1 = vec2(cos(ang), sin(ang)) * px * (glowRadius * 0.45);
+        vec2 off2 = vec2(cos(ang), sin(ang)) * px * glowRadius;
+        float a1 = IMG_NORM_PIXEL(inputImage, uv + off1).a;
+        float a2 = IMG_NORM_PIXEL(inputImage, uv + off2).a;
+        glow_acc += (a1 * 0.65 + a2 * 0.35);
+    }
+    glow_acc /= 12.0;
+    float halo = clamp(glow_acc * (1.0 - src.a * 0.65) + outer_ring * 0.5, 0.0, 1.0) * glowIntensity;
+    vec3 rim_col = vec3(rimR, rimG, rimB);
+    vec3 body_col = mix(src.rgb, vec3(0.0), clamp(silhouetteMix, 0.0, 1.0));
+    vec3 combined = body_col * src.a + rim_col * (rim_band * src.a + halo);
+    float out_a = clamp(max(src.a, halo * 0.9), 0.0, 1.0);
+    vec3 straight_rgb = out_a > 1e-4 ? clamp(combined / out_a, 0.0, 1.0) : vec3(0.0);
+    gl_FragColor = vec4(straight_rgb, out_a);
 }
 """,
 }

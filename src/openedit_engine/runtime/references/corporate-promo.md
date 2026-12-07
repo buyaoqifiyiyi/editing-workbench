@@ -65,5 +65,5 @@
 
 ## 五、OpenEdit 全流程对接清单与案例库入口
 
-- **执行流**：`planning` + `corporate-promo` → `inspect` + `stock` + `gflow`（带 `.provenance.json`）→ `colab-sr --normalize`（停机归零）→ `separate` + `music-structure` + `voiceover` + `sfx` + `ducking` + `audio-master --preset streaming_aac` → `build`（FilmCraft `.fcproj` + EffectCraft/HyperFrames `overlays[]`）→ `audit --contact-sheet --visual-qc --motion-review` + `auto-reframe`（多端交付）。
+- **执行流**：（从零制片且已接入 `LibTV` 时先选对应 Skill + Agent 以 `autoGenerate: false` 0 积分免费策划并结合实情独立改编）→ `planning` + `corporate-promo` → `inspect` + `stock` + `gflow`（带 `.provenance.json`）→ `colab-sr --normalize`（停机归零）→ `separate` + `music-structure` + 真人/`LibTV` 高表现力配音（禁本机机械 TTS）+ `sfx` + `ducking` + `audio-master --preset streaming_aac` → `build`（FilmCraft `.fcproj` + EffectCraft/HyperFrames `overlays[]`）→ `audit --contact-sheet --visual-qc --motion-review` + `auto-reframe`（多端交付）。
 - 过往实测标杆详情（12 条教程、`BV195411t7sC` 索尼 / `BV1zc411M7cb` 天合光能 / `BV1GAgpeiE5x` 罗曼 / `BV1hV41147tv` 龙纪、`来伊份` 281.6s 实测、`陈四姨` 复盘基线）：按需检索 [企业宣传片标杆与案例库](cases/corporate-cases.md)。

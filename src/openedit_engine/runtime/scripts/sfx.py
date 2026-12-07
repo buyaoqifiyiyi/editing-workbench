@@ -21,6 +21,9 @@ SFX_TYPES = (
     'laser_sweep',
     'glitch_tick',
     'bass_swell',
+    'drone',
+    'heartbeat',
+    'slowmo_whoosh',
 )
 
 _DEFAULT_PARAMS = {
@@ -32,6 +35,9 @@ _DEFAULT_PARAMS = {
     'laser_sweep': {'duration': 0.55, 'align': 'peak', 'peak_frac': 0.50},
     'glitch_tick': {'duration': 0.14, 'align': 'peak', 'peak_frac': 0.12},
     'bass_swell': {'duration': 0.90, 'align': 'end', 'peak_frac': 0.85},
+    'drone': {'duration': 4.00, 'align': 'start', 'peak_frac': 0.50},
+    'heartbeat': {'duration': 2.00, 'align': 'start', 'peak_frac': 0.08},
+    'slowmo_whoosh': {'duration': 1.40, 'align': 'peak', 'peak_frac': 0.45},
 }
 
 
@@ -194,8 +200,77 @@ def _synth_mono_cue(cue_type, dur, sr, cue, rng):
         env = np.power(u, 1.85) * np.where(u < 0.88, 1.0, np.clip((1.0 - u) / 0.12, 0.0, 1.0) ** 0.7)
         sig = (warm * 0.72 + air * 0.35) * env * _edge_fade(n, sr, 0.015, 0.010)
 
+    elif cue_type == 'drone':
+        variant = str(cue.get('variant', 'dark_sub'))
+        if variant not in ('dark_sub', 'rhythmic_pulse', 'uplift_pad'):
+            raise ValueError(f'drone variant must be dark_sub|rhythmic_pulse|uplift_pad, got {variant!r}')
+        base_f = float(cue.get('freq_start', 52.0 if variant != 'uplift_pad' else 92.0))
+        if variant == 'uplift_pad':
+            freq = base_f * (1.0 + 0.35 * np.power(u, 1.2))
+            p = 2.0 * np.pi * np.cumsum(freq) / sr
+            body = 0.50 * np.sin(p) + 0.32 * np.sin(1.5 * p) + 0.22 * np.sin(2.0 * p)
+            air = _swept_filter(_pink_noise(rng, n), sr, 240.0 + 1100.0 * np.power(u, 1.3), btype='lowpass') * 0.32
+        else:
+            p = 2.0 * np.pi * base_f * t
+            body = np.tanh(1.25 * (0.75 * np.sin(p) + 0.30 * np.sin(1.5 * p + 0.3 * np.sin(0.8 * t))))
+            air = _swept_filter(_pink_noise(rng, n), sr, np.full(n, 220.0), btype='lowpass') * 0.28
+            if variant == 'rhythmic_pulse':
+                pulse_hz = float(cue.get('pulse_hz', 2.5))
+                body *= (0.45 + 0.55 * (0.5 + 0.5 * np.sin(2.0 * np.pi * pulse_hz * t)))
+        env = np.sin(np.pi * np.clip(u, 0.0, 1.0)) ** 0.35
+        sig = (body * 0.75 + air) * env * _edge_fade(n, sr, 0.08, 0.12)
+
+    elif cue_type == 'heartbeat':
+        bpm = float(cue.get('bpm', 72.0))
+        if not 30.0 <= bpm <= 200.0:
+            raise ValueError(f'heartbeat bpm must be in [30, 200], got {bpm}')
+        period = 60.0 / bpm
+        sig = np.zeros(n, dtype=np.float64)
+        beat_t = 0.0
+        while beat_t < dur - 0.05:
+            for offset_s, amp, f_pk in ((0.0, 1.0, 74.0), (0.19, 0.68, 62.0)):
+                ts = beat_t + offset_s
+                if ts >= dur:
+                    continue
+                i0 = int(round(ts * sr))
+                i1 = min(n, i0 + int(round(0.18 * sr)))
+                if i1 > i0:
+                    lt = np.arange(i1 - i0, dtype=np.float64) / sr
+                    freq = 34.0 + (f_pk - 34.0) * np.exp(-lt / 0.025)
+                    ph = 2.0 * np.pi * np.cumsum(freq) / sr
+                    thump = np.tanh(1.6 * np.sin(ph)) * np.exp(-lt / 0.048) * (1.0 - np.exp(-lt / 0.003))
+                    sig[i0:i1] += thump * amp
+            beat_t += period
+        sig = _swept_filter(sig, sr, np.full(n, 160.0), btype='lowpass') * _edge_fade(n, sr, 0.004, 0.04)
+
+    elif cue_type == 'slowmo_whoosh':
+        peak_u = float(cue.get('peak_frac', 0.45))
+        f0 = float(cue.get('freq_start', 110.0))
+        f_pk = float(cue.get('freq_peak', 820.0))
+        f1 = float(cue.get('freq_end', 140.0))
+        env = np.where(u <= peak_u, np.power(np.clip(u / max(peak_u, 1e-3), 0.0, 1.0), 1.6),
+                       np.power(np.clip((1.0 - u) / max(1.0 - peak_u, 1e-3), 0.0, 1.0), 1.4))
+        freqs = np.where(u <= peak_u,
+                         f0 + (f_pk - f0) * np.sin(0.5 * np.pi * u / max(peak_u, 1e-3)),
+                         f1 + (f_pk - f1) * np.cos(0.5 * np.pi * (u - peak_u) / max(1.0 - peak_u, 1e-3)))
+        air = _swept_filter(_pink_noise(rng, n), sr, freqs, btype='lowpass', order=2)
+        sub = np.sin(2.0 * np.pi * (56.0 - 18.0 * u) * t) * np.exp(-0.5 * ((u - peak_u) / 0.22) ** 2) * 0.48
+        sig = (air * 0.85 * env + sub) * _edge_fade(n, sr, 0.02, 0.08)
+
     else:
         raise ValueError(f'Unsupported SFX cue type: {cue_type!r}')
+
+    if bool(cue.get('reverse', False)):
+        sig = sig[::-1].copy()
+
+    env_kfs = cue.get('envelope_keyframes')
+    if env_kfs is not None:
+        if not isinstance(env_kfs, list) or len(env_kfs) < 2:
+            raise ValueError('cue.envelope_keyframes must be a list of at least 2 [u_frac, gain_db] pairs')
+        pts = sorted((float(pt[0]), float(pt[1])) for pt in env_kfs)
+        xs = np.array([pt[0] for pt in pts], dtype=np.float64)
+        ys = np.array([_db_to_lin(pt[1]) for pt in pts], dtype=np.float64)
+        sig *= np.interp(u, np.clip(xs, 0.0, 1.0), np.clip(ys, 0.0, 4.0))
 
     peak = float(np.max(np.abs(sig)))
     if peak > 1e-8:
@@ -211,7 +286,9 @@ def _resolve_cue_timing(cue, idx):
     dur = float(cue.get('duration', defaults['duration']))
     if not math.isfinite(dur) or dur <= 0.02 or dur > 60.0:
         raise ValueError(f'cues[{idx}].duration must be within (0.02, 60.0], got {dur}')
-    peak_frac = float(cue.get('peak_frac', defaults['peak_frac']))
+    rev = bool(cue.get('reverse', False))
+    default_pf = (1.0 - defaults['peak_frac']) if rev else defaults['peak_frac']
+    peak_frac = float(cue.get('peak_frac', default_pf))
     if not 0.0 <= peak_frac <= 1.0:
         raise ValueError(f'cues[{idx}].peak_frac must be in [0, 1]')
 
@@ -224,7 +301,8 @@ def _resolve_cue_timing(cue, idx):
         if anchor_raw is None:
             raise ValueError(f'cues[{idx}] requires start, time, at, or peak_time')
         anchor = float(anchor_raw)
-        align = str(cue.get('align', defaults['align']))
+        default_align = 'end' if rev else defaults['align']
+        align = str(cue.get('align', default_align))
         if align == 'start':
             start = anchor
         elif align == 'end':
@@ -413,6 +491,39 @@ def generate_sfx(args):
     peak_db = core.number(args.master_peak_db, 'master_peak_db', -18.0, -0.1)
     if not isinstance(cues, list) or not cues:
         raise ValueError('cues must be a non-empty array')
+
+    expanded_cues = []
+    for idx, raw_cue in enumerate(cues):
+        if not isinstance(raw_cue, dict):
+            raise ValueError(f'cues[{idx}] must be a JSON object')
+        recipe = raw_cue.get('layer_recipe')
+        if not recipe:
+            expanded_cues.append(raw_cue)
+            continue
+        t_ref = float(raw_cue.get('time', raw_cue.get('at', raw_cue.get('start', 0.0))))
+        gain_db = float(raw_cue.get('gain_db', 0.0))
+        if recipe == 'tension_stack':
+            d_dur = float(raw_cue.get('duration', 3.0))
+            expanded_cues.extend([
+                {'type': 'drone', 'variant': 'dark_sub', 'start': max(0.0, t_ref - d_dur), 'duration': d_dur, 'gain_db': gain_db - 4.0},
+                {'type': 'heartbeat', 'bpm': float(raw_cue.get('bpm', 78.0)), 'start': max(0.0, t_ref - min(d_dur, 2.2)), 'duration': min(d_dur, 2.2), 'gain_db': gain_db - 2.0},
+                {'type': 'impact', 'time': t_ref, 'duration': 0.75, 'gain_db': gain_db, 'duck_db': raw_cue.get('duck_db', -2.5)},
+            ])
+        elif recipe == 'action_impact_stack':
+            expanded_cues.extend([
+                {'type': 'whoosh', 'time': t_ref, 'duration': 0.45, 'gain_db': gain_db - 2.0},
+                {'type': 'impact', 'time': t_ref, 'duration': 0.65, 'gain_db': gain_db, 'duck_db': raw_cue.get('duck_db', -2.5)},
+                {'type': 'sub_drop', 'start': t_ref, 'duration': 1.25, 'gain_db': gain_db - 2.5},
+            ])
+        elif recipe == 'ethereal_slowmo':
+            s_dur = float(raw_cue.get('duration', 1.6))
+            expanded_cues.extend([
+                {'type': 'slowmo_whoosh', 'time': t_ref, 'duration': s_dur, 'gain_db': gain_db},
+                {'type': 'bass_swell', 'time': t_ref, 'duration': min(1.2, s_dur), 'gain_db': gain_db - 4.5},
+            ])
+        else:
+            raise ValueError(f'cues[{idx}].layer_recipe must be tension_stack|action_impact_stack|ethereal_slowmo, got {recipe!r}')
+    cues = expanded_cues
 
     out_cand = Path(args.out).resolve()
     if out_cand.exists() or out_cand.is_symlink():

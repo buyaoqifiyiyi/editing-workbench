@@ -8,10 +8,11 @@
 
 ## 五阶段端到端标准流
 
-### 第 0 阶段：同款拆解与制片简报（Brief + BPM 定调）
+### 第 0 阶段：LibTV 免费策划、独立改编与同款定调（Brief + BPM 定调）
 
-1. **拉片量化对照**：用 `openedit reference --detector pyscenedetect` 拆 1–3 条标杆成片读出 `editing_rhythm`（`ASL`、`pacing_quarters_cpm`、`dominant_palette_hex`），结合 [产品宣传片实战](../references/product-promo.md) / [企业宣传片实战](../references/corporate-promo.md) / [短剧全流程](../references/short-drama.md) 定 4 幕结构与色调（过往实测标杆见 [商业案例归档](../references/cases/commercial-cases.md)）。
-2. **先定音再定画**：用 `openedit stock` 检入 **CC0 / CC-BY** 音乐与物理拟音，跑 `music-structure` 定 `BPM`、下行拍与 Drop。
+1. **LibTV Skill + Agent 免费策划与独立判断（0 积分，从零制片默认起步）**：若当前环境已接入 `LibTV` MCP，从零策划产品片、广告、宣传片或短剧前，先调用 `search_skill_templates` 找到匹配片型的策划 Skill（如《产品TVC广告》），新建项目并以 **`autoGenerate: false`（0 积分纯文字策划，严禁开启自动生图/生视频扣费）** 调 `run_agent` 产出四幕结构、情绪曲线、口播草案、分镜提示词与音效思路；**严禁盲目照搬 LibTV 原稿**，必须结合实际素材现状、产品事实纠错（修正原图错字/重复词）、合规与品牌边界（去店名、真瓶身抠图防 AI 改字）、实测 BGM 拍点、自然语速与画幅观感做独立判断和二次改编后再落地（未接入 `LibTV` 时直接本机策划）。
+2. **拉片量化对照**：用 `openedit reference --detector pyscenedetect` 拆 1–3 条标杆成片读出 `editing_rhythm`（`ASL`、`pacing_quarters_cpm`、`dominant_palette_hex`），结合 [产品宣传片实战](../references/product-promo.md) / [企业宣传片实战](../references/corporate-promo.md) / [短剧全流程](../references/short-drama.md) 定 4 幕结构与色调（过往实测标杆见 [商业案例归档](../references/cases/commercial-cases.md)）。
+3. **先定音再定画**：用 `openedit stock` 检入 **CC0 / CC-BY** 音乐与物理拟音，跑 `music-structure` 定 `BPM`、下行拍与 Drop。
 
 ### 第 1 阶段：母版锁相与预算门禁（防多镜漂移）
 
@@ -25,7 +26,7 @@
 | 资产线 | 核心工具链与必查守卫 | 实战防踩坑要领 |
 |---|---|---|
 | **A. AI 实拍 / B-roll 线** | `openedit gflow video --normalize` | **先超分无字原片再剪辑（禁超分已烧字成品）**：用 `colab-sr` 前置将选中无字原片批量超分成 4K 干净底库；**AI 原片必抽至片尾全段密集表**（禁只看前 1.5s），原片自带丝滑扫光/过渡则整段保留（禁同机位碎切叠缩放抽动）；滑轨/形变穿帮改用**已验真 2K 静帧浮点亚像素仿射缓推**（`PIL` `AFFINE`+`BICUBIC`，压轴用 100% 静态帧，避开 FFmpeg `zoompan` 1px 阶梯微抖）；液体后半段发糊则裁前段配 `minterpolate` 慢放。提示词防穿帮与 REV-15 救片见 [AI 视频提示词手册](../references/ai-video-prompting-and-appeal.md) |
-| **B. 五层真实声场线** | `stock` / `sfx-search`（CC0）+ `separate` | **禁用廉价合成 DSP `whoosh` / `glitch` 怪音**。按“环境底噪 → 陶瓷/触碰物理拟音 → 低通冲击/低音（`<= 180Hz`/`550Hz`）→ `Demucs` 抽空鼓点造真空反差 → 完整返场”编排 |
+| **B. 五层真实声场与配音红线** | `stock` / `sfx-search`（CC0）+ `separate` + 真人/`LibTV` 配音 | **禁用廉价合成 DSP `whoosh` / `glitch` 怪音**。按“环境底噪 → 陶瓷/触碰物理拟音 → 低通冲击/低音（`<= 180Hz`/`550Hz`）→ `Demucs` 抽空鼓点造真空反差 → 完整返场”编排。**成片旁白严禁使用本机机械 TTS（Edge TTS / Piper `openedit voiceover` 等）**（缺情绪、错断句、无气口）；正式旁白须采用真人录音或已接入的高表现力配音渠道（如 `LibTV` `synthesize_speech` 搭 `speech-2.8-hd` 等），保持 `1.0x` 自然语速并按句意和切镜编排呼吸气口；无可用高表现力渠道须先告知用户确认，绝不静默用机械语音顶替 |
 | **C. 1:1 云端 3D 与插帧线** | `matting --backend birefnet` → `colab-3d`（`Hunyuan3D-2mini` + `render --mode preview` → 全渲）→ `interpolate` | 见 [Colab 3D 指南](../references/colab-3d.md)：全片 3D 镜头必须共用同一套 Poly Haven CC0 棚拍 HDRI 与曲线；合体态保留未剖切 `IntactShell` 防穿帮；**下载后立刻停机** |
 
 ### 第 3 阶段：后期高精度合成与零误差校准（FC + EC + HyperFrames）
@@ -35,7 +36,7 @@
    - 用 `shader-fx transition` 跨色系/产品桥接时，先按统一 `1080p @ 30fps` 与一致色调预烘焙各段并精确裁重叠区，**邻片与过渡桥严禁再叠 `camera_motion` 或二次 `grading`**（`audit` 会检出 `shader_seam_mismatches`）；同色系压轴揭幕优先 `1.0s` 暖光晕 `burn`。
 2. **动态文案、书法避让与字幕规范（`HyperFrames` + `captions`）**：
    - 商业大字与书法（`font_path` + `fonts` 双字体）用钟形曲线与极简苹果语法（`NotoSansSC-VF.ttf` + 底部浅灰免责注脚）；严格避让主体/瓶盖（`y <= 255px`）、斜向高光束及底部字幕区（`y >= 910px`），亮底产品卡**禁用左上角暗色圆角黑框**（改深色描边字口+投影）。
-   - 旁白须全片审计**字速（`字/秒`）一致性**（不给孤立段落加“语速略快”）；默认配齐底部居中微投影无黑框 `captions[]`，运行 `captions --strip-trailing-periods` 清光句末「。」，整帧对齐且钳位时长至 `next_start - start - 0.03` 防撞车；交付后由 `audit.caption_qc` 自动核查碰撞与句号。
+   - 正式旁白须用真人或高表现力配音（禁本机机械 TTS）并按句意与切点编排呼吸气口；旁白须全片审计**字速（`字/秒`）一致性**（不给孤立段落加“语速略快”）；默认配齐底部居中微投影无黑框 `captions[]`，运行 `captions --strip-trailing-periods` 清光句末「。」，整帧对齐且钳位时长至 `next_start - start - 0.03` 防撞车；交付后由 `audit.caption_qc` 自动核查碰撞与句号。
    - **必做 100px 坐标网格校对**：对**经过最终主轨缩放的成片抽帧叠加 `100px` 网格**读点位更新 SVG `<path>`/`<circle>` 并核对标签与当前居中零件一致，渲染前跑 `npx hyperframes check` 验证 0 错。
 3. **主轨与母带校准**：微秒整数对齐防重叠，用 `openedit audio-master --preset streaming_aac` 按 `-14 LUFS` 与 **`-1.8 dBTP` AAC 重采样安全余量**出母带（输出 `.fcproj` + `timeline.otio` / `timeline.fcpxml`）。
 

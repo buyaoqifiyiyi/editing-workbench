@@ -393,6 +393,8 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             ('SAM 2 任意物体蒙版 追踪', 'reference/sam2'),
             ('ACE-Step 1.5 原创配乐', 'reference/music-gen'),
             ('WhisperX 强制对齐 说话人分离', 'capabilities'),
+            ('LibTV 免费策划 autoGenerate 独立判断 不可照搬', 'production'),
+            ('严禁 本机 机械 TTS 旁白 呼吸气口 LibTV', 'production'),
         ):
             hits = api.search_knowledge(query, 5)['results']
             self.assertIn(expected_guide, {r['guide'] for r in hits}, (query, hits))

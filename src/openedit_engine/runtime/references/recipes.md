@@ -180,6 +180,14 @@
 - **必填**：`clip_a`（出画素材）、`clip_b`（入画素材）。
 - **可选**：`wiper`（可选穿过画面的透明前景柱体/人物遮挡物）、`direction`（`left_to_right` | `right_to_left` | `bottom_to_top` | `top_to_bottom`）、`angle_deg`（`-45..45` 斜切角）、`feather_px`（`2..120` 边缘羽化）、`edge_glow_color` / `edge_glow_opacity`（接缝柔和光带扫过）、`zoom_bridge`（`0..18` 衔接微缩放动势桥接）。
 
+### 23. `zone_matte_motion` — 多分区 Alpha 遮罩变色运镜
+
+- **必填**：`text`（`<= 40`）。**可选**：`base_color`、`zone1_color`、`zone2_color`、`backdrop_style`（`diamond_stripe|vertical_bars|diagonal_band`）、`motion_direction`（`left_to_right|right_to_left|bottom_to_top`）。
+
+### 24. `fancy_callout` — 三段式花字/3D 霓虹斜面包装
+
+- **必填**：`text`（`<= 80`）。**可选**：`subtitle`、`style`（`gold_glow|cyan_neon|variety_stroke|neon_bevel`）、`in_anim`（`slingshot_pop|blur_slide_left|curtain_open|scale_snap`）、`loop_anim`（`none|gentle_bounce|pulse_glow|wave_sway`）、`out_anim`（`fade_out|pop_down|slide_out`）、`tilt_y_deg`。
+
 > 边界：上述素材驱动配方引用的媒体文件同样会经过 `validate_plan` 本地安全路径解析与 `.provenance.json` 来源 SHA-256 核验；EffectCraft 渲染时自动加入内容寻址缓存键。
 
 ---
@@ -204,6 +212,8 @@
 | `spotlight_reveal` | 顶部摆动聚光灯体积光锥扫光 + 地面光斑 + 标题辉光揭示 | `theme`, `title`, `subtitle`, `badge`, `swing_deg` (`5..45`), `beam_color`, `font_size`, `bg_opacity` | 适合开场金句、章节引出与概念定调；阻尼摆动最终精准定焦于中心排版 |
 | `candlestick_chart` | 深色交易终端 K 线蜡烛图（OHLC 逐根生长 + 均线描边 + 实时跳价 + 弹性拐点标注） | `theme`, `title`, `symbol`, `badge`, `candles: [{label?, open, high, low, close}]` (`4..24` 根), `up_color`, `down_color`, `ma_color`, `callout_index`, `callout_label`, `bg_opacity` | 自动校验 OHLC 上下影线边界并绘制 3 期移动均线，适合财经/行情/增长拐点讲解 |
 | `editorial_collage_card` | 商业杂志风半调网点纸底 + 胶带贴纸剪报框 + 定格组装动画 | `theme`, `title`, `kicker`, `note`, `items: [{caption?, accent?, image?|video?, source_in?}]` (`1..3` 项), `bg_color`, `paper_color`, `ink_color`, `bg_opacity`, `stop_motion_fps` (`6..24`) | 复刻杂志拼贴质感（支持活视频/图片/纯文字剪报），按 `stop_motion_fps` 步进量化出定格装配感；无本地素材时可配合 [半调纸拼贴三闸门流程](collage-broll.md) |
+| `spatial_lyrics_3d` | 叠加式级联 3D 摄像机歌词推进 + 四角星视差粒子场 | `lines: [{text, time?, x?, y?, z?, accent?}]` (`2..10`), `star_count`, `camera_fov`, `bg_opacity` | 级联叠加 3D 运镜消除拐角顿挫，支持透明直叠或深空星场 |
+| `chat_dialogue_stage` | 气泡对话缩放弹出 + 3D 摄像机聚焦运镜 + 顶部弹窗滑入 | `messages: [{side, text, time?}]` (`2..6`), `contact_name`, `banner_title`, `zoom_scale` | 圆角气泡从底角不失真弹入并自动拉远接横幅提醒 |
 
 - **通用样式与质检参数**：数据/UI/MG 配方支持 `accent_color`、`bg_color`、`bg_opacity` 或共享 `theme`（`editorial_scrapbook` / `neon_cyber` / `cinema_clean`）统配色盘，支持横/竖屏及 4K 按短边自适应缩放，容器配方优先传本地 **`video` + `source_in`**（自动转码预裁为同帧率静音 H.264 进 `assets/` 防冻帧，保留 `image`/`fill_image` 向后兼容）并自动进 `.provenance.json` 溯源与 `overlay-cache` 哈希；设 `"check": true` 可额外执行 `hyperframes check` 布局与 WCAG 对比度核验。发布片整片编排语法见 [商业发布片编排与动效映射](launch-choreography.md)，硬核数学公式/算法演示见 [Manim 动画指南](manim.md)。
 - **官方全量 Catalog 组件与自定义 HTML 接入（448+ Block / Component）**：除上述 14 套开箱即用配方外，还可用 `openedit hyperframes-catalog --query <关键词> [--tag <标签>]` 搜索官方全部转场、叠层、动态字体、Mock UI、图表地图、WebGL/WebGPU Shader 与 3D 组件，用 `openedit hyperframes-catalog --add <名称...> --dir <工程目录>` 一键初始化并安装，编写/组合 `index.html`（遵循 `~/.agents/skills/hyperframes/SKILL.md` 契约，可引用自动链接的 `vendor/gsap.min.js` 与 `vendor/cjk.ttf`）后在 `overlays[]` 传入 `"backend": "hyperframes", "html": "<工程目录>/index.html"` 即可自动渲染为 `ProRes 4444 RGBA .mov` 合入 FilmCraft 主轨（若所装模块含 CDN 链接需放行时加 `"allow_network": true`）。

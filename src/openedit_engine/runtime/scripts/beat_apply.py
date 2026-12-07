@@ -13,6 +13,14 @@ import editor
 MAX_MARKS = 2048
 
 
+def align_source_in_to_beat(clip_start, target_beat, peak_source_time, min_source_in=0.0):
+    """Compute source_in so an in-clip visual/foley peak lands cleanly on target_beat."""
+    offset = float(target_beat) - float(clip_start)
+    if offset < 0.0:
+        raise ValueError(f'target_beat ({target_beat}) must be >= clip_start ({clip_start})')
+    return round(max(float(min_source_in), float(peak_source_time) - offset), 6)
+
+
 def _micros(value):
     num = editor.number(value, 'timestamp')
     scaled = Decimal(str(num)) * 1_000_000
@@ -180,6 +188,44 @@ def apply(args):
         clip['start'] = boundaries[index] / 1_000_000
         clip['duration'] = (boundaries[index + 1] - boundaries[index]) / 1_000_000
     output['audio'][0]['duration'] = boundaries[-1] / 1_000_000
+    flash_strobe = getattr(args, 'flash_strobe', 'none') or 'none'
+    flash_frames = int(getattr(args, 'flash_frames', 2) or 2)
+    if not 1 <= flash_frames <= 4:
+        raise ValueError(f'--flash-frames must be in [1, 4], got {flash_frames}')
+    if flash_strobe != 'none':
+        flash_dur = max(0.04, round(float(Fraction(flash_frames, 1) / fps), 6))
+        flash_color = '#000000' if flash_strobe == 'black' else '#FFFFFF'
+        flash_blend = 'Normal' if flash_strobe == 'black' else 'Add'
+        if isinstance(output.get('layer_order'), list) and 'flash' not in output['layer_order']:
+            output['layer_order'].append('flash')
+        flash_track = 'flash' if isinstance(output.get('layer_order'), list) else 'overlay'
+        overlays = output.setdefault('overlays', [])
+        for b_idx, cut_us in enumerate(boundaries[1:-1], start=1):
+            cut_s = cut_us / 1_000_000
+            st = round(max(0.0, cut_s - flash_dur * 0.5), 6)
+            overlays.append({
+                'name': f'beat_strobe_{b_idx:03d}',
+                'backend': 'effectcraft',
+                'track': flash_track,
+                'start': st,
+                'duration': flash_dur,
+                'recipe': 'beat_flash',
+                'params': {
+                    'color': flash_color,
+                    'peak_time': round(flash_dur * 0.5, 6),
+                    'peak_opacity': 92.0,
+                    'blend_mode': flash_blend,
+                    'glow': flash_strobe == 'white',
+                },
+            })
+    raw_peaks = getattr(args, 'peak_offsets', None)
+    if raw_peaks:
+        peak_map = json.loads(raw_peaks) if isinstance(raw_peaks, str) else dict(raw_peaks)
+        for k_str, pk_src in peak_map.items():
+            ci = int(k_str)
+            if 0 <= ci < len(output['clips']):
+                c = output['clips'][ci]
+                c['source_in'] = align_source_in_to_beat(c['start'], c['start'] + c['duration'], float(pk_src))
     output['notes'].append('按离线节拍候选生成；未经试听，仅作为节奏切点方案。')
     warnings = write_plan(output, out, source_plan, before)
     return {'status': 'candidate_plan_created', 'plan': str(out), 'source_plan': str(source_plan),
@@ -229,6 +275,11 @@ def main(argv=None):
                         help='Consume downbeats instead of all beats when --beats points to music-structure output')
     parser.add_argument('--mark-audio', action='store_true',
                         help='Map existing candidates to limited native source-clock audio beat_marks; do not cut clips')
+    parser.add_argument('--flash-strobe', choices=('none', 'black', 'white'), default='none',
+                        help='Inject 1..4 frame black/white strobe beat_flash overlays at cut boundaries')
+    parser.add_argument('--flash-frames', type=int, default=2, help='Strobe duration in frames [1..4] (default 2)')
+    parser.add_argument('--peak-offsets', default=None,
+                        help='Optional JSON map {"clip_idx": peak_source_time} aligning in-clip action peaks to outgoing beats')
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
     try:

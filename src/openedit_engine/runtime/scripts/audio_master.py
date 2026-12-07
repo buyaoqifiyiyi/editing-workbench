@@ -80,12 +80,119 @@ def _apply_audio_fx(
     sc_ratio=6.0,
     sc_attack=15.0,
     sc_release=220.0,
+    tail_stop_at=None,
+    tail_note_window=0.40,
+    tail_pad=2.0,
+    tail_reverb_ir='cathedral',
+    tail_reverb_wet=0.62,
+    drone_bridge=None,
+    drone_solo_ratio=0.40,
+    drone_gain_db=-3.0,
 ):
-    """Apply optional FFmpeg sidechaincompress ducking and/or afir convolution reverb before loudnorm."""
+    """Apply optional FFmpeg sidechaincompress ducking, afir reverb, tail-isolated stop, or drone bridge."""
     ffmpeg = core.tool('ffmpeg')
     cur = Path(source)
     layout = 'mono' if int(channels) == 1 else 'stereo'
     fx_meta = {}
+
+    if drone_bridge is not None:
+        db_path = Path(os.path.expanduser(os.path.expandvars(str(drone_bridge)))).resolve()
+        if not db_path.is_file():
+            raise ValueError(f'Drone bridge file does not exist: {db_path}')
+        db_info = core.probe(db_path)
+        if not db_info.get('has_audio'):
+            raise ValueError(f'Drone bridge file has no audio stream: {db_path}')
+        drone_dur = max(0.3, float(db_info.get('duration') or 2.0))
+        solo_lead = max(0.05, min(drone_dur * 0.85, drone_dur * float(drone_solo_ratio)))
+        drone_fade_dur = max(0.10, drone_dur - solo_lead)
+        delay_ms = int(round(solo_lead * 1000.0))
+        music_fade_in = max(0.08, min(float(src_duration or 1.0) * 0.4, drone_fade_dur * 0.85))
+        db_out = Path(work_dir) / 'drone_bridged.wav'
+        fc = (
+            f'[1:a:0]aformat=sample_rates={sample_rate}:channel_layouts={layout},'
+            f'volume={float(drone_gain_db):.2f}dB,'
+            f'afade=t=out:st={solo_lead:.6f}:d={drone_fade_dur:.6f}:curve=qsin[dr];'
+            f'[0:a:0]aformat=sample_rates={sample_rate}:channel_layouts={layout},'
+            f'afade=t=in:st=0:d={music_fade_in:.6f}:curve=log,'
+            f'adelay={delay_ms}|{delay_ms}[mus];'
+            f'[dr][mus]amix=inputs=2:duration=longest:normalize=0[out]'
+        )
+        _run_ffmpeg_capture([
+            ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-n',
+            '-protocol_whitelist', 'file,pipe',
+            '-i', str(cur), '-i', str(db_path),
+            '-filter_complex', fc, '-map', '[out]',
+            '-c:a', 'pcm_f32le', str(db_out),
+        ])
+        cur = db_out
+        src_duration = float(core.probe(cur).get('duration') or (src_duration or 1.0))
+        fx_meta['drone_bridge'] = {
+            'path': str(db_path),
+            'drone_duration': round(drone_dur, 4),
+            'solo_lead_s': round(solo_lead, 4),
+            'music_fade_in_s': round(music_fade_in, 4),
+            'drone_gain_db': float(drone_gain_db),
+        }
+
+    if tail_stop_at is not None:
+        stop_t = float(tail_stop_at)
+        win_s = max(0.08, min(stop_t, float(tail_note_window)))
+        split_t = max(0.0, stop_t - win_s)
+        pad_s = max(0.3, min(8.0, float(tail_pad)))
+        raw_tir = str(tail_reverb_ir or 'cathedral').strip()
+        if raw_tir.lower() in REVERB_PRESETS:
+            tir_wav = _synthesize_room_ir(raw_tir.lower(), sample_rate, Path(work_dir) / f'tail_ir_{raw_tir.lower()}.wav')
+            tir_label = f'preset:{raw_tir.lower()}'
+        else:
+            tir_wav = Path(os.path.expanduser(os.path.expandvars(raw_tir))).resolve()
+            if not tir_wav.is_file() or not core.probe(tir_wav).get('has_audio'):
+                raise ValueError(f'Tail reverb IR WAV invalid or missing: {raw_tir}')
+            tir_label = str(tir_wav)
+        t_dry = round(max(0.0, 1.0 - float(tail_reverb_wet)), 4)
+        t_wet = round(min(1.0, max(0.0, float(tail_reverb_wet))), 4)
+        ts_out = Path(work_dir) / 'tail_stop.wav'
+        if split_t > 0.05:
+            cf = min(0.02, split_t * 0.25, win_s * 0.25)
+            fc = (
+                f'[0:a:0]aformat=sample_rates={sample_rate}:channel_layouts={layout},asplit=2[src_a][src_b];'
+                f'[src_a]atrim=0:{split_t:.6f},asetpts=PTS-STARTPTS[head];'
+                f'[src_b]atrim={split_t:.6f}:{stop_t:.6f},asetpts=PTS-STARTPTS,'
+                f'afade=t=out:st={max(0.0, win_s - 0.015):.6f}:d=0.015,'
+                f'apad=pad_dur={pad_s:.6f},asplit=2[tdry][toir];'
+                f'[1:a:0]aformat=sample_rates={sample_rate}:channel_layouts={layout}[ir];'
+                f'[toir][ir]afir=gtype=peak[twet];'
+                f"[tdry][twet]amix=inputs=2:weights='{t_dry} {t_wet}':duration=longest:normalize=0,"
+                f'afade=t=out:st={max(0.05, win_s + pad_s - 0.15):.6f}:d=0.15[tail];'
+                f'[head][tail]acrossfade=d={cf:.6f}:c1=tri:c2=tri[out]'
+            )
+        else:
+            fc = (
+                f'[0:a:0]aformat=sample_rates={sample_rate}:channel_layouts={layout},'
+                f'atrim=0:{stop_t:.6f},asetpts=PTS-STARTPTS,'
+                f'afade=t=out:st={max(0.0, stop_t - 0.015):.6f}:d=0.015,'
+                f'apad=pad_dur={pad_s:.6f},asplit=2[tdry][toir];'
+                f'[1:a:0]aformat=sample_rates={sample_rate}:channel_layouts={layout}[ir];'
+                f'[toir][ir]afir=gtype=peak[twet];'
+                f"[tdry][twet]amix=inputs=2:weights='{t_dry} {t_wet}':duration=longest:normalize=0,"
+                f'afade=t=out:st={max(0.05, stop_t + pad_s - 0.15):.6f}:d=0.15[out]'
+            )
+        _run_ffmpeg_capture([
+            ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-n',
+            '-protocol_whitelist', 'file,pipe',
+            '-i', str(cur), '-i', str(tir_wav),
+            '-filter_complex', fc, '-map', '[out]',
+            '-c:a', 'pcm_f32le', str(ts_out),
+        ])
+        cur = ts_out
+        src_duration = float(core.probe(cur).get('duration') or (stop_t + pad_s))
+        fx_meta['tail_stop'] = {
+            'stop_at': round(stop_t, 4),
+            'split_at': round(split_t, 4),
+            'tail_pad_s': round(pad_s, 4),
+            'ir': tir_label,
+            'wet': float(tail_reverb_wet),
+            'output_duration': round(src_duration, 4),
+        }
 
     if sidechain is not None:
         sc_path = Path(os.path.expanduser(os.path.expandvars(str(sidechain)))).resolve()
@@ -360,9 +467,18 @@ def run_audio_master(args):
     sc_ratio = core.number(getattr(args, 'sidechain_ratio', 6.0), 'sidechain_ratio', 1.0, 20.0)
     sc_attack = core.number(getattr(args, 'sidechain_attack', 15.0), 'sidechain_attack', 0.1, 2000.0)
     sc_release = core.number(getattr(args, 'sidechain_release', 220.0), 'sidechain_release', 0.1, 5000.0)
-    has_fx = bool(reverb_ir is not None or sidechain is not None)
+    tail_stop_raw = getattr(args, 'tail_stop_at', None)
+    tail_stop_at = core.number(tail_stop_raw, 'tail_stop_at', 0.15, 86400.0) if tail_stop_raw is not None else None
+    tail_note_window = core.number(getattr(args, 'tail_note_window', 0.40), 'tail_note_window', 0.05, 5.0)
+    tail_pad = core.number(getattr(args, 'tail_pad', 2.0), 'tail_pad', 0.3, 8.0)
+    tail_reverb_ir = getattr(args, 'tail_reverb_ir', 'cathedral')
+    tail_reverb_wet = core.number(getattr(args, 'tail_reverb_wet', 0.62), 'tail_reverb_wet', 0.05, 1.0)
+    drone_bridge = getattr(args, 'drone_bridge', None)
+    drone_solo_ratio = core.number(getattr(args, 'drone_solo_ratio', 0.40), 'drone_solo_ratio', 0.05, 0.85)
+    drone_gain_db = core.number(getattr(args, 'drone_gain_db', -3.0), 'drone_gain_db', -24.0, 6.0)
+    has_fx = bool(reverb_ir is not None or sidechain is not None or tail_stop_at is not None or drone_bridge is not None)
     if args.measure_only and has_fx:
-        raise ValueError('--measure-only cannot be combined with --reverb-ir or --sidechain')
+        raise ValueError('--measure-only cannot be combined with --reverb-ir, --sidechain, --tail-stop-at, or --drone-bridge')
 
     out_cand = Path(args.out).resolve()
     if out_cand.exists() or out_cand.is_symlink():
@@ -401,6 +517,9 @@ def run_audio_master(args):
                 reverb_ir=reverb_ir, reverb_wet=reverb_wet,
                 sidechain=sidechain, sc_threshold=sc_threshold, sc_ratio=sc_ratio,
                 sc_attack=sc_attack, sc_release=sc_release,
+                tail_stop_at=tail_stop_at, tail_note_window=tail_note_window,
+                tail_pad=tail_pad, tail_reverb_ir=tail_reverb_ir, tail_reverb_wet=tail_reverb_wet,
+                drone_bridge=drone_bridge, drone_solo_ratio=drone_solo_ratio, drone_gain_db=drone_gain_db,
             )
             work_ebur = ebur_before if not fx_meta else _measure_ebur128(
                 work_source, i_target=target_i, tp_target=target_tp, lra_target=target_lra,
@@ -546,6 +665,14 @@ def main(argv=None):
     parser.add_argument('--sidechain-ratio', type=float, default=6.0, help='Sidechain compression ratio in [1, 20] (default 6.0)')
     parser.add_argument('--sidechain-attack', type=float, default=15.0, help='Sidechain attack ms in [0.1, 2000] (default 15)')
     parser.add_argument('--sidechain-release', type=float, default=220.0, help='Sidechain release ms in [0.1, 5000] (default 220)')
+    parser.add_argument('--tail-stop-at', type=float, default=None, help='Cut and isolate final note before this timestamp (sec) and ring out reverb tail into silence')
+    parser.add_argument('--tail-note-window', type=float, default=0.40, help='Isolated final-note slice seconds before --tail-stop-at (default 0.40)')
+    parser.add_argument('--tail-pad', type=float, default=2.0, help='Silent reverb tail headroom seconds after --tail-stop-at (default 2.0)')
+    parser.add_argument('--tail-reverb-ir', default='cathedral', help='Reverb IR preset or WAV for --tail-stop-at (default cathedral)')
+    parser.add_argument('--tail-reverb-wet', type=float, default=0.62, help='Reverb wet mix for --tail-stop-at in [0.05, 1.0] (default 0.62)')
+    parser.add_argument('--drone-bridge', default=None, help='Optional drone WAV to play solo first and crossfade smoothly into incoming track')
+    parser.add_argument('--drone-solo-ratio', type=float, default=0.40, help='Fraction of drone played solo before music enters (default 0.40)')
+    parser.add_argument('--drone-gain-db', type=float, default=-3.0, help='Gain trim dB for --drone-bridge (default -3.0)')
     parser.add_argument('--measure-only', action='store_true', help='Measure loudness & clipping QC without rendering mastered.wav')
     args = parser.parse_args(argv)
     try:

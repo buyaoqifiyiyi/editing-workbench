@@ -357,7 +357,7 @@ class HyperFramesOverlayTests(unittest.TestCase):
     def test_hyperframes_recipe_validation_isolation_and_cache_key(self):
         import runtime_core as core
 
-        self.assertEqual(len(hyperframes_backend.list_recipes()), 14)
+        self.assertEqual(len(hyperframes_backend.list_recipes()), 16)
         with tempfile.TemporaryDirectory(prefix='oe-hf-val-') as tmp:
             root = Path(tmp)
             bg = root / 'bg.png'

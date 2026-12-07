@@ -17,6 +17,45 @@ import sticker
 
 TICKS_PER_SEC = core.TICKS_PER_SEC
 
+GRADING_PRESETS = {
+    'tone_first_bw_audit': {
+        'saturation': 0.0,
+        'contrast': 18.0,
+        'luma_curve': [[0.0, 0.0], [0.25, 0.21], [0.75, 0.79], [1.0, 1.0]],
+    },
+    'sunset_warm': {
+        'temperature': 18.0,
+        'contrast': 16.0,
+        'highlights': 12.0,
+        'shadows': -14.0,
+        'saturation': 112.0,
+    },
+    'depressed_yellow_green': {
+        'exposure': -0.25,
+        'contrast': 22.0,
+        'shadows': -26.0,
+        'temperature': -6.0,
+        'tint': -18.0,
+        'saturation': 82.0,
+    },
+    'high_key_dreamy': {
+        'exposure': 0.45,
+        'contrast': -12.0,
+        'highlights': 22.0,
+        'shadows': 28.0,
+        'faded_film': 14.0,
+        'saturation': 94.0,
+    },
+    'idol_stage_rosy': {
+        'contrast': 28.0,
+        'highlights': 18.0,
+        'shadows': -22.0,
+        'tint': 16.0,
+        'saturation': 118.0,
+        'sharpen': 22.0,
+    },
+}
+
 
 def find_cli():
     """Locate filmcraft-cli executable without starting the GUI."""
@@ -368,6 +407,11 @@ def _apply_audio_loudness(client, aclip_id, loudness_spec, *, default_type='dial
 
 
 def _apply_clip_grading(client, clip_id, grading, canvas):
+    preset_name = grading.get('preset')
+    if preset_name:
+        if preset_name not in GRADING_PRESETS:
+            raise ValueError(f'Unknown grading preset: {preset_name!r}')
+        grading = {**GRADING_PRESETS[preset_name], **{k: v for k, v in grading.items() if k != 'preset'}}
     client.call_tool('command_run', {'id': 'effects.apply', 'params': {'clips': [clip_id], 'effect': 'lumetri'}})
     param_map = {
         'exposure': 'exposure',
@@ -732,7 +776,7 @@ def _write_interchange_subtitles(exports, tracks):
 
 
 # Presets that need an alpha foreground or a separate background plate; not usable on a plain clip.
-SHADER_CLIP_UNSUPPORTED = frozenset({'light_wrap', 'layer_motion_blur'})
+SHADER_CLIP_UNSUPPORTED = frozenset({'light_wrap', 'layer_motion_blur', 'depth_parallax', 'alpha_rim_glow'})
 SHADER_CLIP_MAX_FRAMES = 900
 
 

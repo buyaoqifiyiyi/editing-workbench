@@ -19,7 +19,11 @@ VALID_TEXT_PRESETS = frozenset({
 })
 VALID_BLEND_MODES = frozenset({'Add', 'Screen', 'Overlay', 'Normal'})
 # kinetic_text style -> default reveal seconds (reference AE projects: selector sweeps 0.18 / 0.63-1.74 s)
-KINETIC_TEXT_STYLES = {'pop_bounce': 0.7, 'tracking_sweep': 0.7, 'random_pop': 1.2, 'beat_wave': 0.35, 'flash_sweep': 0.18}
+KINETIC_TEXT_STYLES = {
+    'pop_bounce': 0.7, 'tracking_sweep': 0.7, 'random_pop': 1.2,
+    'beat_wave': 0.35, 'flash_sweep': 0.18,
+    'flicker_in': 1.2, 'flicker_out': 1.2,
+}
 _HEX_RE = re.compile(r'^#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$')
 RECIPE_PATH_PARAMS = {
     'whip_transition': ('clip_a', 'clip_b'),
@@ -291,6 +295,7 @@ def _validate_params(recipe_name, raw_params, duration):
         p['seed'] = _check_int(p.get('seed', 7), 'params.seed', 0, 10000)
         p['tracking'] = _check_num(p.get('tracking', -36.0), 'params.tracking', -300.0, 300.0)
         p['fade_out'] = _check_num(p.get('fade_out', 0.0), 'params.fade_out', 0.0, min(3.0, duration))
+        p['seed_sweep'] = _check_int(p.get('seed_sweep', 500), 'params.seed_sweep', 50, 2000)
         beats = p.get('beats', [p['start']])
         if not isinstance(beats, list) or not 1 <= len(beats) <= 64:
             raise ValueError('params.beats must be an array of 1..64 local times')
@@ -634,6 +639,55 @@ def _validate_params(recipe_name, raw_params, duration):
         p['edge_glow_color'] = _check_hex(p.get('edge_glow_color', '#FFFFFF'), 'params.edge_glow_color')
         p['edge_glow_opacity'] = _check_num(p.get('edge_glow_opacity', 22.0), 'params.edge_glow_opacity', 0.0, 80.0)
         p['zoom_bridge'] = _check_num(p.get('zoom_bridge', 4.5), 'params.zoom_bridge', 0.0, 18.0)
+    elif recipe_name == 'zone_matte_motion':
+        if 'text' not in p:
+            raise ValueError('overlay recipe zone_matte_motion requires params.text')
+        p['text'] = _check_text(p['text'], 'params.text', 40)
+        p['base_color'] = _check_hex(p.get('base_color', '#EF4444'), 'params.base_color')
+        p['zone1_color'] = _check_hex(p.get('zone1_color', '#22C55E'), 'params.zone1_color')
+        p['zone2_color'] = _check_hex(p.get('zone2_color', '#FFFFFF'), 'params.zone2_color')
+        bs = str(p.get('backdrop_style', 'diamond_stripe'))
+        if bs not in ('diamond_stripe', 'vertical_bars', 'diagonal_band'):
+            raise ValueError('params.backdrop_style must be diamond_stripe, vertical_bars, or diagonal_band')
+        p['backdrop_style'] = bs
+        p['zone1_bg'] = _check_hex(p.get('zone1_bg', '#FFFFFF'), 'params.zone1_bg')
+        p['zone2_bg'] = _check_hex(p.get('zone2_bg', '#FEF08A'), 'params.zone2_bg')
+        md = str(p.get('motion_direction', 'left_to_right'))
+        if md not in ('left_to_right', 'right_to_left', 'bottom_to_top'):
+            raise ValueError('params.motion_direction must be left_to_right, right_to_left, or bottom_to_top')
+        p['motion_direction'] = md
+        p['size'] = _check_num(p['size'], 'params.size', 36.0, 460.0) if 'size' in p else None
+        p['stroke_width'] = _check_num(p.get('stroke_width', 28.0), 'params.stroke_width', 4.0, 120.0)
+    elif recipe_name == 'fancy_callout':
+        if 'text' not in p:
+            raise ValueError('overlay recipe fancy_callout requires params.text')
+        p['text'] = _check_text(p['text'], 'params.text', 80)
+        if 'subtitle' in p and p['subtitle'] is not None:
+            p['subtitle'] = _check_text(p['subtitle'], 'params.subtitle', 120, allow_empty=True)
+        else:
+            p['subtitle'] = ''
+        style = str(p.get('style', 'gold_glow'))
+        if style not in ('gold_glow', 'cyan_neon', 'variety_stroke', 'neon_bevel'):
+            raise ValueError('params.style must be gold_glow, cyan_neon, variety_stroke, or neon_bevel')
+        p['style'] = style
+        ia = str(p.get('in_anim', 'slingshot_pop'))
+        if ia not in ('slingshot_pop', 'blur_slide_left', 'curtain_open', 'scale_snap'):
+            raise ValueError('params.in_anim must be slingshot_pop, blur_slide_left, curtain_open, or scale_snap')
+        p['in_anim'] = ia
+        la = str(p.get('loop_anim', 'gentle_bounce'))
+        if la not in ('none', 'gentle_bounce', 'pulse_glow', 'wave_sway'):
+            raise ValueError('params.loop_anim must be none, gentle_bounce, pulse_glow, or wave_sway')
+        p['loop_anim'] = la
+        oa = str(p.get('out_anim', 'fade_out'))
+        if oa not in ('fade_out', 'pop_down', 'slide_out'):
+            raise ValueError('params.out_anim must be fade_out, pop_down, or slide_out')
+        p['out_anim'] = oa
+        p['in_duration'] = _check_num(p.get('in_duration', 0.5), 'params.in_duration', 0.15, min(1.5, duration))
+        p['out_duration'] = _check_num(p.get('out_duration', 0.35), 'params.out_duration', 0.1, min(1.2, duration))
+        default_tilt = -16.0 if style == 'neon_bevel' else 0.0
+        p['tilt_y_deg'] = _check_num(p.get('tilt_y_deg', default_tilt), 'params.tilt_y_deg', -35.0, 35.0)
+        p['position_y'] = _check_num(p.get('position_y', 0.55), 'params.position_y', 0.12, 0.88)
+        p['size'] = _check_num(p['size'], 'params.size', 20.0, 300.0) if 'size' in p else None
     return p
 
 
@@ -903,7 +957,22 @@ def _expand_kinetic_text(p, w, h, dur):
 
     sel1 = 'text/animators/#1/selectors/#1'
     anims, kfs = [], []
-    if style in ('pop_bounce', 'random_pop'):
+    if style in ('flicker_in', 'flicker_out'):
+        sweep = int(p.get('seed_sweep', 500))
+        seed0 = p['seed'] + sweep
+        sel = {'based_on': based, 'shape': 0, 'randomize': True, 'random_seed': seed0}
+        anims.append({'name': 'flicker', 'properties': {'opacity': 0.0}, 'selector': sel})
+        t_end = end_t(st + rv)
+        if style == 'flicker_in':
+            kfs.append({'path': f'{sel1}/start', 'keys': [{'time': round(st, 4), 'value': 0.0}, {'time': t_end, 'value': 100.0}],
+                        'interpolation': 'easeOut'})
+        else:
+            kfs.append({'path': f'{sel1}/start', 'keys': [{'time': round(st, 4), 'value': 100.0}, {'time': t_end, 'value': 0.0}],
+                        'interpolation': 'easeIn'})
+        kfs.append({'path': f'{sel1}/advanced/randomSeed',
+                    'keys': [{'time': round(st, 4), 'value': seed0}, {'time': t_end, 'value': p['seed']}],
+                    'interpolation': 'linear'})
+    elif style in ('pop_bounce', 'random_pop'):
         sel = {'based_on': based, 'shape': 0}
         if style == 'random_pop':
             sel.update({'randomize': True, 'random_seed': p['seed']})
@@ -2750,6 +2819,245 @@ def _expand_match_cut_mask_wipe(p, w, h, dur):
     return layers
 
 
+def _expand_zone_matte_motion(p, w, h, dur):
+    """Pixel-locked moving text switching colors across static graphic zones via Null rig & Alpha Track Mattes."""
+    k = min(w, h) / 1080.0
+    cx, cy = round(w * 0.5, 2), round(h * 0.5, 2)
+    font_sz = p['size'] or round(min(w, h) * 0.24, 1)
+    sw = round(p['stroke_width'] * k, 2)
+    text_cy = round(cy + font_sz * 0.34, 2)
+    span_x = round(w * 0.36, 2)
+    span_y = round(h * 0.30, 2)
+
+    if p['motion_direction'] == 'left_to_right':
+        p0, p1 = [round(cx - span_x, 2), cy], [round(cx + span_x, 2), cy]
+    elif p['motion_direction'] == 'right_to_left':
+        p0, p1 = [round(cx + span_x, 2), cy], [round(cx - span_x, 2), cy]
+    else:
+        p0, p1 = [cx, round(cy + span_y, 2)], [cx, round(cy - span_y, 2)]
+
+    rig_kfs = [{
+        'path': 'transform/position',
+        'keys': [
+            {'time': 0.0, 'value': p0, 'ease': [{'side': 'out', 'speed': 0.0, 'influence': 72.0}]},
+            {'time': round(dur, 4), 'value': p1, 'ease': [{'side': 'in', 'speed': 0.0, 'influence': 72.0}]},
+        ],
+        'interpolation': 'easyEase',
+    }]
+
+    def _zone_shapes(suffix):
+        if p['backdrop_style'] == 'diamond_stripe':
+            diam_sz = round(min(w, h) * 0.68, 1)
+            bar_w = round(max(44.0, 96.0 * k), 1)
+            z1 = {
+                'type': 'shape', 'kind': 'rect', 'name': f'zm_zone1_{suffix}',
+                'size': [diam_sz, diam_sz], 'position': [cx, cy], 'rotation': 45.0,
+                'fillType': 'none', 'fillOpacity': 0.0, 'stroke': p['zone1_bg'],
+                'strokeOpacity': 100.0, 'strokeWidth': sw,
+            }
+            z2 = {
+                'type': 'shape', 'kind': 'rect', 'name': f'zm_zone2_{suffix}',
+                'size': [bar_w, round(h * 0.96, 1)], 'position': [round(cx + w * 0.14, 2), cy],
+                'fill': p['zone2_bg'], 'fillOpacity': 100.0, 'strokeWidth': 0.0,
+            }
+        elif p['backdrop_style'] == 'vertical_bars':
+            bw = round(w * 0.16, 1)
+            z1 = {
+                'type': 'shape', 'kind': 'rect', 'name': f'zm_zone1_{suffix}',
+                'size': [bw, round(h * 0.94, 1)], 'position': [round(cx - w * 0.14, 2), cy],
+                'fill': p['zone1_bg'], 'fillOpacity': 100.0, 'strokeWidth': 0.0,
+            }
+            z2 = {
+                'type': 'shape', 'kind': 'rect', 'name': f'zm_zone2_{suffix}',
+                'size': [bw, round(h * 0.94, 1)], 'position': [round(cx + w * 0.14, 2), cy],
+                'fill': p['zone2_bg'], 'fillOpacity': 100.0, 'strokeWidth': 0.0,
+            }
+        else:
+            band_w = round(max(70.0, 140.0 * k), 1)
+            z1 = {
+                'type': 'shape', 'kind': 'rect', 'name': f'zm_zone1_{suffix}',
+                'size': [band_w, round(h * 1.45, 1)], 'position': [round(cx - w * 0.10, 2), cy],
+                'rotation': 28.0, 'fill': p['zone1_bg'], 'fillOpacity': 100.0, 'strokeWidth': 0.0,
+            }
+            z2 = {
+                'type': 'shape', 'kind': 'rect', 'name': f'zm_zone2_{suffix}',
+                'size': [band_w, round(h * 1.45, 1)], 'position': [round(cx + w * 0.12, 2), cy],
+                'rotation': 28.0, 'fill': p['zone2_bg'], 'fillOpacity': 100.0, 'strokeWidth': 0.0,
+            }
+        return z1, z2
+
+    z1_matte, z2_matte = _zone_shapes('matte')
+    z1_vis, z2_vis = _zone_shapes('vis')
+
+    def _text_copy(name, color, matte_name=None):
+        layer = {
+            'type': 'text', 'name': name, 'text': p['text'], 'size': font_sz,
+            'color': color, 'stroke': False, 'stroke_width': 0.0, 'justify': 'center',
+            'position': [cx, text_cy], 'parent': {'layer': 'MotionRig', 'compensate': True},
+        }
+        if matte_name:
+            layer['track_matte'] = {'layer': matte_name, 'kind': 'alpha'}
+        return layer
+
+    return [
+        {'type': 'null', 'name': 'MotionRig', 'position': [cx, cy], 'keyframes': rig_kfs},
+        z2_matte,
+        _text_copy('zm_text_zone2', p['zone2_color'], z2_matte['name']),
+        z1_matte,
+        _text_copy('zm_text_zone1', p['zone1_color'], z1_matte['name']),
+        _text_copy('zm_text_base', p['base_color'], None),
+        z1_vis,
+        z2_vis,
+    ]
+
+
+def _expand_fancy_callout(p, w, h, dur):
+    """3-phase variety/neon callout packaging (In -> Loop -> Out) with curated high-contrast styles."""
+    k = min(w, h) / 1080.0
+    unit = min(w, h)
+    font_sz = p['size'] or round(max(34.0, min(118.0, unit * 0.078)), 1)
+    cx, cy = round(w * 0.5, 2), round(h * p['position_y'] + font_sz * 0.34, 2)
+    t_in = min(float(p['in_duration']), dur * 0.55)
+    t_out = min(float(p['out_duration']), max(0.08, dur - t_in - 0.04))
+    t_out0 = round(max(t_in + 0.02, dur - t_out), 4)
+
+    presets = {
+        'gold_glow': {
+            'color': '#FDE047', 'stroke_color': '#92400E', 'stroke_width': 6.0,
+            'glow': {'based': 1, 'threshold': 46.0, 'radius': 24.0, 'intensity': 0.90},
+        },
+        'cyan_neon': {
+            'color': '#FFFFFF', 'stroke_color': '#06B6D4', 'stroke_width': 5.0,
+            'glow': {'based': 1, 'threshold': 38.0, 'radius': 28.0, 'intensity': 1.25},
+        },
+        'variety_stroke': {
+            'color': '#FACC15', 'stroke_color': '#EC4899', 'stroke_width': 11.0,
+            'glow': {'based': 1, 'threshold': 60.0, 'radius': 16.0, 'intensity': 0.65},
+        },
+        'neon_bevel': {
+            'color': '#FFFFFF', 'stroke_color': '#3B82F6', 'stroke_width': 5.5,
+            'glow': {'based': 1, 'threshold': 36.0, 'radius': 34.0, 'intensity': 1.35},
+        },
+    }
+    st = presets[p['style']]
+    kfs = []
+    anims = []
+    use_3d = abs(p['tilt_y_deg']) > 0.1
+
+    if p['in_anim'] == 'slingshot_pop':
+        kfs.append({'path': 'transform/scale', 'keys': [
+            {'time': 0.0, 'value': [0.0, 0.0, 100.0]},
+            {'time': round(t_in * 0.62, 4), 'value': [116.0, 116.0, 100.0]},
+            {'time': round(t_in, 4), 'value': [100.0, 100.0, 100.0]},
+        ], 'interpolation': 'easyEaseOut'})
+        kfs.append({'path': 'transform/opacity', 'keys': [
+            {'time': 0.0, 'value': 0.0},
+            {'time': round(min(t_in * 0.35, 0.12), 4), 'value': 100.0},
+        ], 'interpolation': 'easeOut'})
+    elif p['in_anim'] == 'blur_slide_left':
+        dx = round(w * 0.16, 2)
+        p_start = [round(cx + dx, 2), cy, 0.0] if use_3d else [round(cx + dx, 2), cy]
+        p_rest = [cx, cy, 0.0] if use_3d else [cx, cy]
+        kfs.append({'path': 'transform/position', 'keys': [
+            {'time': 0.0, 'value': p_start, 'ease': [{'side': 'out', 'speed': 0.0, 'influence': 85.0}]},
+            {'time': round(t_in, 4), 'value': p_rest, 'ease': [{'side': 'in', 'speed': 0.0, 'influence': 85.0}]},
+        ], 'interpolation': 'easyEase'})
+        kfs.append({'path': 'transform/opacity', 'keys': [
+            {'time': 0.0, 'value': 0.0}, {'time': round(t_in * 0.5, 4), 'value': 100.0},
+        ], 'interpolation': 'easeOut'})
+    elif p['in_anim'] == 'curtain_open':
+        anims.append({'name': 'curtain', 'properties': {'opacity': 0.0, 'tracking': -42.0}, 'selector': {'based_on': 1, 'shape': 5}})
+        kfs.append({'path': 'text/animators/#1/selectors/#1/start',
+                    'keys': [{'time': 0.0, 'value': 0.0}, {'time': round(t_in, 4), 'value': 100.0}],
+                    'interpolation': 'easeOut'})
+    else:
+        kfs.append({'path': 'transform/scale', 'keys': [
+            {'time': 0.0, 'value': [165.0, 165.0, 100.0], 'ease': [{'side': 'out', 'speed': 0.0, 'influence': 88.0}]},
+            {'time': round(t_in, 4), 'value': [100.0, 100.0, 100.0], 'ease': [{'side': 'in', 'speed': 0.0, 'influence': 88.0}]},
+        ], 'interpolation': 'easyEase'})
+
+    exprs = {}
+    if p['loop_anim'] == 'gentle_bounce':
+        exprs['transform/position'] = (
+            f'var u = Math.max(0, time - {t_in:.3f}); '
+            f'value + [0, Math.sin(u * Math.PI * 2.0) * {round(5.0 * k, 2):.2f}'
+            + (', 0]' if use_3d else ']')
+        )
+    elif p['loop_anim'] == 'wave_sway':
+        exprs['transform/rotation'] = 'value + Math.sin(time * 4.2) * 2.4'
+    elif p['loop_anim'] == 'pulse_glow':
+        exprs['effects/#1/intensity'] = 'value + Math.sin(time * 6.0) * 0.25'
+
+    if p['out_anim'] == 'pop_down':
+        kfs.append({'path': 'transform/scale', 'keys': [
+            {'time': t_out0, 'value': [100.0, 100.0, 100.0]},
+            {'time': round(dur, 4), 'value': [72.0, 72.0, 100.0]},
+        ], 'interpolation': 'easeIn'})
+    elif p['out_anim'] == 'slide_out' and p['in_anim'] != 'blur_slide_left':
+        p_rest = [cx, cy, 0.0] if use_3d else [cx, cy]
+        p_exit = [round(cx - w * 0.14, 2), cy, 0.0] if use_3d else [round(cx - w * 0.14, 2), cy]
+        kfs.append({'path': 'transform/position', 'keys': [
+            {'time': t_out0, 'value': p_rest}, {'time': round(dur, 4), 'value': p_exit},
+        ], 'interpolation': 'easeIn'})
+
+    has_op = any(kf['path'] == 'transform/opacity' for kf in kfs)
+    if has_op:
+        for kf in kfs:
+            if kf['path'] == 'transform/opacity':
+                if t_out0 > kf['keys'][-1]['time'] + 0.01:
+                    kf['keys'].append({'time': t_out0, 'value': 100.0})
+                kf['keys'].append({'time': round(dur, 4), 'value': 0.0})
+    else:
+        kfs.append({'path': 'transform/opacity', 'keys': [
+            {'time': t_out0, 'value': 100.0}, {'time': round(dur, 4), 'value': 0.0},
+        ], 'interpolation': 'easeIn'})
+
+    if use_3d:
+        kfs.append({'path': 'transform/rotationY', 'keys': [
+            {'time': 0.0, 'value': float(p['tilt_y_deg'])},
+        ], 'interpolation': 'linear'})
+
+    main_layer = {
+        'type': 'text',
+        'name': 'fc_callout_title',
+        'text': p['text'],
+        'size': font_sz,
+        'color': st['color'],
+        'stroke': True,
+        'stroke_color': st['stroke_color'],
+        'stroke_width': round(st['stroke_width'] * k, 2),
+        'stroke_over_fill': False,
+        'justify': 'center',
+        'position': [cx, cy, 0.0] if use_3d else [cx, cy],
+        'three_d': use_3d,
+        'motion_blur': (p['in_anim'] == 'blur_slide_left' or use_3d),
+        'styles': ['dropShadow'],
+        'effects': [{'name': 'ec.stylize.glow', 'values': st['glow']}],
+        'text_animators': anims,
+        'keyframes': kfs,
+        'expressions': exprs,
+    }
+    layers = [main_layer]
+    if p['subtitle']:
+        sub_sz = round(max(18.0, font_sz * 0.42), 1)
+        sub_y = round(cy + font_sz * 0.72, 2)
+        layers.append({
+            'type': 'text',
+            'name': 'fc_callout_sub',
+            'text': p['subtitle'],
+            'size': sub_sz,
+            'color': '#F8FAFC',
+            'stroke': True,
+            'stroke_color': '#0F172A',
+            'stroke_width': round(max(2.0, 3.0 * k), 2),
+            'justify': 'center',
+            'position': [cx, sub_y],
+            'styles': ['dropShadow'],
+            'keyframes': [{'path': 'transform/opacity', 'keys': _fade_out_keys(dur, min(0.3, dur * 0.2)), 'interpolation': 'easeIn'}],
+        })
+    return layers
+
+
 RECIPES = {
     'title_card': {
         'description': 'Centered rounded backdrop + accent line + main/subtitle text with wipe reveal, highlights, and drop shadow.',
@@ -2812,8 +3120,8 @@ RECIPES = {
         'description': 'Per-character kinetic title from the reference AE projects: pop_bounce (scale-in + overshoot), tracking_sweep (squeezed fade-in), random_pop (random order), beat_wave / flash_sweep (highlight band on every beat).',
         'params': {
             'text': 'title text (required, <= 120 chars)',
-            'style': 'pop_bounce | tracking_sweep | random_pop | beat_wave | flash_sweep (default pop_bounce)',
-            'reveal': 'seconds of the reveal / sweep (defaults: pop 0.7, tracking 0.7, random 1.2, wave 0.35, flash 0.18)',
+            'style': 'pop_bounce | tracking_sweep | random_pop | beat_wave | flash_sweep | flicker_in | flicker_out (default pop_bounce)',
+            'reveal': 'seconds of the reveal / sweep (defaults: pop 0.7, tracking 0.7, random/flicker 1.2, wave 0.35, flash 0.18)',
             'start': 'local seconds the reveal starts (default 0)',
             'beats': 'beat_wave / flash_sweep: local times of each sweep (default [start])',
             'by_words': 'bool, animate per word instead of per character (default false)',
@@ -2821,7 +3129,9 @@ RECIPES = {
             'color': 'hex (default #FFFFFF)', 'accent_color': 'hex highlight for wave/flash (default #FFD23F)',
             'stroke_color': 'hex (default #0B1220)', 'stroke_width': '0..24 px at 1080p (default 4)',
             'tracking': '-300..300 squeeze for tracking_sweep / beat_wave (default -36, reference value)',
-            'seed': 'random_pop order seed (default 7)', 'fade_out': '0..3 s fade at the end (default 0)',
+            'seed': 'random_pop / flicker order seed (default 7)',
+            'seed_sweep': '50..2000 randomSeed sweep delta for flicker_in / flicker_out (default 500)',
+            'fade_out': '0..3 s fade at the end (default 0)',
         },
         'builder': _expand_kinetic_text,
     },
@@ -3088,6 +3398,39 @@ RECIPES = {
             'zoom_bridge': '0..18 percent subtle continuous scale bridge (default 4.5)',
         },
         'builder': _expand_match_cut_mask_wipe,
+    },
+    'zone_matte_motion': {
+        'description': 'Pixel-locked moving text switching colors cleanly across static graphic Alpha Track Matte zones via a shared Null rig.',
+        'params': {
+            'text': 'required display text (<= 40 chars)',
+            'base_color': 'hex color outside matte zones (default #EF4444)',
+            'zone1_color': 'hex text color inside zone 1 (default #22C55E)',
+            'zone2_color': 'hex text color inside zone 2 (default #FFFFFF)',
+            'backdrop_style': 'diamond_stripe | vertical_bars | diagonal_band (default diamond_stripe)',
+            'zone1_bg': 'hex graphic zone 1 color (default #FFFFFF)',
+            'zone2_bg': 'hex graphic zone 2 color (default #FEF08A)',
+            'motion_direction': 'left_to_right | right_to_left | bottom_to_top (default left_to_right)',
+            'size': '36..460 px (default 24% of short edge)',
+            'stroke_width': '4..120 px diamond stroke width at 1080p (default 28)',
+        },
+        'builder': _expand_zone_matte_motion,
+    },
+    'fancy_callout': {
+        'description': '3-phase (In -> Loop -> Out) high-contrast variety & 3D neon-bevel callout text packaging.',
+        'params': {
+            'text': 'required callout headline (<= 80 chars)',
+            'subtitle': 'optional subline (<= 120 chars)',
+            'style': 'gold_glow | cyan_neon | variety_stroke | neon_bevel (default gold_glow)',
+            'in_anim': 'slingshot_pop | blur_slide_left | curtain_open | scale_snap (default slingshot_pop)',
+            'loop_anim': 'none | gentle_bounce | pulse_glow | wave_sway (default gentle_bounce)',
+            'out_anim': 'fade_out | pop_down | slide_out (default fade_out)',
+            'in_duration': '0.15..1.5 seconds entry duration (default 0.5)',
+            'out_duration': '0.1..1.2 seconds exit duration (default 0.35)',
+            'tilt_y_deg': '-35..35 3D Y-axis tilt degrees (default 0; -16 for neon_bevel)',
+            'position_y': '0.12..0.88 vertical center fraction (default 0.55)',
+            'size': '20..300 px headline font size',
+        },
+        'builder': _expand_fancy_callout,
     },
 }
 

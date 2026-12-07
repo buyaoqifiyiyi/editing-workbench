@@ -427,3 +427,56 @@ def compile_camera_motion(spec, duration, *, base_transform=None):
         for t, v in rots:
             out_kfs.append({'property': 'rotation', 'time': t, 'value': v, 'interpolation': 'linear'})
     return out_kfs
+
+
+def compile_beat_step_zoom(beat_times, duration, *, base_scale=1.0, step_scale=0.06, ramp_s=0.14, curve='snap_out'):
+    """Generate stepped beat-synced uniform_scale keyframes (e.g. progressive scale bumps on consecutive beats)."""
+    dur = max(0.05, float(duration))
+    cur_scale = float(base_scale)
+    out = [{'property': 'uniform_scale', 'time': 0.0, 'value': round(cur_scale, 5), 'interpolation': 'linear'}]
+    last_t = 0.0
+    for bt in sorted(float(t) for t in beat_times):
+        if bt <= last_t + 0.02 or bt >= dur - 0.02:
+            continue
+        t1 = min(dur, bt + max(0.04, float(ramp_s)))
+        next_scale = cur_scale + float(step_scale)
+        pts = sample_curve_values(bt, t1, cur_scale, next_scale, curve=curve, steps=6)
+        if bt > last_t + 1e-4:
+            out.append({'property': 'uniform_scale', 'time': round(bt, 6), 'value': round(cur_scale, 5), 'interpolation': 'linear'})
+        for t_s, v_s in pts[1:]:
+            out.append({'property': 'uniform_scale', 'time': t_s, 'value': v_s, 'interpolation': 'linear'})
+        cur_scale = next_scale
+        last_t = t1
+    if last_t < dur - 1e-4:
+        out.append({'property': 'uniform_scale', 'time': round(dur, 6), 'value': round(cur_scale, 5), 'interpolation': 'linear'})
+    return out
+
+
+def compile_beat_reframe_jumps(beat_times, positions, duration, *, ramp_s=0.12, curve='punch_out'):
+    """Generate beat-synced discrete reframing position_x/position_y jumps across beats."""
+    dur = max(0.05, float(duration))
+    if not positions:
+        raise ValueError('positions must be a non-empty sequence of [x, y] pairs')
+    pos_list = [(float(p[0]), float(p[1])) for p in positions]
+    cur_x, cur_y = pos_list[0]
+    xs = [{'property': 'position_x', 'time': 0.0, 'value': round(cur_x, 5), 'interpolation': 'linear'}]
+    ys = [{'property': 'position_y', 'time': 0.0, 'value': round(cur_y, 5), 'interpolation': 'linear'}]
+    last_t = 0.0
+    for idx, bt in enumerate(sorted(float(t) for t in beat_times), start=1):
+        if bt <= last_t + 0.02 or bt >= dur - 0.02:
+            continue
+        nx, ny = pos_list[idx % len(pos_list)]
+        t1 = min(dur, bt + max(0.04, float(ramp_s)))
+        if bt > last_t + 1e-4:
+            xs.append({'property': 'position_x', 'time': round(bt, 6), 'value': round(cur_x, 5), 'interpolation': 'linear'})
+            ys.append({'property': 'position_y', 'time': round(bt, 6), 'value': round(cur_y, 5), 'interpolation': 'linear'})
+        for t_s, vx in sample_curve_values(bt, t1, cur_x, nx, curve=curve, steps=5)[1:]:
+            xs.append({'property': 'position_x', 'time': t_s, 'value': vx, 'interpolation': 'linear'})
+        for t_s, vy in sample_curve_values(bt, t1, cur_y, ny, curve=curve, steps=5)[1:]:
+            ys.append({'property': 'position_y', 'time': t_s, 'value': vy, 'interpolation': 'linear'})
+        cur_x, cur_y = nx, ny
+        last_t = t1
+    if last_t < dur - 1e-4:
+        xs.append({'property': 'position_x', 'time': round(dur, 6), 'value': round(cur_x, 5), 'interpolation': 'linear'})
+        ys.append({'property': 'position_y', 'time': round(dur, 6), 'value': round(cur_y, 5), 'interpolation': 'linear'})
+    return xs + ys

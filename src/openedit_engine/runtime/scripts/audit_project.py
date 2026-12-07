@@ -203,6 +203,7 @@ def _analyze_visual_frame(img_rgb, ts):
     black_ratio = float((luma <= 10.0).mean())
     luma_mean = float(luma.mean())
     luma_std = float(luma.std())
+    p05, p50, p95 = [float(x) for x in np.percentile(luma, (5.0, 50.0, 95.0))]
 
     sub = arr[::8, ::8, :].reshape(-1, 3) / 255.0
     lin = np.where(sub <= 0.04045, sub / 12.92, np.power((sub + 0.055) / 1.055, 2.4))
@@ -219,6 +220,10 @@ def _analyze_visual_frame(img_rgb, ts):
         'near_black_ratio': round(black_ratio, 4),
         'luma_mean': round(luma_mean, 2),
         'luma_std': round(luma_std, 2),
+        'luma_p05': round(p05, 1),
+        'luma_p50': round(p50, 1),
+        'luma_p95': round(p95, 1),
+        'luma_dynamic_range': round(p95 - p05, 1),
         'oklab_mean': [round(ok_l, 4), round(ok_a, 4), round(ok_b, 4)],
         'top_band_luma': round(float(luma[:band, :].mean()), 2),
         'bottom_band_luma': round(float(luma[-band:, :].mean()), 2),
@@ -233,7 +238,7 @@ def main_track(plan):
     return str(plan.get('main_track') or 'video')
 
 
-def _analyze_pacing_qc(v1_clips):
+def _analyze_pacing_qc(v1_clips, plan=None):
     """Advisory editing rhythm & cadence telemetry for primary V1 timeline clips."""
     durs = [max(0.0, float(c['duration'])) for c in v1_clips]
     if not durs:
@@ -245,6 +250,7 @@ def _analyze_pacing_qc(v1_clips):
             'duration_cv': 0.0,
             'micro_cuts_under_0_25s': 0,
             'long_holds_over_6s': 0,
+            'rhythm_monotony_warning': False,
             'notes': [],
         }
     mean_d = sum(durs) / len(durs)
@@ -252,9 +258,17 @@ def _analyze_pacing_qc(v1_clips):
     cv = (var_d ** 0.5) / mean_d if mean_d > 1e-6 else 0.0
     micro = sum(1 for d in durs if d < 0.25)
     holds = sum(1 for d in durs if d > 6.0)
+    has_accents = any(
+        c.get(k) for c in v1_clips for k in ('camera_motion', 'shader_fx', 'transition')
+    ) or any(abs(float(c.get('speed', 1.0)) - 1.0) > 1e-3 for c in v1_clips)
+    if isinstance(plan, dict) and plan.get('overlays'):
+        has_accents = True
+    monotony = bool(len(durs) >= 5 and cv < 0.08 and not has_accents)
     notes = []
     if len(durs) >= 6 and cv < 0.08:
         notes.append('uniform_metronome_cadence_consider_variation')
+    if monotony:
+        notes.append('rhythm_monotony_uniform_cuts_without_accents')
     if micro > 0:
         notes.append(f'{micro}_micro_cut_under_250ms')
     if holds > 0:
@@ -267,6 +281,7 @@ def _analyze_pacing_qc(v1_clips):
         'duration_cv': round(cv, 3),
         'micro_cuts_under_0_25s': micro,
         'long_holds_over_6s': holds,
+        'rhythm_monotony_warning': monotony,
         'notes': notes,
     }
 
@@ -1482,11 +1497,22 @@ def run_audit(args):
         lb, ab, bb = fb['oklab_mean']
         oklab_deltas.append(round(((la - lb) ** 2 + (aa - ab) ** 2 + (ba - bb) ** 2) ** 0.5, 4))
 
+    def _med(vals):
+        s = sorted(vals)
+        return round(s[len(s) // 2], 1) if s else 0.0
+
+    scope_summary = {
+        'median_p05': _med([m['luma_p05'] for m in frame_metrics]),
+        'median_p50': _med([m['luma_p50'] for m in frame_metrics]),
+        'median_p95': _med([m['luma_p95'] for m in frame_metrics]),
+        'low_contrast_frames': sum(1 for m in frame_metrics if m.get('luma_dynamic_range', 255.0) < 42.0),
+    }
     visual_qc = {
         'sampled_frames': len(frame_metrics),
         'max_highlight_clip_ratio': round(max((m['highlight_clip_ratio'] for m in frame_metrics), default=0.0), 4),
         'max_near_black_ratio': round(max((m['near_black_ratio'] for m in frame_metrics), default=0.0), 4),
         'max_adjacent_oklab_delta': round(max(oklab_deltas, default=0.0), 4),
+        'scope_summary': scope_summary,
         'blowout_frames': blowout_frames,
         'black_frames': black_frames,
         'flat_frames': flat_frames,
@@ -1494,7 +1520,7 @@ def run_audit(args):
         'pass_qc': not (blowout_frames or black_frames or font_glyphs['missing']),
         'warnings': vqc_warnings,
     }
-    pacing_qc = _analyze_pacing_qc(v1_clips)
+    pacing_qc = _analyze_pacing_qc(v1_clips, plan)
     connection_qc = _analyze_connection_qc(plan, v1_clips, (motion_qc or {}).get('cut_continuity'))
     attention_reasons.extend(connection_qc['warnings'])
     caption_qc = _analyze_caption_qc(plan)

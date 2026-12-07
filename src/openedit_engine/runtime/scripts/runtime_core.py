@@ -357,6 +357,7 @@ def _validate_grading(grade, label):
     if not isinstance(grade, dict) or not grade:
         raise ValueError(f'{label}.grading must be a non-empty object')
     allowed = {
+        'preset',
         'exposure', 'contrast', 'saturation', 'creative_sat', 'highlights', 'shadows',
         'whites', 'blacks', 'temperature', 'tint', 'vibrance', 'sharpness', 'sharpen',
         'faded_film', 'look_intensity', 'vignette', 'vignette_midpoint',
@@ -366,6 +367,14 @@ def _validate_grading(grade, label):
         'input_lut', 'lut', 'look', 'local_circle',
     }
     fields(grade, allowed, f'{label}.grading')
+    if 'preset' in grade:
+        valid_presets = {
+            'tone_first_bw_audit', 'sunset_warm', 'depressed_yellow_green',
+            'high_key_dreamy', 'idol_stage_rosy',
+        }
+        p_name = check_text(grade['preset'], f'{label}.grading.preset', 64)
+        if p_name not in valid_presets:
+            raise ValueError(f'{label}.grading.preset must be one of {sorted(valid_presets)}, got {p_name!r}')
     scalar_ranges = {
         'exposure': (-5.0, 5.0),
         'contrast': (-100.0, 100.0),

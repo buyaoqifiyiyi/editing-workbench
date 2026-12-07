@@ -517,7 +517,7 @@ class OpenEngineTests(unittest.TestCase):
                 'whip_transition', 'velocity_cut', 'impact_punch', 'parallax_3d_scene',
                 'hero_ring_cutout', 'editorial_card', 'frosted_glass_tag',
                 'portal_mirror_composite', 'ghost_clone_echo', 'match_cut_mask_wipe',
-                'kinetic_text', 'line_draw',
+                'kinetic_text', 'line_draw', 'zone_matte_motion', 'fancy_callout',
             },
         )
         sample_specs = [

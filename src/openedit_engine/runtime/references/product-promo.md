@@ -51,7 +51,7 @@
 ## 五、奢品书法排版、商业旁白与字幕红线
 
 1. **亮底反相与避让禁区**：白大理石/亮背景产品卡**禁用左上角暗色圆角黑框**，改用深色字口轮廓+柔影；手写书法（`font_path` 行楷 + `overlays[].fonts` 中宋 + 朱印）及所有叠层严格避让主产品/瓶盖（如 `y <= 255px`）、斜向炫光束与底部字幕区（`y >= 910px`），年份短语如 `2027羊年` 紧排不换行不加空格。
-2. **高奢旁白锁声线与全片语速一致性**：长多品广告可用参考声线锚点锁全片稳定低音；**必须逐句审计字速（`字/秒`，`atempo <= 1.15`）保持全片平稳**，严禁给孤立段落单加“语速略快”。
+2. **高奢旁白锁声线与全片语速一致性**：**严禁使用本机机械 TTS（Edge TTS / Piper）合成商业旁白**；优先真人录音或高表现力语音渠道（如 `LibTV` `synthesize_speech`），保持 `1.0x` 自然语速并按段落与切点编排真实断句和呼吸气口；长多品广告可用参考声线锚点锁全片稳定低音；**必须逐句审计字速（`字/秒`，`atempo <= 1.15`）保持全片平稳**，严禁给孤立段落单加“语速略快”。
 3. **商业电影字幕硬门禁**：默认配齐居中纯白+微黑描边+投影无黑框底部 `captions[]`，运行 **`captions --strip-trailing-periods`** 清光全部句末「。」；交付前由 **`audit`** 内的 **`caption_qc`** 自动拦截图形字幕整帧四舍五入碰撞、残留句末「。」与语速突变。
 
 ---
@@ -60,7 +60,7 @@
 
 | 阶段 | 工具链与关键参数 | 必过验证 |
 |---|---|---|
-| **1. 拉片与音频** | `reference --detector pyscenedetect` → `stock` / `sfx-search` + `separate` + `music-structure` | 四分位 CPM 有呼吸波浪；禁合成怪音 |
+| **1. 策划、拉片与音频** | `LibTV` Skill + Agent（`autoGenerate: false` 0 积分免费策划，结合实情独立改编、禁照搬）→ `reference --detector pyscenedetect` → `stock`/`sfx-search` + 真人/`LibTV` 高表现力配音（禁本机机械 TTS）+ `separate` + `music-structure` | 四分位 CPM 有呼吸波浪；禁合成怪音与机械配音 |
 | **2. 生图与 AI/3D** | 中文包装高字准 2K 生图（拼 `text_crops_qa.jpg`）→ `gflow` / `colab-sr`（只超分无字原片）→ `colab-3d` | `1:1` 汉字 0 错；尾帧密集表无穿帮；Colab 停机归零 |
 | **3. 合成与字幕** | `shader-fx` / `velocity_cut` / `HyperFrames`（`100px` 网格校准）+ `captions --strip-trailing-periods` + `audio-master --preset streaming_aac` | `npx hyperframes check` 0 错；`-14 LUFS / <= -1.8 dBTP` |
 | **4. 审计交付** | `validate` → `build --preview-times ... --export ...` → `audit --contact-sheet --visual-qc --motion-review` | `caption_qc` / `motion_qc` / `ffmpeg -xerror` 全绿；双版成品/无 BGM/干声按需齐交 |

@@ -55,7 +55,7 @@ openedit build --plan '<项目>\edit-plan.json' --out '<项目>\build-v1' --prev
 
 1. **两阶段真相源**：粗剪改 `edit-plan.json` 重跑 `build`；一旦进精修或手工改过 `.fcproj`，严禁再全量 `build` 覆盖，只用 `timeline` / `caption_review` / `craft_session` 做增量修订。
 2. **零漂移修订与自检**：换画不改节奏优先 `clip.replaceFromBin` / `clip.replaceFromSourceMatchFrame`，调内画面用 `timeline.slip`，微调切点用 `timeline.roll`，删插用 `sequence.cutRange` / `liftRange`。先 `openedit timeline --project 原版.fcproj` 读 `revision`，提交 `--edits 修改.json --out 新目录` 后立刻核对回执 `diff`（`timeline_drift`、`tracks_unchanged`），漂移即 `timeline --undo` 回退。
-3. **会话交互与配音**：逐句核对字幕用 `caption_review` / `caption-export`；边看图边剪用 MCP `craft_session`（`open → call → render_frame → close`）；离线旁白用 `voiceover`。
+3. **会话交互与配音**：逐句核对字幕用 `caption_review` / `caption-export`；边看图边剪用 MCP `craft_session`（`open → call → render_frame → close`）；仅无声占位或离线粗剪测时长时可用 `voiceover`，**正式成片严禁使用本机机械 TTS（Edge TTS / Piper）冒充情绪旁白**，须采用真人录音或高表现力配音（如 `LibTV` `synthesize_speech`）并编排自然断句与呼吸气口。
 
 ## 按需查阅 FC / EC 原生进阶命令
 

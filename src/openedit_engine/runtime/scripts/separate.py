@@ -137,6 +137,66 @@ def digest(path):
     return file_hash.sha256(path).upper()
 
 
+def _extract_surround_center(source, out, source_info, *, stems='pair'):
+    """Lossless surround Center-channel dialogue extraction (5.1/7.1) without AI re-synthesis."""
+    ffmpeg = editor.tool('ffmpeg')
+    ch = int(source_info.get('channels') or 0)
+    if ch < 6:
+        raise ValueError(f'Surround center extraction requires >=6 channels (5.1/7.1), got {ch}')
+    out.mkdir(parents=True)
+    vocals_wav = out / 'vocals.wav'
+    acc_wav = out / 'accompaniment.wav'
+    # ITU/FFmpeg 5.1/7.1 layout order: c0=FL, c1=FR, c2=FC (center dialogue), c3=LFE, c4=BL/SL, c5=BR/SR
+    if ch >= 8:
+        acc_pan = 'pan=stereo|c0=0.65*c0+0.45*c4+0.35*c6+0.30*c3|c1=0.65*c1+0.45*c5+0.35*c7+0.30*c3'
+    else:
+        acc_pan = 'pan=stereo|c0=0.70*c0+0.50*c4+0.35*c3|c1=0.70*c1+0.50*c5+0.35*c3'
+    editor.run([
+        ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+        '-i', str(source), '-vn', '-af', 'pan=stereo|c0=c2|c1=c2',
+        '-ar', str(RATE), '-ac', str(CHANNELS), '-c:a', 'pcm_s16le', str(vocals_wav),
+    ], timeout=600)
+    editor.run([
+        ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+        '-i', str(source), '-vn', '-af', acc_pan,
+        '-ar', str(RATE), '-ac', str(CHANNELS), '-c:a', 'pcm_s16le', str(acc_wav),
+    ], timeout=600)
+    if stems == 'all':
+        for idx, sname in ((0, 'fl'), (1, 'fr'), (2, 'fc'), (3, 'lfe'), (4, 'sl'), (5, 'sr')):
+            editor.run([
+                ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+                '-i', str(source), '-vn', '-af', f'pan=stereo|c0=c{idx}|c1=c{idx}',
+                '-ar', str(RATE), '-ac', str(CHANNELS), '-c:a', 'pcm_s16le', str(out / f'stem-{sname}.wav'),
+            ], timeout=600)
+
+    def _wav_rms(path):
+        with wave.open(str(path), 'rb') as h:
+            raw = np.frombuffer(h.readframes(h.getnframes()), dtype='<i2').astype(np.float64) / 32768.0
+        return float(np.sqrt(np.mean(raw ** 2))) if raw.size else 0.0, int(raw.size // CHANNELS)
+
+    v_rms, n_samples = _wav_rms(vocals_wav)
+    a_rms, _ = _wav_rms(acc_wav)
+    report = {
+        'status': 'passed',
+        'strategy': 'surround-center',
+        'input': str(source),
+        'out': str(out),
+        'source_channels': ch,
+        'source_layout': source_info.get('channel_layout'),
+        'sample_rate': RATE,
+        'channels': CHANNELS,
+        'samples': n_samples,
+        'seconds': round(n_samples / RATE, 3),
+        'stem_rms': {'vocals': round(v_rms, 5), 'accompaniment': round(a_rms, 5)},
+        'files': {path.name: path.stat().st_size for path in sorted(out.glob('*.wav'))},
+        'boundaries': [
+            'Extracted discrete Center (FC) dialogue and non-Center M&E bed directly from surround channels without Demucs re-synthesis.',
+        ],
+    }
+    (out / 'separation.json').write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding='utf-8')
+    return report
+
+
 def run_separation(args):
     source = Path(os.path.expanduser(os.path.expandvars(args.input)))
     if not source.is_file():
@@ -146,6 +206,14 @@ def run_separation(args):
         raise ValueError(f'Output directory already exists; build a new named version: {out}')
     if not 0.0 <= args.overlap < 0.5:
         raise ValueError('--overlap must be in [0, 0.5): the window needs more than half a segment')
+
+    strategy = getattr(args, 'strategy', 'auto')
+    source_info = editor.probe(source)
+    if not source_info.get('has_audio'):
+        raise ValueError(f'{source.name} has no audio stream')
+    src_ch = int(source_info.get('channels') or 0)
+    if strategy == 'surround-center' or (strategy == 'auto' and src_ch >= 6):
+        return _extract_surround_center(source, out, source_info, stems=args.stems)
 
     model = model_path(args.model)
     session, segment, providers = session_for(
@@ -168,6 +236,7 @@ def run_separation(args):
     mix_norm = float(np.linalg.norm(mix.ravel()))
     report = {
         'status': 'passed',
+        'strategy': 'demucs',
         'input': str(source),
         'out': str(out),
         'model': {'path': str(model), 'bytes': model.stat().st_size, 'sha256': digest(model),
@@ -208,6 +277,8 @@ def main(argv=None):
     parser.add_argument('--stems', default='pair', choices=('pair', 'all'),
                         help="'pair' writes vocals + accompaniment, 'all' adds the four raw stems")
     parser.add_argument('--overlap', type=float, default=0.25, help='chunk overlap fraction, default 0.25')
+    parser.add_argument('--strategy', choices=('auto', 'surround-center', 'demucs'), default='auto',
+                        help='auto uses lossless Center-channel extraction on 5.1/7.1 surround else Demucs ONNX')
     parser.add_argument('--device', choices=('cpu', 'cuda', 'auto'), default='cpu', help='Execution device (default cpu)')
     parser.add_argument('--gpu', action='store_true', help='Prefer CUDA/DirectML ORT provider when available')
     parser.add_argument('--verbose', action='store_true', help='chunk progress on stderr')

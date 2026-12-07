@@ -33,6 +33,8 @@ RECIPES = (
     'spotlight_reveal',
     'candlestick_chart',
     'editorial_collage_card',
+    'spatial_lyrics_3d',
+    'chat_dialogue_stage',
 )
 
 STYLE_THEMES = {
@@ -970,6 +972,84 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'ink_color': _check_hex(p.get('ink_color'), f'{label}.params.ink_color', '#111827'),
             'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=100.0),
             'stop_motion_fps': _check_int(p.get('stop_motion_fps'), f'{label}.params.stop_motion_fps', 6, 24, default=12),
+        }
+
+    if recipe == 'spatial_lyrics_3d':
+        allowed = {
+            'theme', 'lines', 'accent_color', 'text_color', 'bg_color',
+            'bg_opacity', 'star_count', 'camera_fov', 'font_size',
+        }
+        unknown = set(p) - allowed
+        if unknown:
+            raise ValueError(f'{label}.params unsupported fields for spatial_lyrics_3d: {sorted(unknown)}')
+        lines_raw = p.get('lines')
+        if not isinstance(lines_raw, list) or not (2 <= len(lines_raw) <= 10):
+            raise ValueError(f'{label}.params.lines must contain 2..10 items')
+        lines = []
+        for idx, item in enumerate(lines_raw):
+            if not isinstance(item, dict):
+                raise ValueError(f'{label}.params.lines[{idx}] must be an object')
+            l_unk = set(item) - {'text', 'time', 'x', 'y', 'z', 'accent'}
+            if l_unk:
+                raise ValueError(f'{label}.params.lines[{idx}] unsupported fields: {sorted(l_unk)}')
+            txt = _check_text(item.get('text'), f'{label}.params.lines[{idx}].text', 80, required=True)
+            lines.append({
+                'text': txt,
+                'time': _check_num(item.get('time'), f'{label}.params.lines[{idx}].time', 0.0, 3600.0, default=None),
+                'x': _check_num(item.get('x'), f'{label}.params.lines[{idx}].x', -1200.0, 1200.0, default=None),
+                'y': _check_num(item.get('y'), f'{label}.params.lines[{idx}].y', -900.0, 900.0, default=None),
+                'z': _check_num(item.get('z'), f'{label}.params.lines[{idx}].z', -3200.0, 400.0, default=None),
+                'accent': _check_bool(item.get('accent'), f'{label}.params.lines[{idx}].accent', default=False),
+            })
+        return {
+            'theme': theme_name,
+            'lines': lines,
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#38BDF8')),
+            'text_color': _check_hex(p.get('text_color'), f'{label}.params.text_color', '#FFFFFF'),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', '#050811'),
+            'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=0.0),
+            'star_count': _check_int(p.get('star_count'), f'{label}.params.star_count', 0, 120, default=56),
+            'camera_fov': _check_num(p.get('camera_fov'), f'{label}.params.camera_fov', 500.0, 2000.0, default=920.0),
+            'font_size': _check_num(p.get('font_size'), f'{label}.params.font_size', 36.0, 260.0, default=None),
+        }
+
+    if recipe == 'chat_dialogue_stage':
+        allowed = {
+            'theme', 'contact_name', 'messages', 'banner_title', 'banner_body',
+            'bubble_left_bg', 'bubble_right_bg', 'bg_color', 'bg_opacity', 'zoom_scale',
+        }
+        unknown = set(p) - allowed
+        if unknown:
+            raise ValueError(f'{label}.params unsupported fields for chat_dialogue_stage: {sorted(unknown)}')
+        msgs_raw = p.get('messages')
+        if not isinstance(msgs_raw, list) or not (2 <= len(msgs_raw) <= 6):
+            raise ValueError(f'{label}.params.messages must contain 2..6 items')
+        msgs = []
+        for idx, m in enumerate(msgs_raw):
+            if not isinstance(m, dict):
+                raise ValueError(f'{label}.params.messages[{idx}] must be an object')
+            m_unk = set(m) - {'side', 'text', 'time'}
+            if m_unk:
+                raise ValueError(f'{label}.params.messages[{idx}] unsupported fields: {sorted(m_unk)}')
+            side = str(m.get('side', 'left' if idx % 2 == 0 else 'right'))
+            if side not in ('left', 'right'):
+                raise ValueError(f'{label}.params.messages[{idx}].side must be left or right')
+            msgs.append({
+                'side': side,
+                'text': _check_text(m.get('text'), f'{label}.params.messages[{idx}].text', 120, required=True),
+                'time': _check_num(m.get('time'), f'{label}.params.messages[{idx}].time', 0.0, 3600.0, default=None),
+            })
+        return {
+            'theme': theme_name,
+            'contact_name': _check_text(p.get('contact_name'), f'{label}.params.contact_name', 40, default='联系人'),
+            'messages': msgs,
+            'banner_title': _check_text(p.get('banner_title'), f'{label}.params.banner_title', 48, default=''),
+            'banner_body': _check_text(p.get('banner_body'), f'{label}.params.banner_body', 96, default=''),
+            'bubble_left_bg': _check_hex(p.get('bubble_left_bg'), f'{label}.params.bubble_left_bg', '#FFFFFF'),
+            'bubble_right_bg': _check_hex(p.get('bubble_right_bg'), f'{label}.params.bubble_right_bg', '#2563EB'),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', '#0B1120'),
+            'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=92.0),
+            'zoom_scale': _check_num(p.get('zoom_scale'), f'{label}.params.zoom_scale', 1.15, 1.85, default=1.42),
         }
 
     raise ValueError(f'Unsupported HyperFrames recipe: {recipe}')
@@ -3663,6 +3743,371 @@ def _render_editorial_collage_card(p, *, lw, lh, portrait, duration, asset_urls)
 """
 
 
+def _chained_camera_js():
+    """Shared additive chained-null 3D camera evaluator (overlapping moves eliminate kinks)."""
+    return """
+      function evalChainedCamera(moves, t) {
+        let x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0;
+        for (const mv of moves) {
+          const span = Math.max(0.05, mv.duration || 0.5);
+          const u = Math.max(0.0, Math.min(1.0, (t - mv.start) / span));
+          if (u <= 0) continue;
+          const e = 1.0 - Math.pow(1.0 - u, 3.6);
+          x += (mv.dx || 0) * e;
+          y += (mv.dy || 0) * e;
+          z += (mv.dz || 0) * e;
+          rx += (mv.rx || 0) * e;
+          ry += (mv.ry || 0) * e;
+          rz += (mv.rz || 0) * e;
+        }
+        return { x, y, z, rx, ry, rz };
+      }
+    """
+
+
+def _render_spatial_lyrics_3d_card(p, *, lw, lh, portrait, duration):
+    bg_rgba = _hex_to_rgba_css(p['bg_color'], p['bg_opacity'])
+    accent = p['accent_color']
+    text_col = p['text_color']
+    n = len(p['lines'])
+    font_sz = int(round(p['font_size'] or (86 if portrait else 108)))
+    step_t = max(0.32, (duration * 0.82) / max(n, 1))
+
+    nodes = []
+    for i, item in enumerate(p['lines']):
+        t_i = item['time'] if item['time'] is not None else round(0.12 + i * step_t, 4)
+        wx = item['x'] if item['x'] is not None else ((i % 2 * 2 - 1) * (130 if portrait else 210) if i > 0 else 0.0)
+        wy = item['y'] if item['y'] is not None else (((i % 3) - 1) * 95.0 if i > 0 else 0.0)
+        wz = item['z'] if item['z'] is not None else float(-220 * i)
+        nodes.append({
+            'text': item['text'],
+            'time': t_i,
+            'x': wx,
+            'y': wy,
+            'z': wz,
+            'accent': bool(item.get('accent')),
+        })
+
+    moves = []
+    prev_x, prev_y, prev_z = 0.0, 0.0, 0.0
+    for i, nd in enumerate(nodes):
+        tx, ty, tz = nd['x'], nd['y'], nd['z'] + 80.0
+        lead = 0.08 if i > 0 else 0.0
+        mv_start = max(0.0, nd['time'] - lead)
+        mv_dur = max(0.36, step_t * 1.18)
+        moves.append({
+            'start': round(mv_start, 4),
+            'duration': round(mv_dur, 4),
+            'dx': round(tx - prev_x, 2),
+            'dy': round(ty - prev_y, 2),
+            'dz': round(tz - prev_z, 2),
+            'ry': round(((i % 2) * 2 - 1) * 4.5, 2),
+            'rz': round(((i % 3) - 1) * 1.8, 2),
+        })
+        prev_x, prev_y, prev_z = tx, ty, tz
+
+    stars = []
+    for k in range(p['star_count']):
+        seed = (k + 1) * 2654435761
+        sx = ((seed % 1000) / 1000.0 - 0.5) * lw * 1.8
+        sy = (((seed // 1000) % 1000) / 1000.0 - 0.5) * lh * 1.8
+        sz = -(((seed // 1000000) % 1000) / 1000.0) * 2400.0 - 80.0
+        sz_px = 4.0 + ((k * 7) % 10)
+        stars.append({'x': round(sx, 1), 'y': round(sy, 1), 'z': round(sz, 1), 'size': sz_px})
+
+    nodes_html = []
+    for i, nd in enumerate(nodes):
+        col = accent if nd['accent'] else text_col
+        nodes_html.append(
+            f'<div class="lyric-node" id="lyric-{i}" '
+            f'style="color:{col}; font-size:{font_sz}px;">'
+            f'{html_lib.escape(nd["text"])}</div>'
+        )
+
+    cfg = {
+        'duration': duration, 'lw': lw, 'lh': lh, 'fov': p['camera_fov'],
+        'nodes': nodes, 'moves': moves, 'stars': stars,
+    }
+    return f"""<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <script src="vendor/gsap.min.js"></script>
+    <style>
+      @font-face {{
+        font-family: "OpenEditCJK";
+        src: url("vendor/cjk.ttf") format("truetype");
+        font-weight: 100 900;
+      }}
+      * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+      html, body {{
+        width: {lw}px; height: {lh}px; overflow: hidden;
+        background: transparent; font-family: "OpenEditCJK", sans-serif;
+      }}
+      #card-root {{
+        position: relative; width: {lw}px; height: {lh}px;
+        background: {bg_rgba}; perspective: {p['camera_fov']}px;
+        overflow: hidden;
+      }}
+      #star-canvas {{
+        position: absolute; inset: 0; width: {lw}px; height: {lh}px; pointer-events: none;
+      }}
+      #cam-world {{
+        position: absolute; left: 50%; top: 50%;
+        width: 0; height: 0; transform-style: preserve-3d;
+      }}
+      .lyric-node {{
+        position: absolute; left: 0; top: 0;
+        transform-style: preserve-3d; white-space: nowrap;
+        font-weight: 900; letter-spacing: 0.03em;
+        text-shadow: 0 10px 28px rgba(0, 0, 0, 0.72), 0 0 22px rgba(255, 255, 255, 0.35);
+      }}
+    </style>
+  </head>
+  <body>
+    <div id="card-root" data-composition-id="spatial_lyrics_3d" data-start="0" data-duration="{duration}" data-width="{lw}" data-height="{lh}">
+      <canvas id="star-canvas" width="{lw}" height="{lh}"></canvas>
+      <div id="cam-world">{''.join(nodes_html)}</div>
+    </div>
+    <script>
+      {_chained_camera_js()}
+      const cfg = {json.dumps(cfg, ensure_ascii=False)};
+      const rootEl = document.getElementById("card-root");
+      const worldEl = document.getElementById("cam-world");
+      const starCanvas = document.getElementById("star-canvas");
+      const sctx = starCanvas.getContext("2d");
+      const lyricEls = cfg.nodes.map((_, i) => document.getElementById("lyric-" + i));
+
+      function drawStars(cam) {{
+        sctx.clearRect(0, 0, cfg.lw, cfg.lh);
+        const cx = cfg.lw * 0.5, cy = cfg.lh * 0.5;
+        for (const s of cfg.stars) {{
+          const dz = cfg.fov - (s.z - cam.z);
+          if (dz < 60) continue;
+          const sc = cfg.fov / dz;
+          const px = cx + (s.x - cam.x) * sc;
+          const py = cy + (s.y - cam.y) * sc;
+          if (px < -40 || px > cfg.lw + 40 || py < -40 || py > cfg.lh + 40) continue;
+          const r = Math.max(1.2, s.size * sc);
+          sctx.save();
+          sctx.translate(px, py);
+          sctx.fillStyle = "rgba(255, 255, 255, 0.78)";
+          sctx.beginPath();
+          sctx.moveTo(0, -r); sctx.lineTo(r * 0.28, -r * 0.28);
+          sctx.lineTo(r, 0); sctx.lineTo(r * 0.28, r * 0.28);
+          sctx.lineTo(0, r); sctx.lineTo(-r * 0.28, r * 0.28);
+          sctx.lineTo(-r, 0); sctx.lineTo(-r * 0.28, -r * 0.28);
+          sctx.closePath(); sctx.fill();
+          sctx.restore();
+        }}
+      }}
+
+      function renderProgress(p) {{
+        const t = p * cfg.duration;
+        const fadeOut = p > 0.90 ? Math.max(0.0, 1.0 - (p - 0.90) / 0.10) : 1.0;
+        rootEl.style.opacity = String(fadeOut.toFixed(3));
+        const cam = evalChainedCamera(cfg.moves, t);
+        worldEl.style.transform =
+          `rotateZ(${{(-cam.rz).toFixed(2)}}deg) rotateY(${{(-cam.ry).toFixed(2)}}deg) ` +
+          `translate3d(${{(-cam.x).toFixed(1)}}px, ${{(-cam.y).toFixed(1)}}px, ${{(-cam.z).toFixed(1)}}px)`;
+        drawStars(cam);
+
+        for (let i = 0; i < cfg.nodes.length; i++) {{
+          const nd = cfg.nodes[i];
+          const dt = t - nd.time;
+          const u = Math.max(0.0, Math.min(1.0, dt / 0.28));
+          const pop = dt < 0 ? 0.0 : (1.0 - Math.pow(1.0 - u, 3.0));
+          const sc = 0.72 + 0.28 * pop;
+          lyricEls[i].style.opacity = String(pop.toFixed(3));
+          lyricEls[i].style.transform =
+            `translate3d(${{nd.x}}px, ${{nd.y}}px, ${{nd.z}}px) translate(-50%, -50%) scale(${{sc.toFixed(3)}})`;
+        }}
+      }}
+
+      const state = {{ progress: 0 }};
+      const tl = gsap.timeline({{ paused: true }});
+      tl.to(state, {{ progress: 1, duration: cfg.duration, ease: "none", onUpdate: () => renderProgress(state.progress) }}, 0);
+      renderProgress(0);
+      window.__timelines = window.__timelines || {{}};
+      window.__timelines["spatial_lyrics_3d"] = tl;
+    </script>
+  </body>
+</html>
+"""
+
+
+def _render_chat_dialogue_stage_card(p, *, lw, lh, portrait, duration):
+    bg_rgba = _hex_to_rgba_css(p['bg_color'], p['bg_opacity'])
+    has_banner = bool(p['banner_title'])
+    n = len(p['messages'])
+    end_msg_frac = 0.72 if has_banner else 0.88
+    step_t = max(0.35, (duration * end_msg_frac) / max(n, 1))
+    card_w = min(lw - 72, 760 if portrait else 880)
+    card_h = min(lh - 80, 1280 if portrait else 860)
+    pad_top = 104
+    row_h = max(92, min(140, (card_h - pad_top - 48) // max(n, 1)))
+
+    msgs = []
+    for i, m in enumerate(p['messages']):
+        t_i = m['time'] if m['time'] is not None else round(0.10 + i * step_t, 4)
+        cy = pad_top + i * row_h + row_h * 0.5
+        cx = (card_w * 0.34) if m['side'] == 'left' else (card_w * 0.66)
+        msgs.append({
+            'side': m['side'], 'text': m['text'], 'time': t_i,
+            'cx': round(cx, 1), 'cy': round(cy, 1),
+        })
+
+    # Chained additive camera: zoom & pan onto each bubble, then pull back to 1.0 for banner / overview
+    zoom = p['zoom_scale']
+    z_dz = round((zoom - 1.0) * 420.0, 1)
+    moves = []
+    px, py, pz = card_w * 0.5, card_h * 0.5, 0.0
+    for i, m in enumerate(msgs):
+        lead = 0.08 if i > 0 else 0.0
+        moves.append({
+            'start': round(max(0.0, m['time'] - lead), 4),
+            'duration': round(max(0.34, step_t * 0.92), 4),
+            'dx': round(m['cx'] - px, 1),
+            'dy': round(m['cy'] - py, 1),
+            'dz': round(z_dz - pz, 1),
+        })
+        px, py, pz = m['cx'], m['cy'], z_dz
+    pull_t = round(duration * (0.74 if has_banner else 0.86), 4)
+    moves.append({
+        'start': pull_t,
+        'duration': round(max(0.30, duration - pull_t - 0.10), 4),
+        'dx': round(card_w * 0.5 - px, 1),
+        'dy': round(card_h * 0.5 - py, 1),
+        'dz': round(-pz, 1),
+    })
+
+    rows_html = []
+    for i, m in enumerate(msgs):
+        is_left = m['side'] == 'left'
+        cls = 'bubble left' if is_left else 'bubble right'
+        bg = p['bubble_left_bg'] if is_left else p['bubble_right_bg']
+        fg = '#0F172A' if is_left else '#FFFFFF'
+        orig = 'bottom left' if is_left else 'bottom right'
+        rows_html.append(
+            f'<div class="msg-row {"row-left" if is_left else "row-right"}" style="height:{row_h}px;">'
+            f'<div class="{cls}" id="msg-{i}" style="background:{bg}; color:{fg}; transform-origin:{orig};">'
+            f'{html_lib.escape(m["text"])}</div></div>'
+        )
+
+    banner_html = ''
+    if has_banner:
+        banner_html = (
+            f'<div class="top-banner" id="top-banner">'
+            f'<div class="bn-title">{html_lib.escape(p["banner_title"])}</div>'
+            f'<div class="bn-body">{html_lib.escape(p["banner_body"] or "新消息提醒")}</div>'
+            f'</div>'
+        )
+
+    cfg = {
+        'duration': duration, 'card_w': card_w, 'card_h': card_h,
+        'msgs': msgs, 'moves': moves, 'has_banner': has_banner, 'pull_t': pull_t,
+    }
+    return f"""<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <script src="vendor/gsap.min.js"></script>
+    <style>
+      * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+      html, body {{
+        width: {lw}px; height: {lh}px; overflow: hidden;
+        background: transparent; font-family: "OpenEditCJK", sans-serif;
+      }}
+      #card-root {{
+        position: relative; width: {lw}px; height: {lh}px;
+        background: {bg_rgba}; perspective: 960px;
+        display: flex; align-items: center; justify-content: center; overflow: hidden;
+      }}
+      #phone-stage {{
+        position: relative; width: {card_w}px; height: {card_h}px;
+        background: #F1F5F9; border-radius: 36px; overflow: hidden;
+        box-shadow: 0 28px 60px rgba(0,0,0,0.45);
+        transform-style: preserve-3d;
+      }}
+      .header-bar {{
+        height: {pad_top}px; background: #E2E8F0; border-bottom: 2px solid #CBD5E1;
+        display: flex; align-items: center; justify-content: center;
+        font-size: 32px; font-weight: 800; color: #0F172A;
+      }}
+      .chat-body {{
+        padding: 18px 34px; display: flex; flex-direction: column;
+      }}
+      .msg-row {{ display: flex; align-items: center; width: 100%; }}
+      .row-left {{ justify-content: flex-start; }}
+      .row-right {{ justify-content: flex-end; }}
+      .bubble {{
+        max-width: 74%; padding: 18px 26px; border-radius: 22px;
+        font-size: 28px; font-weight: 700; line-height: 1.35;
+        box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12);
+      }}
+      .top-banner {{
+        position: absolute; left: 26px; right: 26px; top: 20px;
+        padding: 18px 24px; border-radius: 20px; background: #0F172A; color: #F8FAFC;
+        box-shadow: 0 18px 36px rgba(0, 0, 0, 0.36); z-index: 5;
+      }}
+      .bn-title {{ font-size: 22px; font-weight: 800; color: #38BDF8; }}
+      .bn-body {{ font-size: 24px; font-weight: 600; margin-top: 4px; color: #FFFFFF; }}
+    </style>
+  </head>
+  <body>
+    <div id="card-root" data-composition-id="chat_dialogue_stage" data-start="0" data-duration="{duration}" data-width="{lw}" data-height="{lh}">
+      <div id="phone-stage">
+        <div class="header-bar">{html_lib.escape(p['contact_name'])}</div>
+        <div class="chat-body">{''.join(rows_html)}</div>
+        {banner_html}
+      </div>
+    </div>
+    <script>
+      {_chained_camera_js()}
+      const cfg = {json.dumps(cfg, ensure_ascii=False)};
+      const rootEl = document.getElementById("card-root");
+      const stageEl = document.getElementById("phone-stage");
+      const msgEls = cfg.msgs.map((_, i) => document.getElementById("msg-" + i));
+      const bannerEl = document.getElementById("top-banner");
+
+      function renderProgress(p) {{
+        const t = p * cfg.duration;
+        const fadeOut = p > 0.92 ? Math.max(0.0, 1.0 - (p - 0.92) / 0.08) : 1.0;
+        rootEl.style.opacity = String(fadeOut.toFixed(3));
+        const cam = evalChainedCamera(cfg.moves, t);
+        const cx = cfg.card_w * 0.5, cy = cfg.card_h * 0.5;
+        stageEl.style.transform =
+          `translate3d(${{(cx - cam.x).toFixed(1)}}px, ${{(cy - cam.y).toFixed(1)}}px, ${{cam.z.toFixed(1)}}px)`;
+
+        for (let i = 0; i < cfg.msgs.length; i++) {{
+          const m = cfg.msgs[i];
+          const dt = t - m.time;
+          const u = Math.max(0.0, Math.min(1.0, dt / 0.36));
+          const pop = dt < 0 ? 0.0 : (1.0 - Math.pow(1.0 - u, 3.4));
+          msgEls[i].style.opacity = String(pop.toFixed(3));
+          msgEls[i].style.transform = `scale(${{pop.toFixed(3)}})`;
+        }}
+        if (bannerEl) {{
+          const bu = Math.max(0.0, Math.min(1.0, (t - cfg.pull_t) / 0.32));
+          const ease = 1.0 - Math.pow(1.0 - bu, 3.0);
+          const ty = -180.0 * (1.0 - ease);
+          bannerEl.style.opacity = String(ease.toFixed(3));
+          bannerEl.style.transform = `translate3d(0, ${{ty.toFixed(1)}}px, 0)`;
+        }}
+      }}
+
+      const state = {{ progress: 0 }};
+      const tl = gsap.timeline({{ paused: true }});
+      tl.to(state, {{ progress: 1, duration: cfg.duration, ease: "none", onUpdate: () => renderProgress(state.progress) }}, 0);
+      renderProgress(0);
+      window.__timelines = window.__timelines || {{}};
+      window.__timelines["chat_dialogue_stage"] = tl;
+    </script>
+  </body>
+</html>
+"""
+
+
 def _build_recipe_files(recipe, params, *, width, height, fps, duration):
     scale, lw, lh, portrait = _logical_viewport(width, height)
     index_html = _shell_html(width, height, fps, duration, scale=scale, lw=lw, lh=lh, card_id=recipe)
@@ -3695,6 +4140,10 @@ def _build_recipe_files(recipe, params, *, width, height, fps, duration):
         card_html = _render_candlestick_chart_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration)
     elif recipe == 'editorial_collage_card':
         card_html = _render_editorial_collage_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration, asset_urls=asset_urls)
+    elif recipe == 'spatial_lyrics_3d':
+        card_html = _render_spatial_lyrics_3d_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration)
+    elif recipe == 'chat_dialogue_stage':
+        card_html = _render_chat_dialogue_stage_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration)
     else:
         raise ValueError(f'Unsupported HyperFrames recipe: {recipe}')
     return {'index.html': index_html, 'compositions/card.html': card_html}

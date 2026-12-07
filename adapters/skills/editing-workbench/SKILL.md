@@ -13,7 +13,7 @@ metadata:
 
 | 当前任务 | 执行路径 |
 |---|---|
-| 从零视频制作 / 少量图片起手做商业片、广告、宣传片（需策划+找材/Flow生镜+云端3D+后期全链路） | 先进入 [全链路视频制片模块](modules/production/GUIDE.md) 并读取引擎 `production`（预算门禁与预审先过，再分流进 `planning` 与 [开源剪辑执行模块](modules/openedit/GUIDE.md)） |
+| 从零视频制作 / 少量图片起手做商业片、广告、宣传片（需策划+找材/Flow生镜+云端3D+后期全链路） | 先进入 [全链路视频制片模块](modules/production/GUIDE.md) 并读取引擎 `production`（已接入 `LibTV` 时默认先选匹配片型 Skill + Agent 以 `autoGenerate: false` 0 积分免费策划，再结合实情独立判断改编、禁照搬；正式成片严禁自行用本机机械 TTS 合成旁白，优先真人或 `LibTV` 高表现力配音并留自然气口；预算门禁与预审过后再分流进 `planning` 与 [开源剪辑执行模块](modules/openedit/GUIDE.md)） |
 | 已有成片/实拍素材/脚本/参考剪辑或明确局部修改 | 先读引擎 `planning`（按分流表判断，每版同步设计剧情与剪辑、先看同款与检索知识、主动创造连接并作对照），局部修改保留已认可部分只动受影响范围，再读 [开源剪辑执行模块](modules/openedit/GUIDE.md) |
 | 多轨主剪辑、Lumetri 调色、重点词高亮与字幕、导出 | 由 **FilmCraft** 承接（`.fcproj` + `validate`/`layout-tracks`/`build`/`preview`/`export`/OTIO/FCPXML） |
 | 高级文字动画、图层样式、表达式、308 特效与透明叠层 | 由 **EffectCraft** 编译为锁定 `ProRes 4444 RGBA (.mov)` 透明叠加层合入主轨 |
