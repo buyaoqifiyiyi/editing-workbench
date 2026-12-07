@@ -47,6 +47,22 @@
 2. **外部云端服务（不随仓库同步，按需在新机单独接入/登录）**：`LibTV` MCP（推荐，从零制片用于 0 积分免费策划与高表现力配音）、`Google Flow (gflow)` / `Colab`（按需用于 AI 生镜、云端 3D 与 4K 超分）。
 3. **可选配套技能**：如需编写自定义 HyperFrames HTML 动效叠层，建议同时启用 `hyperframes` / `hyperframes-registry` 技能。
 
+#### macOS（Apple Silicon / Intel）一键安装
+
+Mac 端通过 `scripts/setup.sh` 自动安装 Python 3.12（可经 Homebrew 补齐）、FFmpeg、**FilmCraft / EffectCraft macOS Universal CLI**、RIFE macOS 版、离线 AI 权重与 HyperFrames（自动跳过 NVIDIA CUDA 依赖）：
+
+```bash
+chmod +x ./scripts/setup.sh
+
+# 标准完全体（推荐，约 2.9 GB）：含全套常用离线 AI + HyperFrames 动效（需 Node.js >=22.19 + Chrome/Edge）
+./scripts/setup.sh --tier full --install-copy --hf-mirror --sync-skill
+
+# 重型满血版（约 8.2 GB）：追加 PyTorch / MatAnyone 2 / Video Depth Anything / allin1
+./scripts/setup.sh --tier gpu-heavy --install-copy --hf-mirror --sync-skill
+```
+
+Mac 端本地 MCP 启动程序填 `~/OpenEditEngine/venv/bin/openedit-mcp` 展开后的完整路径（无参数）。首次在 Mac 实机安装后建议跑一遍 `~/OpenEditEngine/venv/bin/openedit doctor` 核验所有组件就绪。
+
 也可以在激活虚拟环境后单独调用内置 `openedit bootstrap` 分级安装器（`core` / `ai` / `full` / `gpu-heavy`）：
 
 ```powershell

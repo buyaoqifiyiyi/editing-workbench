@@ -318,6 +318,37 @@ class CraftReleaseInstallTests(unittest.TestCase):
         craft_activation.rollback(self.tools, self.state_path)
         self.assertEqual(self.active(), {app: str(path) for app, path in old.items()})
 
+    def test_macos_craft_archive_rife_url_and_torch_index(self):
+        with patch.object(bootstrap_tools.sys, 'platform', 'darwin'):
+            for app in ('filmcraft', 'effectcraft'):
+                entry = bootstrap_tools.CATALOG_BY_ID[app]
+                filename, digest = bootstrap_tools._craft_archive(entry)
+                self.assertEqual(filename, f"{app}-cli-{entry['version']}-macos-universal.zip")
+                self.assertEqual(digest, entry['portable_sha256']['macos-universal'])
+                self.assertEqual(len(digest), 64)
+            rife_url = bootstrap_tools._zip_bundle_url(bootstrap_tools.CATALOG_BY_ID['rife'])
+            self.assertTrue(rife_url.endswith('-macos.zip'))
+            self.assertEqual(bootstrap_tools._default_torch_index_url(), '')
+
+            assets = [
+                {'name': 'filmcraft-0.21.0-windows-x64-portable.zip'},
+                {'name': 'filmcraft-cli-0.21.0-macos-universal.zip'},
+                {'name': 'SHA256SUMS.txt'},
+            ]
+            with patch.object(upstream_guard.sys, 'platform', 'darwin'):
+                asset, sums = upstream_guard._select_portable_asset('filmcraft', '0.21.0', assets)
+            self.assertEqual(asset['name'], 'filmcraft-cli-0.21.0-macos-universal.zip')
+            self.assertEqual(sums['name'], 'SHA256SUMS.txt')
+
+    def test_jobs_and_omni_config_guard_wintypes_and_mono_font(self):
+        root = Path(__file__).resolve().parents[1]
+        for rel in ('src/openedit_engine/jobs.py', 'src/openedit_engine/runtime/scripts/omni_config.py'):
+            text = (root / rel).read_text(encoding='utf-8')
+            self.assertNotIn('from ctypes import wintypes', text)
+        import runtime_paths
+        mono = runtime_paths.discover_mono_font_file()
+        self.assertTrue(mono is None or Path(mono).is_file())
+
 
 if __name__ == '__main__':
     unittest.main()

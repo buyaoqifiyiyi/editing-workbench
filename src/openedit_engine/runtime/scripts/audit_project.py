@@ -621,8 +621,9 @@ def _build_contact_sheet(export_path, v1_clips, total_dur, sheet_frames, out_pat
         (16, 18, 24),
     )
     draw = ImageDraw.Draw(canvas)
+    mono_font = runtime_paths.discover_mono_font_file()
     try:
-        font = ImageFont.truetype('C:/Windows/Fonts/consola.ttf', 13)
+        font = ImageFont.truetype(str(mono_font), 13) if mono_font else ImageFont.load_default()
     except Exception:
         font = ImageFont.load_default()
 
@@ -801,9 +802,10 @@ def _build_per_second_review_sheets(export_path, total_dur, out_dir, review_fps=
     canvas_w = cols * (tile_w + pad) + pad
     canvas_h = banner_h + rows * (tile_h + header_h + pad) + pad
 
+    mono_font = runtime_paths.discover_mono_font_file()
     try:
-        pil_font = ImageFont.truetype('C:/Windows/Fonts/consola.ttf', 13)
-        banner_font = ImageFont.truetype('C:/Windows/Fonts/consola.ttf', 14)
+        pil_font = ImageFont.truetype(str(mono_font), 13) if mono_font else ImageFont.load_default()
+        banner_font = ImageFont.truetype(str(mono_font), 14) if mono_font else pil_font
     except Exception:
         pil_font = ImageFont.load_default()
         banner_font = pil_font
@@ -905,8 +907,8 @@ def _build_motion_review_artifacts(export_path, v1_clips, total_dur, out_dir, ha
     review_mp4 = out_dir / 'motion_review.mp4'
 
     vf_parts = [f'fps={review_fps:g}', 'scale=640:360:force_original_aspect_ratio=decrease', 'pad=640:360:(ow-iw)/2:(oh-ih)/2']
-    font_file = Path('C:/Windows/Fonts/consola.ttf')
-    if not font_file.is_file():
+    font_file = runtime_paths.discover_mono_font_file()
+    if font_file is None or not Path(font_file).is_file():
         font_file = runtime_paths.discover_cjk_font_file()
     if font_file is not None and Path(font_file).is_file():
         font_esc = str(Path(font_file).resolve()).replace('\\', '/').replace(':', '\\:')
@@ -952,8 +954,9 @@ def _build_motion_review_artifacts(export_path, v1_clips, total_dur, out_dir, ha
         (16, 18, 24),
     )
     draw = ImageDraw.Draw(canvas)
+    mono_font = runtime_paths.discover_mono_font_file()
     try:
-        pil_font = ImageFont.truetype('C:/Windows/Fonts/consola.ttf', 13)
+        pil_font = ImageFont.truetype(str(mono_font), 13) if mono_font else ImageFont.load_default()
     except Exception:
         pil_font = ImageFont.load_default()
 
@@ -1118,6 +1121,216 @@ def _analyze_caption_qc(plan):
         'pace_outliers': pace_outliers,
         'advisories': advisories,
         'pass_qc': len(frame_collisions) == 0,
+    }
+
+
+_SCALE_RANK = {'ECU': 0, 'CU': 1, 'MCU': 2, 'MS': 3, 'FS': 4, 'WS': 5, 'EWS': 6}
+
+
+def _analyze_editorial_qc(plan, v1_clips, probes, visual_qc, pacing_qc, connection_qc, audio_qc, frame_metrics, rhythm_alignment=None):
+    """Advisory editorial checks: FPS drift, opening hook, SFX density, load, J-cut bridges, scene groups, and groove."""
+    canvas_fps = float((plan.get('canvas') or {}).get('fps') or 30.0)
+    warnings = []
+
+    fps_drift_risks = []
+    for idx, clip in enumerate(plan.get('clips', [])):
+        info = probes.get(clip['path']) or {}
+        if info.get('kind') != 'video':
+            continue
+        cfps = float(info.get('fps') or 0.0)
+        if cfps > 0.0 and abs(cfps - canvas_fps) >= 0.5:
+            fps_drift_risks.append({
+                'clip_index': idx,
+                'path': Path(clip['path']).name,
+                'clip_fps': round(cfps, 3),
+                'canvas_fps': round(canvas_fps, 3),
+                'drift_frames_per_sec': round(abs(cfps - canvas_fps), 3),
+            })
+    if fps_drift_risks:
+        warnings.append(f'{len(fps_drift_risks)} clip(s) differ from canvas {canvas_fps:g}fps by >=0.5 fps (cumulative drift risk).')
+
+    heavy_open = 0
+    for c in v1_clips:
+        if float(c['start']) < 30.0 and c.get('transition'):
+            heavy_open += 1
+    for o in plan.get('overlays', []):
+        if float(o['start']) < 30.0 and str(o.get('recipe') or '') in _TRANSITION_RECIPES:
+            heavy_open += 1
+    frame_tol = 2.0 / max(1.0, canvas_fps)
+    ov_sorted = sorted((plan.get('overlays') or []), key=lambda o: float(o['start']))
+    desynced_pairs = []
+    for oa, ob in zip(ov_sorted, ov_sorted[1:]):
+        if abs(float(oa['start']) - float(ob['start'])) <= 0.15:
+            ea = float(oa['start']) + float(oa['duration'])
+            eb = float(ob['start']) + float(ob['duration'])
+            if abs(ea - eb) > frame_tol:
+                desynced_pairs.append({'a': oa.get('name', ''), 'b': ob.get('name', ''), 'end_delta_s': round(abs(ea - eb), 4)})
+    if heavy_open >= 3:
+        warnings.append(f'{heavy_open} heavy transitions inside opening 30s hook window; prefer clean hard cuts first.')
+    if desynced_pairs:
+        warnings.append(f'{len(desynced_pairs)} paired overlay(s) drift >2 frames on exit alignment.')
+
+    audio_list = plan.get('audio') or []
+    sfx_items = [a for a in audio_list if a.get('track') == 'sfx']
+    tl_end = max([float(c['start']) + float(c['duration']) for c in v1_clips] + [1.0])
+    sfx_spam = bool(len(sfx_items) >= 4 and (tl_end / len(sfx_items)) < 4.0)
+    if sfx_spam:
+        warnings.append(f'High SFX density ({len(sfx_items)} SFX cues over {tl_end:.1f}s); avoid per-beat SFX spam.')
+
+    unglued_bursts = []
+    run_idx = []
+    for idx, c in enumerate(v1_clips):
+        if float(c['duration']) < 1.0:
+            run_idx.append(idx)
+        else:
+            if len(run_idx) >= 3:
+                rs = float(v1_clips[run_idx[0]]['start'])
+                re_t = float(v1_clips[run_idx[-1]]['start']) + float(v1_clips[run_idx[-1]]['duration'])
+                glued = any(
+                    a.get('track') != 'music' and float(a['start']) <= re_t and (float(a['start']) + float(a['duration'])) >= rs
+                    for a in audio_list
+                )
+                if not glued:
+                    unglued_bursts.append({'start': round(rs, 3), 'end': round(re_t, 3), 'clips': len(run_idx)})
+            run_idx = []
+    if len(run_idx) >= 3:
+        rs = float(v1_clips[run_idx[0]]['start'])
+        re_t = float(v1_clips[run_idx[-1]]['start']) + float(v1_clips[run_idx[-1]]['duration'])
+        glued = any(
+            a.get('track') != 'music' and float(a['start']) <= re_t and (float(a['start']) + float(a['duration'])) >= rs
+            for a in audio_list
+        )
+        if not glued:
+            unglued_bursts.append({'start': round(rs, 3), 'end': round(re_t, 3), 'clips': len(run_idx)})
+    if unglued_bursts:
+        warnings.append(f'{len(unglued_bursts)} rapid micro-cut burst(s) lack spanning SFX audio glue.')
+
+    events = []
+    for item in (plan.get('captions') or []) + (plan.get('overlays') or []):
+        if isinstance(item, dict) and ('text' in item or 'recipe' in item or 'layers' in item):
+            s0 = float(item.get('start') or 0.0)
+            d0 = float(item.get('duration') or 0.0)
+            if d0 > 0:
+                events.append((s0, 1))
+                events.append((s0 + d0, -1))
+    events.sort(key=lambda pair: (pair[0], pair[1]))
+    cur_txt, max_txt = 0, 0
+    for _, delta in events:
+        cur_txt += delta
+        max_txt = max(max_txt, cur_txt)
+    if max_txt >= 3:
+        warnings.append(f'Up to {max_txt} concurrent text/overlay items detected; reduce simultaneous comprehension load.')
+
+    luma_shocks = []
+    for fa, fb in zip(frame_metrics or [], (frame_metrics or [])[1:]):
+        dl = abs(float(fa['oklab_mean'][0]) - float(fb['oklab_mean'][0]))
+        if dl > 0.35:
+            t_mid = 0.5 * (float(fa['time']) + float(fb['time']))
+            bridged = any(
+                float(a['start']) <= t_mid - 0.35 and (float(a['start']) + float(a['duration'])) >= t_mid + 0.35
+                for a in audio_list if a.get('track') != 'music'
+            )
+            if not bridged:
+                luma_shocks.append({'time_a': fa['time'], 'time_b': fb['time'], 'delta_oklab_l': round(dl, 3)})
+    if luma_shocks:
+        warnings.append(f'{len(luma_shocks)} large Oklab luminance jump(s) (>0.35) lack an insert bridge or J/L audio lap.')
+
+    orphan_bounces = []
+    extreme_scale_jumps = []
+    info_overlength = []
+    slow_scale_stagnation = False
+    ping_pong_multicam = []
+    scales_tagged = [(i, (c.get('editorial') or {}).get('shot_scale')) for i, c in enumerate(v1_clips) if (c.get('editorial') or {}).get('shot_scale') in _SCALE_RANK]
+    for (ia, sa), (ib, sb) in zip(scales_tagged, scales_tagged[1:]):
+        if ib == ia + 1 and abs(_SCALE_RANK[sb] - _SCALE_RANK[sa]) >= 3:
+            ed_b = v1_clips[ib].get('editorial') or {}
+            if not v1_clips[ib].get('transition') and ed_b.get('role') not in ('hook', 'finale', 'action'):
+                extreme_scale_jumps.append({'cut_index': ib, 'from': sa, 'to': sb})
+    scene_runs = []
+    for i, c in enumerate(v1_clips):
+        sid = (c.get('editorial') or {}).get('scene_id')
+        if sid is None:
+            continue
+        if scene_runs and scene_runs[-1][0] == sid:
+            scene_runs[-1][1] += 1
+        else:
+            scene_runs.append([sid, 1, float(c['start'])])
+    for j in range(1, len(scene_runs) - 1):
+        if scene_runs[j][1] == 1 and scene_runs[j - 1][0] == scene_runs[j + 1][0] != scene_runs[j][0]:
+            orphan_bounces.append({'scene': scene_runs[j][0], 'start': round(scene_runs[j][2], 3)})
+    for i, c in enumerate(v1_clips):
+        if (c.get('editorial') or {}).get('role') == 'info' and float(c['duration']) > 2.5:
+            info_overlength.append({'clip_index': i, 'duration': round(float(c['duration']), 3)})
+    slow_run = 0
+    prev_sc = None
+    for c in v1_clips:
+        sc = (c.get('editorial') or {}).get('shot_scale')
+        if float(c['duration']) >= 4.0 and sc and sc == prev_sc:
+            slow_run += 1
+            if slow_run >= 3:
+                slow_scale_stagnation = True
+        else:
+            slow_run = 1 if (float(c['duration']) >= 4.0 and sc) else 0
+        prev_sc = sc if float(c['duration']) >= 4.0 else None
+    for i in range(len(v1_clips) - 2):
+        ca, cb, cc = v1_clips[i], v1_clips[i + 1], v1_clips[i + 2]
+        cam_a = (ca.get('editorial') or {}).get('camera_id')
+        cam_b = (cb.get('editorial') or {}).get('camera_id')
+        cam_c = (cc.get('editorial') or {}).get('camera_id')
+        if cam_a and cam_b and cam_c and cam_a == cam_c != cam_b and max(float(ca['duration']), float(cb['duration']), float(cc['duration'])) < 1.2:
+            ping_pong_multicam.append({'start': round(float(ca['start']), 3), 'cameras': [cam_a, cam_b, cam_c]})
+    if orphan_bounces:
+        warnings.append(f'{len(orphan_bounces)} orphan 1-shot spatial bounce(s) detected (group >=2-3 shots per scene).')
+    if extreme_scale_jumps:
+        warnings.append(f'{len(extreme_scale_jumps)} unmotivated 2-pole scale jump(s) (|delta_scale|>=3).')
+    if info_overlength:
+        warnings.append(f'{len(info_overlength)} info-tagged clip(s) exceed 2.5s; compress informational exposition.')
+    if slow_scale_stagnation:
+        warnings.append('Slow segment (>=4s holds) repeats identical shot_scale >=3 times; alternate WS/CU contrast.')
+    if ping_pong_multicam:
+        warnings.append(f'{len(ping_pong_multicam)} fast multicam ping-pong switch(es) (<1.2s) detected.')
+
+    metronome_streak = 0
+    if rhythm_alignment and len(rhythm_alignment.get('cuts') or []) >= 4:
+        tol_ms = max(45.0, float(rhythm_alignment.get('frame_tolerance_ms') or 40.0))
+        on_t = [float(x['cut_time']) for x in rhythm_alignment['cuts'] if float(x['delta_ms']) <= tol_ms]
+        dts = [b - a for a, b in zip(on_t, on_t[1:])]
+        cur = 1 if len(on_t) >= 2 else 0
+        for idx in range(1, len(dts)):
+            if abs(dts[idx] - dts[idx - 1]) <= 0.06:
+                cur += 1
+            else:
+                cur = 2
+            metronome_streak = max(metronome_streak, cur)
+    if metronome_streak >= 4:
+        warnings.append(f'Metronome fatigue: {metronome_streak} consecutive equal-stride beat cuts; add a loose breather pocket.')
+
+    wall_of_sound = False
+    for a in audio_list:
+        if a.get('track') == 'music' and float(a['duration']) > 40.0:
+            base_v = max(1e-4, float(a.get('volume', 1.0)))
+            kfs = a.get('keyframes') or []
+            if not any(float(k['value']) <= 0.5 * base_v for k in kfs):
+                wall_of_sound = True
+    if wall_of_sound:
+        warnings.append('Music runs >40s continuously with no pause/dropout (>=-6dB dip); consider a rhythmic pause.')
+
+    return {
+        'fps_drift_risks': fps_drift_risks,
+        'opening_hook_hygiene': {'heavy_transitions_first_30s': heavy_open, 'desynced_overlay_pairs': desynced_pairs},
+        'sfx_density': {'sfx_cue_count': len(sfx_items), 'sfx_spam_warning': sfx_spam, 'unglued_fast_bursts': unglued_bursts},
+        'comprehension_load': {'max_concurrent_text': max_txt},
+        'luma_shocks': luma_shocks,
+        'shot_group_and_scale': {
+            'orphan_scene_bounces': orphan_bounces,
+            'extreme_scale_jumps': extreme_scale_jumps,
+            'info_overlength': info_overlength,
+            'slow_scale_stagnation': slow_scale_stagnation,
+            'ping_pong_multicam': ping_pong_multicam,
+        },
+        'beat_groove': {'metronome_beat_streak': metronome_streak, 'metronome_fatigue': metronome_streak >= 4},
+        'wall_of_sound_warning': wall_of_sound,
+        'warnings': warnings,
     }
 
 
@@ -1556,6 +1769,10 @@ def run_audit(args):
             inspect_frames = _export_inspect_frames(export_path, out_dir, inspect_targets, inspect_max, eff_dur)
 
     triage = _build_triage(strict_decode, overlaps, ai_residue_qc, audio_qc, visual_qc, connection_qc, caption_qc)
+    editorial_qc = _analyze_editorial_qc(
+        plan, v1_clips, probes, visual_qc, pacing_qc, connection_qc, audio_qc, frame_metrics,
+        rhythm_alignment=rhythm_alignment,
+    )
 
     report = {
         'status': 'attention' if attention_reasons else 'passed',
@@ -1572,6 +1789,7 @@ def run_audit(args):
         'pacing_qc': pacing_qc,
         'connection_qc': connection_qc,
         'caption_qc': caption_qc,
+        'editorial_qc': editorial_qc,
         'motion_qc': motion_qc,
         'ai_residue_qc': ai_residue_qc,
         'inspect_frames': inspect_frames,

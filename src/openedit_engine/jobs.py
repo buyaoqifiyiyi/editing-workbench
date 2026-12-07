@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 import ctypes
-from ctypes import wintypes
 from dataclasses import dataclass, field
 import json
 import math
@@ -14,6 +13,11 @@ import signal
 import subprocess
 import time
 import uuid
+
+if os.name == 'nt':
+    import ctypes.wintypes as wintypes
+else:
+    wintypes = None
 
 from .api import command_for
 

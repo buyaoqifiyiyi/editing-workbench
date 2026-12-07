@@ -11,6 +11,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 import file_hash
 import runtime_core as core
+import runtime_paths
 
 
 def _extract_frames(media_path, out_dir, duration, count):
@@ -142,6 +143,7 @@ def _analyze_item_framing(sample_frames, yunet=None, *, duration=None, src_aspec
     chromas = []
     corrs = []
     face_hits = 0
+    face_boxes = []
 
     for sf in sample_frames:
         p = Path(sf['path'])
@@ -166,6 +168,14 @@ def _analyze_item_framing(sample_frames, yunet=None, *, duration=None, src_aspec
                     face_hits += 1
                     top_ratios = [max(0.0, float(row[1]) / dh) for row in faces if float(row[2]) > 2 and float(row[3]) > 2]
                     fh_list = [max(0.0, float(row[3]) / dh) for row in faces if float(row[2]) > 2 and float(row[3]) > 2]
+                    for row in faces:
+                        if float(row[2]) > 2 and float(row[3]) > 2:
+                            face_boxes.append((
+                                max(0.0, float(row[0]) / dw),
+                                max(0.0, float(row[1]) / dh),
+                                min(1.0, float(row[0] + row[2]) / dw),
+                                min(1.0, float(row[1] + row[3]) / dh),
+                            ))
                     if top_ratios:
                         headrooms.append(min(top_ratios))
                     if fh_list:
@@ -256,6 +266,26 @@ def _analyze_item_framing(sample_frames, yunet=None, *, duration=None, src_aspec
     if min_headroom is not None and min_headroom < 0.06:
         hazards.append('tight_headroom')
 
+    if face_boxes:
+        fb = (
+            min(b[0] for b in face_boxes),
+            min(b[1] for b in face_boxes),
+            max(b[2] for b in face_boxes),
+            max(b[3] for b in face_boxes),
+        )
+    else:
+        fb = (max(0.0, mean_cx - 0.16), max(0.0, mean_cy - 0.20), min(1.0, mean_cx + 0.16), min(1.0, mean_cy + 0.20))
+    corners = {
+        'top_left': (0.04, 0.04, 0.34, 0.30),
+        'top_right': (0.66, 0.04, 0.96, 0.30),
+        'bottom_left': (0.04, 0.66, 0.34, 0.92),
+        'bottom_right': (0.66, 0.66, 0.96, 0.92),
+    }
+    face_safe_corners = [
+        name for name, (cx0, cy0, cx1, cy1) in corners.items()
+        if cx1 <= fb[0] or cx0 >= fb[2] or cy1 <= fb[1] or cy0 >= fb[3]
+    ]
+
     return {
         'detector': 'yunet' if face_hits > 0 else 'saliency',
         'sampled_frames': len(centers),
@@ -263,6 +293,7 @@ def _analyze_item_framing(sample_frames, yunet=None, *, duration=None, src_aspec
         'face_height_ratio': max_fh,
         'shot_scale': shot_scale,
         'subject_center': [round(mean_cx, 4), round(mean_cy, 4)],
+        'face_safe_corners': face_safe_corners,
         'headroom_ratio': min_headroom,
         'recommended_crop_bias_y': bias_y,
         'sharpness_score': sharpness_score,
@@ -297,8 +328,9 @@ def _build_inspect_contact_sheet(probed_items, out_path):
     canvas_h = len(rows_items) * (thumb_h + hdr_h + pad) + pad
     canvas = Image.new('RGB', (canvas_w, canvas_h), (14, 16, 22))
     draw = ImageDraw.Draw(canvas)
+    mono_font = runtime_paths.discover_mono_font_file()
     try:
-        font = ImageFont.truetype('C:/Windows/Fonts/consola.ttf', 13)
+        font = ImageFont.truetype(str(mono_font), 13) if mono_font else ImageFont.load_default()
     except Exception:
         font = ImageFont.load_default()
 
@@ -380,10 +412,19 @@ def inspect_media(input_path, out_dir, frames=3, max_files=200, *, contact_sheet
     if contact_sheet:
         sheet_meta = _build_inspect_contact_sheet(probed, out / 'contact_sheet.jpg')
 
+    v_fps = [float(it.get('fps') or 0.0) for it in probed if it.get('kind') == 'video' and float(it.get('fps') or 0.0) > 0]
+    fps_drift_warning = None
+    if len(v_fps) >= 2 and (max(v_fps) - min(v_fps)) >= 0.5:
+        fps_drift_warning = (
+            f'Mixed source frame rates detected ({min(v_fps):g} vs {max(v_fps):g} fps); '
+            f'run normalize-media before multicam or long timelines to avoid ~{abs(max(v_fps) - min(v_fps)):.2f} f/s drift.'
+        )
+
     report = {
         'status': 'passed',
         'input': str(target),
         'count': len(probed),
+        'fps_drift_warning': fps_drift_warning,
         'contact_sheet': sheet_meta,
         'items': probed,
     }
@@ -506,8 +547,75 @@ def _extract_reference_pyscenedetect(target, info, frames_dir, *, start, span, c
     }
 
 
-def _compute_editing_rhythm(extracted_frames, cuts, span, *, start=0.0):
-    """Build reference editing rhythm fingerprint (ASL, quarter pacing curve, Oklab palette, shot scales)."""
+_SCALE_RANK = {'ECU': 0, 'CU': 1, 'MCU': 2, 'MS': 3, 'FS': 4, 'WS': 5, 'EWS': 6}
+
+
+def _analyze_bgm_pause_profile(media_path, start, span):
+    """Analyze audio energy dynamics for cold-open music entry delay and pause dropouts."""
+    import subprocess
+    import numpy as np
+
+    info = core.probe(media_path)
+    if not info.get('has_audio'):
+        return None
+    cmd = [
+        core.tool('ffmpeg'), '-hide_banner', '-loglevel', 'error', '-nostdin',
+        '-ss', f'{float(start):.3f}', '-t', f'{float(span):.3f}', '-i', str(media_path),
+        '-vn', '-sn', '-dn', '-ac', '1', '-ar', '16000', '-f', 'f32le', '-',
+    ]
+    sub = subprocess.run(
+        cmd, capture_output=True, timeout=90, check=True,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+    )
+    pcm = np.frombuffer(sub.stdout or b'', dtype='<f4').astype(np.float64)
+    hop = 800  # 50ms at 16kHz
+    n_hops = len(pcm) // hop
+    if n_hops < 4:
+        return None
+    blocks = pcm[:n_hops * hop].reshape(n_hops, hop)
+    rms_db = 20.0 * np.log10(np.maximum(np.sqrt(np.mean(blocks ** 2, axis=1)), 1e-6))
+
+    first_entry = None
+    for idx in range(n_hops - 3):
+        if float(np.median(rms_db[idx:idx + 4])) > -32.0:
+            first_entry = round(idx * 0.05, 2)
+            break
+
+    active = rms_db[rms_db > -55.0]
+    active_ref = float(np.percentile(active, 60)) if active.size else -24.0
+    drop_thresh = max(-52.0, active_ref - 12.0)
+    is_drop = rms_db < drop_thresh
+
+    dropouts = []
+    run_s = None
+    longest_active_hops = 0
+    cur_active = 0
+    for idx, dropped in enumerate(is_drop):
+        if dropped:
+            cur_active = 0
+            if run_s is None:
+                run_s = idx
+        else:
+            cur_active += 1
+            longest_active_hops = max(longest_active_hops, cur_active)
+            if run_s is not None and (idx - run_s) * 0.05 >= 1.5:
+                dropouts.append({'start_s': round(run_s * 0.05, 2), 'end_s': round(idx * 0.05, 2), 'duration_s': round((idx - run_s) * 0.05, 2)})
+            run_s = None
+    if run_s is not None and (n_hops - run_s) * 0.05 >= 1.5:
+        dropouts.append({'start_s': round(run_s * 0.05, 2), 'end_s': round(n_hops * 0.05, 2), 'duration_s': round((n_hops - run_s) * 0.05, 2)})
+
+    longest_run_s = round(longest_active_hops * 0.05, 2)
+    return {
+        'first_music_entry_s': first_entry,
+        'music_dropout_count': len(dropouts),
+        'dropouts': dropouts[:16],
+        'longest_uninterrupted_run_s': longest_run_s,
+        'wall_of_sound_warning': bool(longest_run_s > 40.0),
+    }
+
+
+def _compute_editing_rhythm(extracted_frames, cuts, span, *, start=0.0, audio_path=None):
+    """Build reference editing rhythm fingerprint (ASL, quarter pacing curve, terciles, contrast, Oklab palette, shot scales)."""
     import cv2
     import numpy as np
 
@@ -577,6 +685,52 @@ def _compute_editing_rhythm(extracted_frames, cuts, span, *, start=0.0):
     palette = _oklab_to_palette_hex(np.vstack(lab_samples), k=3) if lab_samples else []
     mono_ratio = round(mono_count / max(1, len(shot_scale_seq)), 3)
 
+    mean_d = sum(shot_durs) / len(shot_durs)
+    dur_cv = round(float(statistics.pstdev(shot_durs) / max(mean_d, 1e-6)), 3)
+    sorted_d = sorted(shot_durs)
+    p10 = sorted_d[max(0, int(round(0.10 * (len(sorted_d) - 1))))]
+    p90 = sorted_d[min(len(sorted_d) - 1, int(round(0.90 * (len(sorted_d) - 1))))]
+    long_short_ratio = round(float(p90 / max(p10, 0.05)), 2)
+
+    contrast_burst_count = 0
+    i_b = 0
+    while i_b < len(shot_durs):
+        if shot_durs[i_b] < 0.6:
+            j_b = i_b
+            while j_b < len(shot_durs) and shot_durs[j_b] < 0.6:
+                j_b += 1
+            if (j_b - i_b) >= 2 and j_b < len(shot_durs):
+                short_ref = sum(shot_durs[i_b:j_b]) / (j_b - i_b)
+                if shot_durs[j_b] >= max(1.0, 4.0 * short_ref):
+                    contrast_burst_count += 1
+            i_b = j_b + 1
+        else:
+            i_b += 1
+
+    tercile_asl = []
+    for ti in range(3):
+        t0, t1 = ti * clean_span / 3.0, (ti + 1) * clean_span / 3.0
+        in_t = [b - a for a, b in zip(boundaries, boundaries[1:]) if t0 <= 0.5 * (a + b) < t1 or (ti == 2 and 0.5 * (a + b) == clean_span)]
+        tercile_asl.append(round(sum(in_t) / len(in_t), 3) if in_t else med_s)
+    if tercile_asl[2] < tercile_asl[0] * 0.72:
+        asl_slope = 'accelerating_cuts'
+    elif tercile_asl[2] > tercile_asl[0] * 1.35:
+        asl_slope = 'decelerating_cuts'
+    else:
+        asl_slope = 'steady'
+    final_hold_ratio = round(float(shot_durs[-1] / max(med_s, 0.05)), 2)
+
+    known_ranks = [_SCALE_RANK[s['shot_scale']] for s in shot_scale_seq if s.get('shot_scale') in _SCALE_RANK]
+    stepwise_cnt = sum(1 for a, b in zip(known_ranks, known_ranks[1:]) if 0 < abs(a - b) <= 1)
+    extreme_cnt = sum(1 for a, b in zip(known_ranks, known_ranks[1:]) if abs(a - b) >= 3)
+    max_same_scale = 1 if known_ranks else 0
+    cur_scale_run = 1
+    for a, b in zip(known_ranks, known_ranks[1:]):
+        cur_scale_run = cur_scale_run + 1 if a == b else 1
+        max_same_scale = max(max_same_scale, cur_scale_run)
+
+    bgm_pause = _analyze_bgm_pause_profile(audio_path, start, clean_span) if audio_path is not None else None
+
     return {
         'shot_count': len(shot_durs),
         'cut_count': len(rel_cuts),
@@ -584,11 +738,23 @@ def _compute_editing_rhythm(extracted_frames, cuts, span, *, start=0.0):
         'median_shot_s': med_s,
         'min_shot_s': min_s,
         'max_shot_s': max_s,
+        'duration_cv': dur_cv,
+        'long_short_ratio': long_short_ratio,
+        'contrast_burst_count': contrast_burst_count,
+        'tercile_asl_s': tercile_asl,
+        'asl_slope': asl_slope,
+        'final_hold_ratio': final_hold_ratio,
         'cuts_per_minute': total_cpm,
         'pacing_quarters_cpm': quarters,
         'pacing_profile': profile,
         'dominant_palette_hex': palette,
         'monochrome_ratio': mono_ratio,
+        'scale_transitions': {
+            'stepwise_count': stepwise_cnt,
+            'extreme_jump_count': extreme_cnt,
+            'max_same_scale_run': max_same_scale,
+        },
+        'bgm_pause_profile': bgm_pause,
         'shot_scale_sequence': shot_scale_seq,
     }
 
@@ -674,7 +840,7 @@ def extract_reference(input_path, out_dir, *, start=0.0, duration=None, detector
             'frames': extracted,
         })
 
-    report['editing_rhythm'] = _compute_editing_rhythm(report.get('frames', []), cut_times, span, start=start)
+    report['editing_rhythm'] = _compute_editing_rhythm(report.get('frames', []), cut_times, span, start=start, audio_path=target)
     core.write_json(out / 'reference.json', report)
     return report
 

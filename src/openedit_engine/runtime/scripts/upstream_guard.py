@@ -13,6 +13,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -999,6 +1000,22 @@ def _windows_arch():
 
 
 def _select_portable_asset(app_id, version, assets):
+    if sys.platform == 'darwin':
+        exact = f'{app_id}-cli-{version}-macos-universal.zip'
+        prefix = f'{app_id}-cli-'
+        suffix = '-macos-universal.zip'
+        portable = None
+        fallback = None
+        sums_asset = None
+        for item in assets or ():
+            name = item.get('name', '')
+            if name == exact:
+                portable = item
+            elif name.startswith(prefix) and name.endswith(suffix) and fallback is None:
+                fallback = item
+            elif name == 'SHA256SUMS.txt':
+                sums_asset = item
+        return portable or fallback, sums_asset
     arch = _windows_arch()
     exact = f'{app_id}-{version}-windows-{arch}-portable.zip'
     suffix = f'-windows-{arch}-portable.zip'
@@ -1083,6 +1100,10 @@ def _safe_extract_zip(zip_path, dest_dir):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info, 'r') as src, target.open('wb') as dst:
                     shutil.copyfileobj(src, dst)
+                if os.name != 'nt':
+                    unix_mode = (info.external_attr >> 16) & 0o777
+                    if unix_mode & 0o111:
+                        os.chmod(target, unix_mode | 0o700)
 
 
 def _find_staged_cli(stage_dir, app_id):
@@ -1351,7 +1372,8 @@ def _run_upstream_upgrade(*, tools_root, custom_tools, resolved_state, min_age_h
                 entry['reason'] = '该版本此前已在本机沙箱契约检查中失败，且本地适配未变更；使用 --retry-failed 可强制重试。'
             elif not portable_asset or not portable_asset.get('download_url'):
                 entry['action'] = 'error_missing_asset'
-                entry['error'] = f'Release {tag_name} 中未找到适用 Windows ({_windows_arch()}) 便携版压缩包'
+                target_label = 'macOS universal' if sys.platform == 'darwin' else f'Windows ({_windows_arch()})'
+                entry['error'] = f'Release {tag_name} 中未找到适用 {target_label} 便携版压缩包'
             elif dry_run:
                 entry['action'] = 'would_upgrade'
                 entry['asset'] = portable_asset['name']

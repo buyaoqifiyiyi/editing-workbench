@@ -1,7 +1,6 @@
 """Configurable native media APIs and per-user Windows credential storage, shared by UI and CLI."""
 import base64
 import ctypes
-from ctypes import wintypes
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -15,6 +14,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+if os.name == 'nt':
+    import ctypes.wintypes as wintypes
+else:
+    wintypes = None
 
 PROTOCOLS = ('openai-compatible', 'gemini')
 _connection_results = {}
@@ -82,8 +86,9 @@ def load_config(path=None, allow_incomplete=False):
     return validate(json.loads(target.read_text(encoding='utf-8-sig')), allow_incomplete=allow_incomplete)
 
 
-class Blob(ctypes.Structure):
-    _fields_ = [('size', wintypes.DWORD), ('data', ctypes.POINTER(ctypes.c_ubyte))]
+if os.name == 'nt':
+    class Blob(ctypes.Structure):
+        _fields_ = [('size', wintypes.DWORD), ('data', ctypes.POINTER(ctypes.c_ubyte))]
 
 
 def _crypt(data, decrypt=False):

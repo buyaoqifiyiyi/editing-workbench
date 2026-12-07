@@ -195,6 +195,21 @@ def discover_cjk_font_file(explicit=None):
     return None
 
 
+def discover_mono_font_file():
+    """Locate a monospace font file across Windows, macOS, and Linux for audit/contact-sheet HUDs."""
+    cands = [
+        Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts' / 'consola.ttf',
+        Path('/System/Library/Fonts/Menlo.ttc'),
+        Path('/System/Library/Fonts/Monaco.ttf'),
+        Path('/System/Library/Fonts/SFNSMono.ttf'),
+        Path('/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf'),
+    ]
+    for cand in cands:
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
 def discover_chromium_browser():
     """Locate a local Chromium-based browser executable without downloading on first use."""
     for var in ('HYPERFRAMES_BROWSER_PATH', 'OPENEDIT_BROWSER_PATH'):

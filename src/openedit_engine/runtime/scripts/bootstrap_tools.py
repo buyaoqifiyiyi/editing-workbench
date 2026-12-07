@@ -23,6 +23,8 @@ DEFAULT_HF_ENDPOINT = 'https://huggingface.co'
 DEFAULT_TORCH_INDEX_URL = 'https://download.pytorch.org/whl/cu128'
 
 _RIFE_URL = 'https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-windows.zip'
+_RIFE_MACOS_URL = 'https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-macos.zip'
+_RIFE_LINUX_URL = 'https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-ubuntu.zip'
 _YUNET_URL = 'https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx'
 _RVM_URL = 'https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp32.onnx'
 _MATANYONE2_URL = 'https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth'
@@ -60,6 +62,7 @@ CATALOG = (
         'portable_sha256': {
             'x64': '59aa7c7f8e4ad2bb14ce58622b4d22d7ed0142172c5597a6a3f81f6eb20862da',
             'arm64': '07317c0ea859993c3210efe5cd45de208f0511cb40505183d1d66bddf9b642c2',
+            'macos-universal': 'edabb29c2e2ff310e34fde6507283d2f56bda784231ac487719c2f755bfe0085',
         },
         'license': 'MIT OR Apache-2.0',
         'size_mb': 214,
@@ -75,6 +78,7 @@ CATALOG = (
         'portable_sha256': {
             'x64': 'f644a1b66f91051e338f01370fb05932f6115dbfefb197f82d8fa6afa5bea20d',
             'arm64': '16518d05ecd741c55ff09460e1837c660609457135b989b7a4abf98db1e7498c',
+            'macos-universal': '07bab56824ada3801cefee396beb901b275196fcbe9da80dc967744dc1703a90',
         },
         'license': 'MIT OR Apache-2.0',
         'size_mb': 216,
@@ -93,6 +97,7 @@ CATALOG = (
         'tier': 'ai',
         'kind': 'zip_bundle',
         'url': _RIFE_URL,
+        'urls_by_platform': {'darwin': _RIFE_MACOS_URL, 'linux': _RIFE_LINUX_URL},
         'target_dir': 'rife-ncnn-vulkan',
         'exe': 'rife-ncnn-vulkan.exe' if os.name == 'nt' else 'rife-ncnn-vulkan',
         'license': 'MIT',
@@ -412,7 +417,23 @@ def _system_ffmpeg_status():
     return found
 
 
+def _default_torch_index_url():
+    return '' if sys.platform == 'darwin' else DEFAULT_TORCH_INDEX_URL
+
+
+def _zip_bundle_url(entry):
+    platform_urls = entry.get('urls_by_platform') or {}
+    if sys.platform in platform_urls:
+        return platform_urls[sys.platform]
+    if sys.platform.startswith('linux') and 'linux' in platform_urls:
+        return platform_urls['linux']
+    return entry['url']
+
+
 def _craft_archive(entry):
+    if sys.platform == 'darwin':
+        filename = f"{entry['app_id']}-cli-{entry['version']}-macos-universal.zip"
+        return filename, entry['portable_sha256']['macos-universal']
     arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'
     filename = f"{entry['app_id']}-{entry['version']}-windows-{arch}-portable.zip"
     return filename, entry['portable_sha256'][arch]
@@ -534,6 +555,8 @@ def _install_craft_release(entry, tools_dir, *, keep_archives=False, timeout=120
         staged_cli = Path(upstream_guard._find_staged_cli(extract_dir, app_id))
         if not staged_cli.stat().st_size:
             raise ValueError(f'Empty Craft CLI in {filename}')
+        if os.name != 'nt':
+            os.chmod(staged_cli, 0o755)
         cli = dest_dir / staged_cli.relative_to(extract_dir)
         runtime_common.write_json_atomic(extract_dir / CRAFT_RECEIPT, {
             'cli': cli.relative_to(tools_dir).as_posix(),
@@ -609,11 +632,12 @@ def _install_zip_bundle(entry, tools_dir, *, keep_archives=False, timeout=120):
     import upstream_guard
 
     dest_dir = (tools_dir / entry['target_dir']).resolve()
+    bundle_url = _zip_bundle_url(entry)
     with tempfile.TemporaryDirectory(prefix=f"openedit-bootstrap-{entry['id']}-", dir=str(tools_dir)) as stage:
         stage_root = Path(stage)
-        zip_name = Path(entry['url'].split('?')[0]).name
+        zip_name = Path(bundle_url.split('?')[0]).name
         zip_path = stage_root / zip_name
-        download_file(entry['url'], zip_path, expected_sha256=entry.get('sha256'), timeout=timeout)
+        download_file(bundle_url, zip_path, expected_sha256=entry.get('sha256'), timeout=timeout)
         extract_dir = stage_root / 'extracted'
         upstream_guard._safe_extract_zip(zip_path, extract_dir)
         children = list(extract_dir.iterdir())
@@ -631,6 +655,8 @@ def _install_zip_bundle(entry, tools_dir, *, keep_archives=False, timeout=120):
         if not matches:
             raise RuntimeError(f"Expected binary {entry['exe']} not found after extracting {entry['id']}")
         exe = matches[0]
+    if os.name != 'nt':
+        os.chmod(exe, 0o755)
     return {'action': 'installed', 'path': str(exe.resolve())}
 
 
@@ -687,10 +713,10 @@ def _install_torch_venv(entry, tools_dir, torch_index_url):
     if not py_exe.is_file():
         venv_dir.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run([sys.executable, '-m', 'venv', str(venv_dir)], check=True)
-    subprocess.run(
-        [str(py_exe), '-m', 'pip', 'install', 'torch', 'torchvision', 'torchaudio', '--index-url', torch_index_url],
-        check=True,
-    )
+    torch_cmd = [str(py_exe), '-m', 'pip', 'install', 'torch', 'torchvision', 'torchaudio']
+    if torch_index_url:
+        torch_cmd.extend(['--index-url', torch_index_url])
+    subprocess.run(torch_cmd, check=True)
     subprocess.run(
         [
             str(py_exe), '-m', 'pip', 'install',
@@ -702,8 +728,9 @@ def _install_torch_venv(entry, tools_dir, torch_index_url):
 
 
 def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_endpoint=None,
-                  torch_index_url=DEFAULT_TORCH_INDEX_URL, dry_run=False, force=False,
+                  torch_index_url=None, dry_run=False, force=False,
                   keep_archives=False, timeout=120, _before_switch=None):
+    resolved_torch_index = _default_torch_index_url() if torch_index_url is None else torch_index_url
     tools_root = (
         Path(os.path.expandvars(str(tools_dir))).expanduser().resolve()
         if tools_dir is not None else default_tools_dir()
@@ -746,7 +773,8 @@ def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_e
                 items.append(rec)
                 continue
             if entry['kind'] == 'system_ffmpeg':
-                msg = 'Install FFmpeg & FFprobe (e.g. `winget install Gyan.FFmpeg`) or set OPENEDIT_FFMPEG/OPENEDIT_FFPROBE.'
+                install_hint = 'brew install ffmpeg' if sys.platform == 'darwin' else 'winget install Gyan.FFmpeg'
+                msg = f'Install FFmpeg & FFprobe (e.g. `{install_hint}`) or set OPENEDIT_FFMPEG/OPENEDIT_FFPROBE.'
                 manual_hints.append(msg)
                 rec.update(status='planned' if dry_run else 'skipped', hint=msg)
                 summary['planned' if dry_run else 'skipped'] += 1
@@ -772,7 +800,7 @@ def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_e
                 elif kind == 'git_clone':
                     res = _install_git_clone(entry, tools_root)
                 elif kind == 'torch_venv':
-                    res = _install_torch_venv(entry, tools_root, torch_index_url)
+                    res = _install_torch_venv(entry, tools_root, resolved_torch_index)
                 else:
                     raise ValueError(f'Unsupported installer kind: {kind}')
                 rec.update(status='installed', path=res.get('path'))
@@ -824,7 +852,7 @@ def main(argv=None, *, _before_switch=None):
     parser.add_argument('--tools-dir', help='Override %%LOCALAPPDATA%%\\OpenEditTools destination')
     parser.add_argument('--engine-dir', help='Override %%LOCALAPPDATA%%\\OpenEditEngine destination')
     parser.add_argument('--hf-endpoint', help='Hugging Face base URL (default HF_ENDPOINT or https://huggingface.co)')
-    parser.add_argument('--torch-index-url', default=DEFAULT_TORCH_INDEX_URL, help='PyTorch wheel index URL for gpu-heavy tier')
+    parser.add_argument('--torch-index-url', default=None, help='PyTorch wheel index URL for gpu-heavy tier')
     parser.add_argument('--dry-run', action='store_true', help='Detect existing tools/models and report install plan without downloading')
     parser.add_argument('--force', action='store_true', help='Re-download and overwrite already installed files')
     parser.add_argument('--keep-archives', action='store_true', help='Keep downloaded zip archives instead of removing them')
