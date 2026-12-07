@@ -400,6 +400,71 @@ class CatalogIntegrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'hyperframes'):
                     core.validate_plan(str(plan_path))
 
+    def test_safe_zone_validation_cache_key_and_no_best_effort_render(self):
+        with tempfile.TemporaryDirectory(prefix='oe-hf-sz-') as tmp:
+            root = Path(tmp)
+            gsap = root / 'gsap.min.js'
+            gsap.write_text('//gsap', encoding='utf-8')
+            font = root / 'cjk.ttf'
+            font.write_bytes(b'\x00\x01\x00\x00')
+            cli = root / 'cli.mjs'
+            cli.write_text('//cli', encoding='utf-8')
+            base = {
+                'name': 'sz', 'duration': 0.8, 'width': 320, 'height': 240, 'fps': 30,
+                'backend': 'hyperframes', 'recipe': 'kpi_bar_chart', 'check': True, 'safe_zone': 'TikTok',
+                'params': {'title': 'T', 'kpi_label': 'L', 'kpi_target': 10,
+                           'bars': [{'label': 'A', 'value': 5, 'display': '+5%'},
+                                    {'label': 'B', 'value': 10, 'display': '+10%'}]},
+            }
+            norm = hb.validate_overlay_spec(dict(base))
+            self.assertEqual(norm['safe_zone'], 'tiktok')
+            with self.assertRaises(ValueError):
+                hb.validate_overlay_spec({**base, 'safe_zone': 'invalid_zone'})
+
+            kw = dict(width=320, height=240, fps=30.0, duration=0.8, render_video=False,
+                      preview_time=0.4, gpu=False, quality='looks',
+                      generated_files={'index.html': '<html></html>'}, font_file=font, gsap_file=gsap)
+            k_tt = hb._overlay_cache_key(str(cli), norm, check_effective=True, **kw)
+            k_std = hb._overlay_cache_key(str(cli), {**norm, 'safe_zone': 'standard'}, check_effective=True, **kw)
+            self.assertNotEqual(k_tt, k_std)
+
+            calls = []
+
+            class FakeResult:
+                def __init__(self, stdout='{"ok":true}'):
+                    self.returncode = 0
+                    self.stdout = stdout
+                    self.stderr = ''
+
+            def fake_run(args, *, env, timeout=180, check=True):
+                calls.append(list(args))
+                if 'render' in args:
+                    mov_path = Path(args[args.index('--output') + 1])
+                    mov_path.parent.mkdir(parents=True, exist_ok=True)
+                    mov_path.write_bytes(b'MOV')
+                return FakeResult()
+
+            def fake_core_run(cmd, **_kwargs):
+                if str(cmd[-1]).endswith('.png'):
+                    Image.new('RGBA', (320, 240), (0, 0, 0, 0)).save(cmd[-1])
+
+            with patch.object(hb, 'find_cli', return_value=str(cli)), \
+                 patch.object(hb, '_cli_command', return_value=['node', str(cli)]), \
+                 patch.object(hb, '_subprocess_env', return_value={}), \
+                 patch.object(hb, '_run_hf', side_effect=fake_run), \
+                 patch.object(hb.runtime_paths, 'discover_hyperframes_gsap', return_value=str(gsap)), \
+                 patch.object(hb.runtime_paths, 'discover_cjk_font_file', return_value=str(font)), \
+                 patch.object(hb.core, 'probe', return_value={'has_alpha': True, 'pix_fmt': 'yuva444p12le', 'video_codec': 'prores'}), \
+                 patch.object(hb.core, 'run', side_effect=fake_core_run), \
+                 patch.object(hb.core, 'tool', return_value='ffmpeg'):
+                hb.build_overlay(norm, str(root / 'out'), draft=False, render_video=True, use_cache=False)
+
+            check_args = next(c for c in calls if 'check' in c)
+            self.assertIn('--safe-zone', check_args)
+            self.assertEqual(check_args[check_args.index('--safe-zone') + 1], 'tiktok')
+            render_args = next(c for c in calls if 'render' in c)
+            self.assertIn('--no-best-effort', render_args)
+
 
 if __name__ == '__main__':
     unittest.main()

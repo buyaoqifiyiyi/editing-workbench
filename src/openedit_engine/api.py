@@ -352,7 +352,7 @@ OPERATION_SCHEMAS = {
         'inventory': _bool_param('--inventory', 'Include the installed Craft tools and native command IDs with their declared parameters'),
     }},
     'upstream-check': {'params': {
-        'components': _list_param('--components', description='Groups to review: craft (default), ffmpeg, hyperframes, scenes, models'),
+        'components': _list_param('--components', description='Groups to review: craft (default), ffmpeg, hyperframes, scenes, gflow, colab, deepfilternet, models'),
         'review_dir': _str_param('--review-dir', description='Persist release notes, per-change assessments and review progress here'),
         'verify_pair': _bool_param('--verify-pair', 'Test installed and candidate Craft pair in isolated directories, saving receipts to review_dir'),
         'state': _str_param('--state', description='Optional JSON path storing previously seen upstream release tags'),

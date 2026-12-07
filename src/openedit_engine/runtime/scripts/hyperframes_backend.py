@@ -68,8 +68,9 @@ _ALLOWED_IMAGE_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif
 _ALLOWED_VIDEO_EXTS = frozenset({'.mp4', '.mov', '.mkv', '.webm', '.m4v', '.avi'})
 _ALLOWED_FONT_EXTS = frozenset({'.ttf', '.otf', '.woff2', '.woff'})
 _SAFE_FONT_ALIAS_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$')
+_ALLOWED_SAFE_ZONES = frozenset({'tiktok', 'reels', 'shorts', 'standard', 'off'})
 
-HYPERFRAMES_ONLY_KEYS = frozenset({'html', 'variables', 'check', 'allow_network', 'font_path', 'fonts'})
+HYPERFRAMES_ONLY_KEYS = frozenset({'html', 'variables', 'check', 'safe_zone', 'allow_network', 'font_path', 'fonts'})
 EFFECTCRAFT_ONLY_KEYS = frozenset({'layers', 'script', 'effects', 'motion_blur'})
 
 _PROJECT_SUBDIRS = (
@@ -1063,6 +1064,15 @@ def validate_overlay_spec(ov, base_dir=None, label='overlay'):
         raise ValueError(f'{label}.{bad_key} is only supported with backend="effectcraft"')
     if 'check' in ov and type(ov['check']) is not bool:
         raise ValueError(f'{label}.check must be boolean')
+    if 'safe_zone' in ov and ov['safe_zone'] is not None:
+        if not isinstance(ov['safe_zone'], str):
+            raise ValueError(f'{label}.safe_zone must be a string')
+        normalized_sz = ov['safe_zone'].strip().lower()
+        if normalized_sz not in _ALLOWED_SAFE_ZONES:
+            raise ValueError(
+                f'{label}.safe_zone must be one of {sorted(_ALLOWED_SAFE_ZONES)}: {ov["safe_zone"]!r}'
+            )
+        ov['safe_zone'] = normalized_sz
     if 'allow_network' in ov and type(ov['allow_network']) is not bool:
         raise ValueError(f'{label}.allow_network must be boolean')
     if 'variables' in ov and not isinstance(ov['variables'], dict):
@@ -4221,6 +4231,7 @@ def _overlay_cache_key(
         'params': spec.get('params'),
         'variables': spec.get('variables'),
         'check': bool(spec.get('check')) if check_effective is None else bool(check_effective),
+        'safe_zone': spec.get('safe_zone') if (bool(spec.get('check')) if check_effective is None else bool(check_effective)) else None,
         'generated_files': generated_files,
         'asset_hashes': asset_hashes,
     }
@@ -4609,7 +4620,11 @@ def build_overlay(
 
     check_summary = None
     if spec.get('check') and not draft:
-        chk_done = _run_hf([*cli_prefix, 'check', '--json', '--at-transitions', str(proj_dir)], env=env, timeout=180, check=False)
+        chk_cmd = [*cli_prefix, 'check', '--json', '--at-transitions']
+        if spec.get('safe_zone'):
+            chk_cmd.extend(['--safe-zone', str(spec['safe_zone'])])
+        chk_cmd.append(str(proj_dir))
+        chk_done = _run_hf(chk_cmd, env=env, timeout=180, check=False)
         check_summary = _summarize_check(_parse_json_output(chk_done.stdout, 'hyperframes check'))
         if chk_done.returncode != 0 or not check_summary['ok']:
             first_errors = [f for f in check_summary['findings'] if f.get('severity') == 'error'][:5]
@@ -4641,6 +4656,7 @@ def build_overlay(
             '--format', 'mov',
             '--fps', fps_str,
             '--quality', hf_quality,
+            '--no-best-effort',
             '--output', str(mov_path),
             *variables_arg,
         ]

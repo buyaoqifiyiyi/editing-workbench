@@ -27,10 +27,13 @@ RELEASES = {
     'rvm': 'PeterL1n/RobustVideoMatting',
     'matanyone2': 'pq-yang/MatAnyone2',
     'piper': 'OHF-Voice/piper1-gpl',
+    'gflow': 'ffroliva/gflow-cli',
+    'deepfilternet': 'Rikorose/DeepFilterNet',
 }
 OPERATIONS = {
     'ffmpeg': 'inspect, normalize-media, export, audit, media-qc', 'hyperframes': 'render-overlay, build',
     'gsap': 'render-overlay, build', 'scenes': 'reference, shot-search',
+    'gflow': 'gflow', 'colab': 'colab-sr, colab-3d, music-gen', 'deepfilternet': 'denoise-audio',
     'demucs': 'separate', 'whisper': 'transcribe', 'vad': 'auto-cut', 'face': 'auto-reframe, inspect',
     'birefnet': 'matting', 'rvm': 'matting', 'beat_this': 'music-structure', 'clap': 'sfx-search',
     'flow': 'motion-analyze', 'depth': 'depth', 'siglip2': 'shot-search', 'matanyone2': 'matting',
@@ -56,6 +59,23 @@ def _version_line(path):
     result = subprocess.run([path, '-version'], capture_output=True, text=True, errors='replace', timeout=10,
                             check=True)
     return result.stdout.splitlines()[0]
+
+
+def _local_cli_state(cli, version_arg):
+    if not cli:
+        return {'installed': False, 'path': None, 'installed_version': None}
+    version = None
+    try:
+        result = subprocess.run([str(cli), version_arg], capture_output=True, text=True,
+                                errors='replace', timeout=15, check=False)
+        if result.returncode == 0:
+            lines = [line.strip() for line in (result.stdout or result.stderr).splitlines() if line.strip()]
+            if lines:
+                match = re.search(r'\d+\.\d+(?:\.\d+)?(?:[-+.\w]*)?', lines[0])
+                version = match.group(0) if match else lines[0]
+    except (OSError, subprocess.SubprocessError):
+        version = None
+    return {'installed': True, 'path': str(cli), 'installed_version': version}
 
 
 def _git_revision(folder):
@@ -138,6 +158,18 @@ def _observe(name, timeout):
         return {'revision': info['info']['version'], 'source': 'https://pypi.org/project/torch/'}, {
             'worker_detected': worker is not None, 'installed_version': installed_version,
             'install_index': bootstrap.DEFAULT_TORCH_INDEX_URL}
+    if name == 'colab':
+        info = json.loads(_response('https://pypi.org/pypi/google-colab-cli/json', timeout))
+        version = info['info']['version']
+        cli = runtime_paths.discover_colab_cli()
+        return (
+            {
+                'revision': version,
+                'source': f'https://pypi.org/project/google-colab-cli/{version}/',
+                'notes': f'https://github.com/googlecolab/google-colab-cli/tree/v{version}',
+            },
+            _local_cli_state(cli, 'version'),
+        )
     if entry.get('files') and entry['files'][0]['kind'] == 'hf':
         return _hf_model(entry, timeout)
     if name == 'face' or entry.get('kind') == 'git_clone':
@@ -159,6 +191,9 @@ def _observe(name, timeout):
     upstream = {'revision': release['tag_name'], 'source': release['html_url'], 'notes': release.get('body') or ''}
     if name == 'piper':
         return upstream, {'configuration': 'Caller-supplied executable and voice'}
+    if name in ('gflow', 'deepfilternet'):
+        cli = runtime_paths.discover_gflow_cli() if name == 'gflow' else runtime_paths.discover_deepfilter_cli()
+        return upstream, _local_cli_state(cli, '--version')
     installed, _ = bootstrap.detect_component(entry, tools, engine)
     local = {'catalog_install_detected': installed}
     if name == 'hyperframes':
@@ -190,6 +225,8 @@ def _record(component, upstream, local, now):
                 change['compare'] = f'{repo_url}/compare/{previous["revision"]}...{upstream["revision"]}'
             elif source == 'https://ffmpeg.org/download.html':
                 change['compare'] = f'https://github.com/FFmpeg/FFmpeg/compare/n{previous["revision"]}...n{upstream["revision"]}'
+            elif source.startswith('https://pypi.org/project/google-colab-cli/'):
+                change['compare'] = f'https://github.com/googlecolab/google-colab-cli/compare/v{previous["revision"]}...v{upstream["revision"]}'
             if 'files' in upstream:
                 before, after = previous.get('files', {}), upstream['files']
                 change['changed_catalog_files'] = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
@@ -250,7 +287,7 @@ def scan(groups, directory, timeout):
     names = []
     for group in dict.fromkeys(groups):
         if group == 'models':
-            names.extend(n for n in OPERATIONS if n not in ('ffmpeg', 'hyperframes', 'gsap', 'scenes'))
+            names.extend(n for n in OPERATIONS if n not in ('ffmpeg', 'hyperframes', 'gsap', 'scenes', 'gflow', 'colab', 'deepfilternet'))
         else:
             names.extend(('hyperframes', 'gsap') if group == 'hyperframes' else (group,))
     ledger = Path(directory).expanduser().resolve() / 'component-review.json' if directory else None

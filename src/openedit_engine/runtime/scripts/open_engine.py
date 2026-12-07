@@ -396,7 +396,7 @@ def main(argv=None):
     c_cc.add_argument('--report', help='Write the complete check and inventory to a new JSON file and return its path')
 
     c_uc = sub.add_parser('upstream-check', help='Review upstream component releases, model files and workbench compatibility')
-    c_uc.add_argument('--components', nargs='+', choices=('craft', 'ffmpeg', 'hyperframes', 'scenes', 'models'), default=['craft'])
+    c_uc.add_argument('--components', nargs='+', choices=('craft', 'ffmpeg', 'hyperframes', 'scenes', 'gflow', 'colab', 'deepfilternet', 'models'), default=['craft'])
     c_uc.add_argument('--review-dir', help='Directory for persistent change assessments and validation receipts')
     c_uc.add_argument('--verify-pair', action='store_true', help='Stage official candidates and compare real renders in review directory')
     c_uc.add_argument('--state', help='Optional JSON state file for previously seen upstream tags')

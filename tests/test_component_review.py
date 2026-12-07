@@ -74,3 +74,62 @@ class ComponentReviewTests(unittest.TestCase):
         self.assertEqual(untracked, {'filmcraft', 'effectcraft', 'pyscenedetect'})
         for operations in review.OPERATIONS.values():
             self.assertFalse(set(operations.split(', ')) - api.operations().keys())
+
+    def test_peripheral_cli_components_observe_and_isolate_from_models(self):
+        self.assertEqual(
+            api.arguments_from_params(
+                'upstream-check',
+                {'components': ['ffmpeg', 'hyperframes', 'scenes', 'gflow', 'colab', 'deepfilternet']},
+            ),
+            ['--components', 'ffmpeg', 'hyperframes', 'scenes', 'gflow', 'colab', 'deepfilternet'],
+        )
+        releases = {
+            'ffroliva/gflow-cli': {'tag_name': 'v0.115.0', 'html_url': 'https://github.com/ffroliva/gflow-cli/releases/tag/v0.115.0', 'body': 'notes'},
+            'Rikorose/DeepFilterNet': {'tag_name': 'v0.5.6', 'html_url': 'https://github.com/Rikorose/DeepFilterNet/releases/tag/v0.5.6', 'body': ''},
+        }
+        cli_outputs = {
+            'gflow.exe': 'gflow, version 0.114.0\n',
+            'deep-filter.exe': 'deep_filter 0.5.6\n',
+            'colab.exe': 'Version: 0.8.0\n',
+        }
+
+        class FakeProc:
+            def __init__(self, stdout):
+                self.returncode = 0
+                self.stdout = stdout
+                self.stderr = ''
+
+        def fake_run(cmd, **_kwargs):
+            return FakeProc(cli_outputs[Path(cmd[0]).name])
+
+        with patch.object(review.guard, '_github_json', side_effect=lambda repo, _ep, timeout=15: releases[repo]), \
+                patch.object(review, '_response', return_value=json.dumps({'info': {'version': '0.8.1'}})), \
+                patch.object(review.runtime_paths, 'discover_gflow_cli', return_value=Path('C:/bin/gflow.exe')), \
+                patch.object(review.runtime_paths, 'discover_deepfilter_cli', return_value=Path('C:/bin/deep-filter.exe')), \
+                patch.object(review.runtime_paths, 'discover_colab_cli', return_value=Path('C:/bin/colab.exe')), \
+                patch.object(review.subprocess, 'run', side_effect=fake_run):
+            gf_up, gf_loc = review._observe('gflow', 5)
+            df_up, df_loc = review._observe('deepfilternet', 5)
+            cb_up, cb_loc = review._observe('colab', 5)
+        self.assertEqual((gf_up['revision'], gf_loc['installed_version']), ('v0.115.0', '0.114.0'))
+        self.assertEqual((df_up['revision'], df_loc['installed_version']), ('v0.5.6', '0.5.6'))
+        self.assertEqual((cb_up['revision'], cb_loc['installed_version']), ('0.8.1', '0.8.0'))
+
+        with patch.object(review.runtime_paths, 'discover_deepfilter_cli', return_value=None), \
+                patch.object(review.guard, '_github_json', return_value=releases['Rikorose/DeepFilterNet']):
+            _, df_missing = review._observe('deepfilternet', 5)
+        self.assertEqual(df_missing, {'installed': False, 'path': None, 'installed_version': None})
+
+        comp = {}
+        review._record(comp, {'revision': '0.8.0', 'source': 'https://pypi.org/project/google-colab-cli/0.8.0/'}, {}, 't1')
+        bumped = review._record(comp, {'revision': '0.8.1', 'source': 'https://pypi.org/project/google-colab-cli/0.8.1/'}, {}, 't2')
+        self.assertEqual(bumped['compare'], 'https://github.com/googlecolab/google-colab-cli/compare/v0.8.0...v0.8.1')
+
+        seen = []
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(review, '_observe', side_effect=lambda name, _t: (seen.append(name) or ({'revision': 'r', 'source': 'https://example.com'}, {}))):
+            review.scan(['models'], temp, 5)
+            self.assertFalse({'gflow', 'colab', 'deepfilternet'} & set(seen))
+            seen.clear()
+            review.scan(['gflow', 'colab', 'deepfilternet'], temp, 5)
+            self.assertEqual(seen, ['gflow', 'colab', 'deepfilternet'])

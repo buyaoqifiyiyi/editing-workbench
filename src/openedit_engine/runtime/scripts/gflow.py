@@ -15,9 +15,9 @@ import media_prep
 import runtime_paths
 
 RETIRING_MODELS = {
-    'omni-flash': '2026-12-05 (use omni-1.2 or omni-1.2-flash instead)',
-    'veo-fast': '2026-12-05 (use veo-lite or omni-1.2 instead)',
-    'veo-quality': '2026-12-05 (use veo-lite or omni-1.2 instead)',
+    'omni-flash': '2026-12-07 (use omni-1.2 or omni-1.2-flash instead)',
+    'veo-fast': '2026-12-07 (use veo-lite or omni-1.2 instead)',
+    'veo-quality': '2026-12-07 (use veo-lite or omni-1.2 instead)',
 }
 IMAGE_MODELS = ('nano2', 'nano21', 'nano2.1', 'nano-2.1', 'nano-pro', 'nano2-lite', 'image4', 'imagen4')
 VIDEO_MODELS = ('omni-1.2', 'omni-1.2-flash', 'omni-flash', 'veo-lite', 'veo-fast', 'veo-quality', 'veo-lite-lp')

@@ -250,7 +250,7 @@ CATALOG = (
         'id': 'hyperframes',
         'tier': 'full',
         'kind': 'npm_hyperframes',
-        'packages': ('hyperframes@0.10.0', 'gsap@3.15.1'),
+        'packages': ('hyperframes@0.10.18', 'gsap@3.15.1'),
         'license': 'Apache-2.0',
         'size_mb': 112,
         'description': 'Headless HyperFrames + GSAP data-motion overlay backend (requires Node.js >=22.19 + Chrome/Edge).',

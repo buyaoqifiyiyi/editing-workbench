@@ -41,11 +41,13 @@ FC/EC 新版本进入 `upstream-upgrade` 的候选验证时，完整 `contract-c
 
 ### FFmpeg、HyperFrames、场景检测与离线模型
 
-维护者执行 `openedit upstream-check --components ffmpeg hyperframes scenes models --review-dir D:/OpenEditReview`。可以只选一组，或加上 `craft` 同时检查两个主后端。MCP 的 `start_job` 接受操作名 `upstream-check` 和相同的 `components` 数组、`review_dir`。省略目录时结果只写到命令输出。省略组件参数时沿用原有 Craft 流程。
+维护者执行 `openedit upstream-check --components ffmpeg hyperframes scenes models --review-dir D:/OpenEditReview`。可以只选一组，或加上 `craft` 以及 `gflow`、`colab`、`deepfilternet` 分组同时检查。MCP 的 `start_job` 接受操作名 `upstream-check` 和相同的 `components` 数组、`review_dir`。省略目录时结果只写到命令输出。省略组件参数时沿用原有 Craft 流程。
 
 打开目录中的 `component-review.md` 查看各组件的观察记录。原始 `component-review.json` 保存上游版本、发布说明或提交链接、本机探测结果，以及每次观察到变化时的记录。在 `components → 名称 → history` 的对应记录填写 `impact`、`decision` 和 `evidence`，分别写明受影响的工作台能力、处理决定、可复查的命令或产物。下次运行会更新 Markdown 并保留旧记录。网络故障单独写入 `last_scan.errors`，可重试相应分组。
 
 模型扫描复用安装清单，读取官方仓库修订和文件元数据；对本机清单目录中已安装且上游提供 SHA-256 的 Hugging Face 权重比较内容摘要。新修订会分别列出清单文件变化及仓库新增、移除的文件，便于区分权重更新和可选新变体。本机探测与文件一致性是两种证据，能力验证另需实际运行对应工作流。`history` 记录每次扫描所见版本，跳过扫描期间的中间版本时可沿来源与比较链接追查。这四组扫描均按开发者请求运行。
+
+- **升级即评估适配（禁止只换二进制）**：每次升级任何上游组件时，必须同步核对新版 Release Notes 与实机 `--help`/能力清单，将关键变更明确分为「自动生效 / 值得接入工作台 / 暂缓（附理由）」三类；同步基线版本号与低风险高价值适配（附单元测试与实机验收），再把 `impact`、`decision` 与 `evidence` 写入 `component-review.json` 并刷新 `component-review.md`，不得升完仍留空白 `pending`。
 
 ### FilmCraft 和 EffectCraft 的逐版记录
 

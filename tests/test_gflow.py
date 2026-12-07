@@ -68,7 +68,7 @@ class GflowTests(unittest.TestCase):
             self.assertEqual(res['status'], 'dry_run')
             self.assertIn('--out-dir', res['command'])
             self.assertIn('--max-credits', res['command'])
-            self.assertTrue(any('2026-12-05' in w for w in res['warnings']))
+            self.assertTrue(any('2026-12-07' in w for w in res['warnings']))
 
 
 if __name__ == '__main__':
