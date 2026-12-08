@@ -32,7 +32,11 @@ openedit guide reference/creative-knowledge-techniques
 | 口播一键粗剪、横转竖跟拍、响度母带或快速草稿 | [已学课程实战总手册](course-techniques-openedit.md#声音处理字幕高亮与口播粗剪一条龙) 与 `capabilities` | [竖屏重构图](capabilities.md#auto-reframe)、[一键粗剪](capabilities.md#rough-cut)、[响度母带](capabilities.md#audio-master) |
 | 纪录、产品、解说或旅行等不同片型 | [纪录](styles/documentary.md)、[商业](styles/commercial.md)、[解说](styles/explainer.md)、[Vlog](styles/vlog.md) 中对应段落 | 按实际内容补查声音、文字或连接，不把剧情结构套给所有任务 |
 | 短剧、竖屏微短剧、爽剧或 AI 短剧全流程 | `reference/short-drama`：14条教程+6部9:16真剧实测（前3s钩子、正反打轴线、3–5帧强推、0.2s音效、安全区y轴） | [已学课程实战总手册](course-techniques-openedit.md)、[全链路制片指南](../guides/production.md) |
-| AI 视频提示词穿帮（多手/悬空/遮挡）、成片不吸引人、夹帧漏检或开源拟音/配乐选型 | `reference/ai-video-prompting-and-appeal`：2025–2026 六大官方提示词规范、6 条物理防穿帮红线、商业吸引力与真实声场法则、双级审片/救片与 8 个开源项目对照 | [短剧全流程实战](short-drama.md)、[全链路制片指南](../guides/production.md) |
+| AI 视频提示词穿帮（多手/悬空/遮挡）、成片不吸引人、夹帧漏检或开源拟音/配乐选型 | `reference/ai-video-prompting-and-appeal`：2025–2026 主流模型提示词规范、6 条物理防穿帮红线、商业吸引力与真实声场法则、双级审片/救片与 8 个开源项目对照 | [短剧全流程实战](short-drama.md)、[全链路制片指南](../guides/production.md) |
+| 从零写/改剧本、商业片 6 形态、纪录片非虚构硬门或对白三测与人物弧 | `reference/screenwriting-craft`：Writer/Director 分工、结构/人物/对白带条件技法、全片型分化、12 维诊断与 5 项可失败门 | [剧情、情绪与结构](creative-knowledge-story.md)、[全类型片呈现指南](genre-playbooks.md) |
+| 按类型定调（悬疑/动作/爱情/喜剧/恐怖/犯罪/商业/纪录/MV/动画）或选导演视觉风格 | `reference/genre-playbooks`：6 大叙事类型 9 维呈现契约、非剧情片型速查表与十大导演视觉差异矩阵 | [全片型剧本写作](screenwriting-craft.md)、[电影分镜与场面调度](storyboard-blocking-camera.md) |
+| 写专业分镜、14 步镜头路由、场面调度/180°轴线/动作预演、竖屏构图或 2D 绘制语言 | `reference/storyboard-blocking-camera`：14 步镜头决策、9 维情绪翻译、4 种运镜时相、Spatial Blocking/Action PREVIS、竖屏与 2D 动画等效表 | [全类型片呈现指南](genre-playbooks.md)、[AI 提示词编译与生图母版](prompt-compilation-craft.md) |
+| AI 提示词增量编译（Source Carries State/Clip 防火墙/海螺 H3）、生图母版与审美 6 判据 | `reference/prompt-compilation-craft`：6 大编译铁律、Seedance 2.5/MiniMax H3 编译、GPT Image/Midjourney/Seedream 生图规范与审美 6 判据 | [AI 视频防穿帮手册](ai-video-prompting-and-appeal.md)、[全链路制片指南](../guides/production.md) |
 | 不确定开源后端能否做、如何校验或预览 | `reference/creative-knowledge-workflows`：工具与证据 | [能力状态](capabilities.md)、[计划格式](plan-format.md)、[剪辑执行流程](../guides/editing.md) |
 | 想追查知识来自哪里、是否真正观看 | `reference/creative-knowledge-sources` | 各主题引用的来源和项目外验收记录 |
 

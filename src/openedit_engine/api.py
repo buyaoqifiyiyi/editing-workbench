@@ -1663,6 +1663,14 @@ _KNOWLEDGE_SYNONYMS = (
      ('deepfilternet', '神经降噪', '降噪', 'denoise', 'offline-denoise')),
     (('whisperx', '强制对齐', '说话人分离', 'diarize', '多人访谈字幕'),
      ('whisperx', '对齐', '说话人', 'diarize', 'transcribe', 'transcription')),
+    (('剧本', '编剧', '剧作', '三幕', '潜台词', '对白', '遮名测试', '互换测试', '行动测试', '人物弧', 'misbelief', '可失败门', '商业事实', '纪录片硬门', '故事解剖', '四角对抗', '故事圈', 'story circle', '起承转合', 'kishotenketsu', '救猫咪', '桌下炸弹', '三拍法则', 'straight man', '双栏脚本', 'av script', 'paper edit', 'fountain', 'pas', 'bab', 'video essay', 'screenwriting-craft'),
+     ('剧本', '编剧', '剧作', '对白', '潜台词', '人物', '场景', '冲突', '商业事实', '非虚构', '故事圈', '起承转合', 'av', 'script', 'screenwriting-craft')),
+    (('类型片', '悬疑', '惊悚', '动作片', '爱情片', '喜剧', '恐怖片', '犯罪片', '类型承诺', '导演风格', '王家卫', '诺兰', '黑泽明', '芬奇', '库布里克', '维伦纽瓦', '奉俊昊', '科幻', '奇幻', '冰山法则', '武侠', '成龙动作', '埃德加赖特', '桌面广告', '探针镜头', 'probe lens', '高速升格', '双倍速对口型', 'mv分镜', 'genre-playbooks'),
+     ('类型', '悬疑', '动作', '爱情', '喜剧', '恐怖', '犯罪', '科幻', '武侠', '探针', '升格', '承诺', '导演', '视觉风格', 'genre-playbooks')),
+    (('分镜', '故事板', '场面调度', 'blocking', '180度轴线', '越轴', '姿态继承', '运镜时相', '运动能量', '动作预演', 'action previs', '触发词', '竖屏构图', '2d动画', '绘制媒介', '赛璐璐', '停格', 'impact frame', 'smear', '视觉故事', '对比亲和', '三角形机位', '30度原则', 'short-siding', 'bbc五镜头', '5-shot', '匹配切', 'match cut', '焦段心理', 'ekonte', '一拍二', '迪士尼十二法则', 'staging', 'anticipation', 'storyboard-blocking-camera'),
+     ('分镜', '调度', '轴线', 'blocking', '姿态', '运镜', '时相', '预演', '竖屏', '绘制', '版面', '2d_anime', '视觉', '机位', '匹配切', 'ekonte', 'storyboard-blocking-camera')),
+    (('提示词编译', 'source carries state', '增量delta', 'clip防火墙', '负面词散布', '海螺', 'minimax', 'h3', 'gpt image', 'midjourney', 'seedream', '生图母版', '审美判据', '视觉重心', '字数预算', 'flux', '无负向词', 'oref', 'sref', '伦勃朗光', 'rembrandt', '明暗对照', 'chiaroscuro', 'practical light', 'cinestill', 'vision3', 'portra', 'prompt-compilation-craft'),
+     ('提示词', '编译', 'delta', 'minimax', 'h3', 'veo', 'sora', 'kling', 'wan', 'runway', 'flux', 'gpt-image', 'midjourney', 'oref', 'sref', '生图', '母版', '布光', '胶片', '审美', '判据', 'prompt-compilation-craft')),
 )
 _KNOWLEDGE_STOP = frozenset(('如何', '怎么', '这个', '那个', '一个', '我们', '需要', '可以', '应该', '一下', '问题', '什么'))
 _ANCHOR_RE = re.compile(r'^<a\s+id=["\']([^"\']+)["\']\s*>\s*</a>\s*$')

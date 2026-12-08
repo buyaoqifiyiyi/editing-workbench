@@ -11,14 +11,14 @@
 ### 第 0 阶段：LibTV 免费策划、独立改编与同款定调（Brief + BPM 定调）
 
 1. **LibTV Skill + Agent 免费策划与独立判断（0 积分，从零制片默认起步）**：若当前环境已接入 `LibTV` MCP，从零策划产品片、广告、宣传片或短剧前，先调用 `search_skill_templates` 找到匹配片型的策划 Skill（如《产品TVC广告》），新建项目并以 **`autoGenerate: false`（0 积分纯文字策划，严禁开启自动生图/生视频扣费）** 调 `run_agent` 产出四幕结构、情绪曲线、口播草案、分镜提示词与音效思路；**严禁盲目照搬 LibTV 原稿**，必须结合实际素材现状、产品事实纠错（修正原图错字/重复词）、合规与品牌边界（去店名、真瓶身抠图防 AI 改字）、实测 BGM 拍点、自然语速与画幅观感做独立判断和二次改编后再落地（未接入 `LibTV` 时直接本机策划）。
-2. **拉片量化对照**：用 `openedit reference --detector pyscenedetect` 拆 1–3 条标杆成片读出 `editing_rhythm`（`ASL`、`pacing_quarters_cpm`、`dominant_palette_hex`），结合 [产品宣传片实战](../references/product-promo.md) / [企业宣传片实战](../references/corporate-promo.md) / [短剧全流程](../references/short-drama.md) 定 4 幕结构与色调（过往实测标杆见 [商业案例归档](../references/cases/commercial-cases.md)）。
+2. **拉片量化对照**：用 `openedit reference --detector pyscenedetect` 拆 1–3 条标杆成片读出 `editing_rhythm`（`ASL`、`pacing_quarters_cpm`、`dominant_palette_hex`），结合 [产品宣传片实战](../references/product-promo.md) / [企业宣传片实战](../references/corporate-promo.md) / [短剧全流程](../references/short-drama.md) 与 [剧本写作](../references/screenwriting-craft.md) / [分镜调度](../references/storyboard-blocking-camera.md) 定结构、色调与机位（过往实测标杆见 [商业案例归档](../references/cases/commercial-cases.md)）。
 3. **先定音再定画**：用 `openedit stock` 检入 **CC0 / CC-BY** 音乐与物理拟音，跑 `music-structure` 定 `BPM`、下行拍与 Drop。
 
 ### 第 1 阶段：母版锁相与预算门禁（防多镜漂移）
 
 1. **视觉母版与中文包装生图分流**：
    - 无密集汉字包装时，用 `openedit gflow image`（`nano2`）在同一项目锁光影；含明确中文品名/规格时，改用对汉字还原度更高的 2K 生图渠道（如本地 `rhTV` MCP `Seedream 5.5`）出关键帧，再交 Flow（`veo-lite` / `omni-1.2`）专注 `i2v`。
-   - **实景写实四约束与 1:1 汉字验真**：生图提示词写明空场无人、真实道具比例、接触阴影与桌面/水台垂直倒影、统一光温；出图必拼 **1:1 包装汉字裁切图（`text_crops_qa.jpg`）** 逐字核对再进视频生成。客户底图明显拉低质感或做作品集高定时，主动建议升级为极简高定棚拍场景。
+   - **实景写实四约束与 1:1 汉字验真**：生图提示词写明空场无人、真实道具比例、接触阴影与桌面/水台垂直倒影、统一光温（写法与渠道边界见 [生图与编译规范](../references/prompt-compilation-craft.md)）；出图必拼 **1:1 包装汉字裁切图（`text_crops_qa.jpg`）** 逐字核对再进视频生成。客户底图明显拉低质感或做作品集高定时，主动建议升级为极简高定棚拍场景。
 2. **费用预算与授权**：查 `openedit gflow credits` 与 `openedit colab-3d usage`，列清 Flow 积分、Colab GPU 选型与免费音效计划后再进第 2 阶段。
 
 ### 第 2 阶段：并行三线资产制造（AI 实拍 + 真实五层声场 + 1:1 云端 3D）

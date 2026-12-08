@@ -17,6 +17,7 @@
 | **Runway Gen-4** | 纯自然语言**正向运动**描写（镜头与主体相对位移） | 单镜聚焦清晰连续动势，少过早硬切 | 用 `@subject` 锚定跨镜角色一致 | 避免堆叠负向词（防语义反转/发僵） |
 | **Kling 2.5** | 主体 + 运动向量 + 落点 + 简洁机位 | 单镜**严控 3–4 条指令上限**；1 镜 1 核心主体 | **I2V 严禁复述首帧外貌/衣着**，只写怎么动与**落点** | 禁用抽象副词堆叠，写清受力和回稳点 |
 | **Wan 2.2 (MoE)** | 主体 + 空间层次 + 速率幅度 + 光影 | 高噪定宏观轨迹，低噪合成材质纹理 | 写明 **`layered composition` / 前中后纵深**防平面化 | 明确运动速率与幅度防边缘糊边 |
+| **MiniMax H3（海螺 3）** | 官方三段式：`参考素材说明 → 核心创意（主风格+主体地点事件） → 画面过程说明 → 反向提示词` | 4–15s；支持多 Shot 分段或显式写“不要切镜”做一镜到底 | 全能参考上限 9 图/3 视频/3 音频（混合 `<=12`）；首尾帧 2 图不自动切镜 | 显式标注 J/L-cut；末尾附 `非叙事性音乐：N/A` |
 
 **通用单镜骨架**：`起点定格（朝向/重心/双手与支撑面）→ 因果动作（触发+单手/身体接触）→ 落点与同步（明确支撑点，不抢手才写环境变化）→ 机位运动（单轨迹）→ 声音时间线（对白归属 + 物理拟音 + 环境底声）`。
 
@@ -91,4 +92,4 @@
 | **[shijue-aid/aid-studio](https://github.com/shijue-aid/aid-studio)** | MIT | 开源全栈 AI 短剧导演台与资产预览台 | 跨集角色/音色台账参考 |
 | **[shiz81463/vertical-drama-director-skills](https://github.com/shiz81463/vertical-drama-director-skills)** | 未声明（仅思路） | `frame-residue` 6 源、`rescue-playbook`、`73%` 跨切、禁手搓声 | 夹帧扫描与 `triage` 已内置 `media-qc`/`audit` |
 
-- **衔接入口**：分镜提示词见 [短剧全流程](short-drama.md) + 本手册一二章；商业拉片见 [产品宣传片](product-promo.md) + [创作修订](creative-review.md) + 三章；声音母带见 `sfx-search`/`separate`/`audio-master`；审片救片见 [全链路制片](../guides/production.md) + `audit` + 四章；开源追溯见 [知识来源](creative-knowledge-sources.md)。
+- **衔接入口**：分镜提示词与全片型创作见 [全片型剧本写作](screenwriting-craft.md)、[全类型片呈现指南](genre-playbooks.md)、[电影分镜与场面调度](storyboard-blocking-camera.md)、[提示词编译与生图母版](prompt-compilation-craft.md) 及 [短剧全流程](short-drama.md)；商业拉片见 [产品宣传片](product-promo.md) + [创作修订](creative-review.md) + 三章；声音母带见 `sfx-search`/`separate`/`audio-master`；审片救片见 [全链路制片](../guides/production.md) + `audit` + 四章；开源追溯见 [知识来源](creative-knowledge-sources.md)。

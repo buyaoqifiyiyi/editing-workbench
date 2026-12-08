@@ -402,6 +402,37 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             hits = api.search_knowledge(query, 5)['results']
             self.assertIn(expected_guide, {r['guide'] for r in hits}, (query, hits))
 
+    def test_screenwriting_genre_storyboard_and_prompt_compilation_guides_are_searchable(self):
+        new_guides = (
+            'reference/screenwriting-craft',
+            'reference/genre-playbooks',
+            'reference/storyboard-blocking-camera',
+            'reference/prompt-compilation-craft',
+        )
+        registered = api.paths()['guides']
+        for name in new_guides:
+            with self.subTest(guide=name):
+                self.assertIn(name, registered)
+                text = api.read_guide(name)
+                self.assertTrue(text.strip())
+                self.assertLess(len(text.encode('utf-8')), 20000, f'{name} exceeded 20KB budget')
+
+        for query, expected_guide in (
+            ('剧本 潜台词 遮名测试 互换测试 可失败门', 'reference/screenwriting-craft'),
+            ('纪录片 来源事实门 重现边界 商业事实', 'reference/screenwriting-craft'),
+            ('悬疑 喜剧 恐怖 犯罪 类型承诺 导演风格差异', 'reference/genre-playbooks'),
+            ('分镜 14步路由 场面调度 180度轴线 合法越轴 姿态继承', 'reference/storyboard-blocking-camera'),
+            ('2D动画 绘制媒介 等效表达 停格 smear 竖屏构图', 'reference/storyboard-blocking-camera'),
+            ('提示词编译 Source Carries State MiniMax H3 Midjourney GPT Image 审美判据', 'reference/prompt-compilation-craft'),
+            ('起承转合 故事圈 四角对抗 双栏 AV Script PAS BAB Video Essay', 'reference/screenwriting-craft'),
+            ('科幻 冰山法则 武侠 探针镜头 高速升格 双倍速对口型 MV', 'reference/genre-playbooks'),
+            ('视觉故事 对比亲和 三角形机位 Short-siding BBC五镜头 Ekonte 一拍二', 'reference/storyboard-blocking-camera'),
+            ('Veo 3.1 对白字数预算 FLUX 无负向词 Midjourney oref 伦勃朗光 CineStill 800T', 'reference/prompt-compilation-craft'),
+        ):
+            with self.subTest(query=query):
+                hits = api.search_knowledge(query, 5)['results']
+                self.assertIn(expected_guide, {r['guide'] for r in hits}, (query, hits))
+
 
 class KnowledgeMcpTests(unittest.IsolatedAsyncioTestCase):
     async def test_mcp_retrieves_knowledge_and_explains_endpoints(self):
