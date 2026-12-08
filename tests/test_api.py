@@ -52,10 +52,10 @@ class EngineInterfaceTests(unittest.TestCase):
                      'auto-reframe', 'rough-cut', 'audio-master', 'sfx', 'sfx-search',
                      'music-structure', 'motion-analyze', 'interpolate', 'depth',
                      'shot-search', 'shader-fx', 'stock', 'gflow', 'colab-sr', 'colab-3d', 'mesh-avatar', 'audit', 'bootstrap',
-                     'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover', 'craft-tools', 'craft-cli', 'craft-session', 'effectcraft-layout', 'hyperframes-catalog', 'manim', 'sam2', 'music-gen', 'editorial-ops', 'style-profile'):
+                     'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover', 'craft-tools', 'craft-cli', 'craft-session', 'effectcraft-layout', 'hyperframes-catalog', 'manim', 'blender', 'sam2', 'music-gen', 'editorial-ops', 'style-profile'):
             self.assertIn(name, schemas)
         self.assertEqual(set(schemas), set(api.operations()))
-        self.assertEqual(len(schemas), 69)
+        self.assertEqual(len(schemas), 70)
         self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'project': 'cut.ecproj'}),
                          ['--backend', 'effectcraft', '--project', 'cut.ecproj'])
         self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'bridge_port': 9278}),
@@ -218,9 +218,18 @@ class EngineInterfaceTests(unittest.TestCase):
              ['shape', '--input', 'solo.png', '--out', 'shape_out', '--gpu', 'L4', '--steps', '30', '--octree-resolution', '320', '--dry-run']),
             ('colab-3d', {'subcommand': 'render', 'out': 'r_out', 'mode': 'turntable', 'mesh': 'a.glb', 'hdri': 'studio_small_09', 'backdrop': 'dark', 'frames': 60, 'normalize': True, 'dry_run': True},
              ['render', '--out', 'r_out', '--mode', 'turntable', '--mesh', 'a.glb', '--hdri', 'studio_small_09', '--backdrop', 'dark', '--frames', '60', '--normalize', '--dry-run']),
+            ('colab-3d', {'subcommand': 'render', 'out': 'rb_out', 'mode': 'blend', 'blend': 's.blend', 'backdrop': 'transparent', 'format': 'mov', 'engine': 'cycles', 'dry_run': True},
+             ['render', '--out', 'rb_out', '--mode', 'blend', '--blend', 's.blend', '--backdrop', 'transparent', '--format', 'mov', '--engine', 'cycles', '--dry-run']),
+            ('colab-3d', {'subcommand': 'exec', 'out': 'ce_out', 'skill': 'blender-core', 'script': 'env_report.py', 'blend': 's.blend', 'download_blend': True, 'dry_run': True},
+             ['exec', '--out', 'ce_out', '--skill', 'blender-core', '--script', 'env_report.py', '--blend', 's.blend', '--download-blend', '--dry-run']),
             ('manim', {'subcommand': 'status'}, ['status']),
             ('manim', {'subcommand': 'render', 'script': 's.py', 'scene': 'Demo', 'out': 'm_out', 'quality': 'h', 'fps': 30, 'transparent': True, 'dry_run': True},
              ['render', '--script', 's.py', '--scene', 'Demo', '--out', 'm_out', '--quality', 'h', '--fps', '30', '--transparent', '--dry-run']),
+            ('blender', {'subcommand': 'status'}, ['status']),
+            ('blender', {'subcommand': 'skills', 'query': 'lighting', 'limit': 10}, ['skills', '--query', 'lighting', '--limit', '10']),
+            ('blender', {'subcommand': 'read-skill', 'name': 'blender-lighting-lookdev'}, ['read-skill', '--name', 'blender-lighting-lookdev']),
+            ('blender', {'subcommand': 'render-glb', 'mesh': 'hero.glb', 'out': 'bl_out', 'mode': 'turntable', 'backdrop': 'transparent', 'hdri': 'none', 'frames': 24, 'dry_run': True},
+             ['render-glb', '--mesh', 'hero.glb', '--out', 'bl_out', '--mode', 'turntable', '--backdrop', 'transparent', '--hdri', 'none', '--frames', '24', '--dry-run']),
             ('captions', {'plan': 'p.json', 'srt': 'c.srt', 'timebase': 'source', 'index': [0], 'strip_trailing_periods': True, 'out': 'cap_plan.json'},
              ['p.json', '--srt', 'c.srt', '--timebase', 'source', '--index', '0', '--out', 'cap_plan.json', '--strip-trailing-periods']),
             ('audio-master', {'input': 'a.wav', 'out': 'am_aac_out', 'preset': 'streaming_aac'},

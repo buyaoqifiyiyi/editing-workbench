@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import time
 
+import blender_backend
 import craft_rpc
 import effectcraft_backend
 import file_hash
@@ -914,7 +915,12 @@ def build_project(
         ov_root.mkdir()
         for idx, ov in enumerate(plan['overlays']):
             ov_backend = ov.get('backend', 'effectcraft')
-            builder = hyperframes_backend.build_overlay if ov_backend == 'hyperframes' else effectcraft_backend.build_overlay
+            if ov_backend == 'hyperframes':
+                builder = hyperframes_backend.build_overlay
+            elif ov_backend == 'blender':
+                builder = blender_backend.build_overlay
+            else:
+                builder = effectcraft_backend.build_overlay
             ov_res = builder(
                 ov,
                 ov_root / f'{idx:02d}_{ov["name"]}',

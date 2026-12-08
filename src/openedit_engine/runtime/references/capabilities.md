@@ -219,8 +219,14 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 <a id="colab-3d"></a>
 ## Google Colab 云端图生 3D 与棚拍 HDRI 渲染（colab-3d，可选）
 
-- 通过 `openedit colab-3d`（MCP `start_job(operation="colab-3d", ...)`）调用本机已授权的 **`google-colab-cli`**，完成“单主体参考图 → 1:1 几何外壳（`Hunyuan3D-2mini` `.glb`）→ Blender 4.2 Cycles + Poly Haven CC0 棚拍柔光 HDRI 光追渲染（`preview` / `turntable` / `custom`）”闭环。
-- **内置一致性与防漏费守卫**：自动绕开 Colab Python 3.13 的 `hf-xet` 下载死锁并 `--no-deps` 锁死兼容依赖与重启内核；使用 `Is Camera Ray` 隔离开相机纯黑/纯白背板与 360° 棚拍 HDRI 反射、`max_span` 归一化与 `Smooth(0.50, 18)` 消阶梯；全部临时会话在 `finally` 中强制执行 `colab stop` 并写入 `.provenance.json`，视频自动严格解码与可选 `--normalize`。详见 [Google Colab 云端 3D 渲染指南](colab-3d.md)。
+- 通过 `openedit colab-3d`（`shape`/`render`/`exec`，MCP `start_job(operation="colab-3d", ...)`）调用本机已授权的 **`google-colab-cli`**，完成“单主体参考图 → 1:1 几何外壳（`Hunyuan3D-2mini` `.glb`）→ Blender 5.2.3 LTS Cycles/EEVEE + Poly Haven CC0 棚拍柔光 HDRI 光追渲染（`preview` / `turntable` / `blend` / `custom`，支持 `--backdrop transparent` 直出 ProRes 4444 `.mov`）以及云端按需运行 `EL4CTEO/blender-skills`（`exec`）”闭环。
+- **内置一致性与防漏费守卫**：自动绕开 Colab Python 3.13 的 `hf-xet` 下载死锁并 `--no-deps` 锁死兼容依赖与重启内核；使用 `Is Camera Ray` 隔离开相机背板与 360° 棚拍 HDRI 反射、`max_span` 归一化与 `Smooth(0.50, 18)` 消阶梯；全部临时会话在 `finally` 中强制执行 `colab stop` 并写入 `.provenance.json`，视频自动严格解码与可选 `--normalize`。详见 [Google Colab 云端 3D 渲染指南](colab-3d.md)。
+
+<a id="blender-3d"></a>
+## 本机 Blender 5.2+ 3D 渲染与技能栈（blender，可选）
+
+- 通过 `openedit blender`（`status`/`skills`/`read-skill`/`exec`/`render`/`render-glb`，MCP `start_job(operation="blender", ...)`）或在 `edit-plan.json` 的 `overlays[]` 声明 `backend: "blender"`，按需调用独立存放在 `%LOCALAPPDATA%\OpenEditTools\blender-skills` 的 **28 个 `EL4CTEO/blender-skills` 专业工作流**（零全局上下文占用）与本机 Blender 5.2+（EEVEE / Cycles），直接输出 **`ProRes 4444 RGBA`（`yuva444p12le`）** 透明叠层或 8-bit CFR MP4。
+- **与 `colab-3d` 无缝协同**：云端生成 `.glb` 后可直接在本地跑 `render-glb` 棚拍布光/转盘/轨道渲染（复用 Poly Haven HDRI 或离线三点面光并自动写 `.provenance.json`）。详见 [本机 Blender 5.2+ 与 3D 技能指南](blender.md)。
 
 <a id="manim-animation"></a>
 ## Manim 数学、公式与算法动画（manim，可选）

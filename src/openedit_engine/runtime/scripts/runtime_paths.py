@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import site
 import sys
@@ -10,6 +11,24 @@ RUNTIME_ROOT = Path(__file__).resolve().parents[1]
 RAW_ROOT = Path(__file__).absolute().parents[1]
 _CUDA_DLL_HANDLES = []
 _CUDA_PRELOADED = False
+
+HDRI_PRESETS = {
+    'studio_small_09': {
+        'label': 'Studio Small 09 (CC0 2K dual octabox studio wrap)',
+        'url': 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/studio_small_09_2k.hdr',
+        'license': 'CC0 1.0 (Poly Haven)',
+    },
+    'studio_small_08': {
+        'label': 'Studio Small 08 (CC0 2K balanced product softbox)',
+        'url': 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/studio_small_08_2k.hdr',
+        'license': 'CC0 1.0 (Poly Haven)',
+    },
+    'photo_studio_loft_hall': {
+        'label': 'Photo Studio Loft Hall (CC0 2K broad loft reflections)',
+        'url': 'https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/photo_studio_loft_hall_2k.hdr',
+        'license': 'CC0 1.0 (Poly Haven)',
+    },
+}
 
 
 def external_directory(value, label):
@@ -844,5 +863,120 @@ def discover_whisperx_python():
         import importlib.util
         if importlib.util.find_spec('whisperx') is not None:
             return Path(sys.executable).resolve()
+    return None
+
+
+def _blender_version_key(path):
+    m = re.search(r'(\d+)\.(\d+)(?:\.(\d+))?', str(path))
+    if not m:
+        return (0, 0, 0)
+    return tuple(int(x or 0) for x in m.groups())
+
+
+def discover_blender_exe(explicit=None):
+    """Locate local Blender (>=5.2) executable without starting any GUI."""
+    for raw in (
+        explicit,
+        os.environ.get('OPENEDIT_BLENDER_EXE', '').strip() or None,
+        os.environ.get('BLENDER_EXE', '').strip() or None,
+    ):
+        if raw:
+            cand = Path(os.path.expandvars(str(raw))).expanduser()
+            if cand.is_file():
+                return cand.resolve()
+    which_bin = shutil.which('blender')
+    if which_bin:
+        return Path(which_bin).resolve()
+
+    candidates = []
+    if os.name == 'nt':
+        try:
+            import winreg
+            for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                for subkey in (
+                    r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+                    r'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall',
+                ):
+                    try:
+                        with winreg.OpenKey(hive, subkey) as root_key:
+                            count = winreg.QueryInfoKey(root_key)[0]
+                            for idx in range(count):
+                                try:
+                                    name = winreg.EnumKey(root_key, idx)
+                                    with winreg.OpenKey(root_key, name) as item:
+                                        disp, _ = winreg.QueryValueEx(item, 'DisplayName')
+                                        if 'blender' in str(disp).lower():
+                                            loc, _ = winreg.QueryValueEx(item, 'InstallLocation')
+                                            exe = Path(str(loc)) / 'blender.exe'
+                                            if exe.is_file():
+                                                candidates.append(exe.resolve())
+                                except OSError:
+                                    continue
+                    except OSError:
+                        continue
+        except Exception:
+            pass
+
+        roots = [
+            Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'OpenEditTools',
+            Path(os.environ.get('ProgramFiles', r'C:\Program Files')) / 'Blender Foundation',
+            Path(r'D:\Program Files\Blender Foundation'),
+            Path(r'D:\HRSoftstore\Install\Blender'),
+        ]
+        for root_dir in roots:
+            if not root_dir.is_dir():
+                continue
+            direct = root_dir / 'blender.exe'
+            if direct.is_file():
+                candidates.append(direct.resolve())
+            for folder in root_dir.glob('Blender*'):
+                exe = folder / 'blender.exe'
+                if exe.is_file():
+                    candidates.append(exe.resolve())
+    else:
+        for cand_path in (
+            Path('/Applications/Blender.app/Contents/MacOS/Blender'),
+            Path('/usr/local/bin/blender'),
+            Path('/usr/bin/blender'),
+        ):
+            if cand_path.is_file():
+                candidates.append(cand_path.resolve())
+
+    unique = list(dict.fromkeys(candidates))
+    if not unique:
+        return None
+    return max(unique, key=_blender_version_key)
+
+
+def _normalize_blender_skills_dir(path):
+    cand = Path(os.path.expandvars(str(path))).expanduser().resolve()
+    if (cand / 'blender-core' / 'SKILL.md').is_file():
+        return cand
+    sub = cand / 'skills'
+    if (sub / 'blender-core' / 'SKILL.md').is_file():
+        return sub
+    return None
+
+
+def discover_blender_skills_dir(explicit=None):
+    """Locate isolated EL4CTEO/blender-skills directory (prefers OpenEditTools over global dirs)."""
+    for raw in (
+        explicit,
+        os.environ.get('OPENEDIT_BLENDER_SKILLS_DIR', '').strip() or None,
+    ):
+        if raw:
+            found = _normalize_blender_skills_dir(raw)
+            if found is not None:
+                return found
+
+    tools_root = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'OpenEditTools' / 'blender-skills'
+    found = _normalize_blender_skills_dir(tools_root)
+    if found is not None:
+        return found
+
+    for fallback in (Path.home() / '.agents' / 'skills', Path.home() / '.claude' / 'skills'):
+        found = _normalize_blender_skills_dir(fallback)
+        if found is not None:
+            return found
     return None
 

@@ -57,6 +57,7 @@ CHECKS = {
     'sticker': ('sticker_self_check.py', 'out'),
     'hyperframes': ('hyperframes_self_check.py', 'out'),
     'manim': ('manim_render_self_check.py', 'out'),
+    'blender': ('blender_self_check.py', 'out'),
     'sam2': ('sam2_self_check.py', 'out'),
     'music_gen': ('music_gen_self_check.py', 'out'),
     'audit_project': ('audit_project_self_check.py', 'out'),
@@ -80,6 +81,9 @@ def arguments(kind, out, options):
             except ImportError:
                 pass
         return args
+    if name == 'blender':
+        if runtime_paths.discover_blender_exe() is None:
+            return 'Blender (>=5.2) is required for blender check'
     if kind == 'matting':
         return ['--out', str(out), '--model', str(options.matting_model)]
     if kind == 'face':
@@ -172,6 +176,9 @@ def skip_reason(name, spec, options):
             import numpy  # noqa: F401
         except ImportError:
             return 'numpy is required for hyperframes check'
+    if name == 'blender':
+        if runtime_paths.discover_blender_exe() is None:
+            return 'Blender (>=5.2) is required for blender check'
     if kind == 'matting':
         if not getattr(options, 'matting_model', None):
             return 'needs --matting-model (RVM / BiRefNet / RMBG ONNX weights; engine ships none)'

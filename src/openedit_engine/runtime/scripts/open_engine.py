@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 
+import blender_backend
 import effectcraft_backend
 import filmcraft_backend
 import hyperframes_backend
@@ -116,6 +117,7 @@ def doctor():
             'latex_available': latex_info['available'],
             'license': 'MIT',
         },
+        'blender': blender_backend.probe_status(probe_gpu=False),
         'deepfilternet': {
             'available': df_exe is not None,
             'path': str(df_exe) if df_exe else None,
@@ -185,6 +187,18 @@ def capabilities(query=None, live=False):
             'alpha_overlay_export': 'ProRes 4444 RGBA (.mov, yuva444p12le) -> direct composite onto FilmCraft V2+',
             'caveat': 'Supports 10 built-in offline recipes + 448+ official HyperFrames catalog blocks/components (via hyperframes-catalog) + custom HTML/GSAP/Shader/3D compositions (set backend="hyperframes" in overlays[] or render-overlay spec); requires Node.js >=22.19 + local Chromium/Chrome.',
         },
+        'blender': (lambda st: {
+            'license': st['license'],
+            'available': st['available'],
+            'compatible_5_2_plus': st['compatible_5_2_plus'],
+            'version': st['version'],
+            'skills_dir': st['skills_dir'],
+            'skills_count': st['skills_count'],
+            'hdri_presets': sorted(blender_backend.HDRI_PRESETS),
+            'supports_glb_bridge': True,
+            'alpha_overlay_export': 'ProRes 4444 RGBA (.mov, yuva444p12le) -> direct composite onto FilmCraft V2+',
+            'caveat': 'Requires Blender 5.2 LTS+; runs headless via openedit blender (status/skills/read-skill/exec/render/render-glb) or overlays[].backend="blender" with EL4CTEO/blender-skills loaded on demand from OpenEditTools.',
+        })(blender_backend.probe_status(probe_gpu=False)),
         'mesh_avatar': (lambda ma: {
             'license': 'MIT (Mesh Avatar Studio runtime)',
             'configured': ma['configured'],
@@ -473,10 +487,18 @@ def main(argv=None):
                 core.number(args.preview_time, '--preview-time', 0)
                 if 'duration' in spec and args.preview_time >= core.number(spec['duration'], 'overlay.duration', 0):
                     raise ValueError('--preview-time must be earlier than the overlay duration')
-            if ov_backend not in ('effectcraft', 'hyperframes'):
-                raise ValueError('overlay.backend must be effectcraft or hyperframes')
+            if ov_backend not in ('effectcraft', 'hyperframes', 'blender'):
+                raise ValueError('overlay.backend must be effectcraft, hyperframes, or blender')
             if ov_backend == 'hyperframes':
+                for bad_key in sorted(blender_backend.BLENDER_ONLY_KEYS & set(spec)):
+                    raise ValueError(f'overlay.{bad_key} is only supported with backend="blender"')
                 result = hyperframes_backend.build_overlay(
+                    spec, args.out, render_video=not args.no_video, gpu=args.gpu,
+                    resolution=args.resolution, quality=args.quality, draft=args.draft,
+                    use_cache=not args.no_cache, base_dir=spec_base, preview_time=args.preview_time,
+                )
+            elif ov_backend == 'blender':
+                result = blender_backend.build_overlay(
                     spec, args.out, render_video=not args.no_video, gpu=args.gpu,
                     resolution=args.resolution, quality=args.quality, draft=args.draft,
                     use_cache=not args.no_cache, base_dir=spec_base, preview_time=args.preview_time,
@@ -484,6 +506,8 @@ def main(argv=None):
             else:
                 for bad_key in sorted(hyperframes_backend.HYPERFRAMES_ONLY_KEYS & set(spec)):
                     raise ValueError(f'overlay.{bad_key} is only supported with backend="hyperframes"')
+                for bad_key in sorted(blender_backend.BLENDER_ONLY_KEYS & set(spec)):
+                    raise ValueError(f'overlay.{bad_key} is only supported with backend="blender"')
                 result = effectcraft_backend.build_overlay(
                     spec, args.out, render_video=not args.no_video, gpu=args.gpu,
                     resolution=args.resolution, quality=args.quality, draft=args.draft,

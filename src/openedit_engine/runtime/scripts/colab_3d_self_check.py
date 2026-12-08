@@ -72,7 +72,9 @@ def check(root):
     # 3. Validation & oversize guards.
     _refuses(lambda: colab_3d.cmd_shape(Args(input=str(sample_glb), out=str(root / 'bad-in'), dry_run=True)))
     _refuses(lambda: colab_3d.cmd_render(Args(out=str(root / 'missing-mesh'), mode='preview', dry_run=True)))
+    _refuses(lambda: colab_3d.cmd_render(Args(out=str(root / 'missing-blend'), mode='blend', dry_run=True)))
     _refuses(lambda: colab_3d.cmd_render(Args(out=str(root / 'missing-script'), mode='custom', dry_run=True)))
+    _refuses(lambda: colab_3d.cmd_exec(Args(out=str(root / 'bad-skill'), skill='../bad', script='x.py', dry_run=True)))
     big_img = root / 'big.png'
     big_img.write_bytes(b'\x89PNG\r\n\x1a\n' + b'0' * (2 * 1024 * 1024))
     with patch.object(editor, 'probe', return_value={'kind': 'image', 'width': 64, 'height': 64}):
@@ -81,14 +83,25 @@ def check(root):
         )))
     checks.append('input kind, missing mesh/script, and max-upload guards reject invalid calls')
 
-    # 4. Dry-run shape & render.
+    # 4. Dry-run shape, render (including blend/transparent/mov), and exec.
     dry_shape = colab_3d.cmd_shape(Args(input=str(src_img), out=str(root / 'dry-shape'), dry_run=True))
     dry_render = colab_3d.cmd_render(Args(
         mesh=str(sample_glb), out=str(root / 'dry-render'), mode='turntable', hdri='studio_small_09', backdrop='dark', dry_run=True
     ))
+    sample_blend = root / 'scene.blend'
+    sample_blend.write_bytes(b'BLENDER-v502')
+    dry_blend = colab_3d.cmd_render(Args(
+        blend=str(sample_blend), out=str(root / 'dry-blend'), mode='blend', backdrop='transparent', dry_run=True
+    ))
+    dry_exec = colab_3d.cmd_exec(Args(
+        skill='blender-core', script='env_report.py', blend=str(sample_blend),
+        out=str(root / 'dry-exec'), download_blend=True, dry_run=True,
+    ))
     assert dry_shape['status'] == 'dry_run' and dry_shape['gpu'] == 'L4'
     assert dry_render['status'] == 'dry_run' and dry_render['format'] == 'mp4'
-    checks.append('dry-run resolves shape and render defaults')
+    assert dry_blend['status'] == 'dry_run' and dry_blend['format'] == 'mov' and dry_blend['blender_version'] == '5.2.3'
+    assert dry_exec['status'] == 'dry_run' and dry_exec['skill'] == 'blender-core' and dry_exec['planned_output'].endswith('.blend')
+    checks.append('dry-run resolves shape, render (mp4/mov/blend), and exec defaults')
 
     # 5. Mocked shape extraction (pin + restart-kernel + shape + valid glTF header + auto-stop).
     shape_calls = []
@@ -151,7 +164,47 @@ def check(root):
     })[0]['provider'] == 'google_colab'
     checks.append('mocked preview PNG, turntable MP4 decode, CFR normalize, and provenance pass')
 
-    # 7. Guaranteed colab stop even when remote exec fails for both shape and render.
+    # 7. Mocked mode=blend transparent ProRes 4444 MOV + colab-3d exec with @@JSON@@ & .blend download.
+    def _fake_colab_blend_mov(_cli, argv, *, env, timeout=120, allow_exit_codes=(0,)):
+        if argv[0] == 'exec':
+            return Args(returncode=0, stdout='COLAB_3D_DONE:{"mode":"blend"}\n', stderr='')
+        if argv[0] == 'download':
+            editor.run([
+                editor.tool('ffmpeg'), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+                '-f', 'lavfi', '-i', 'color=c=white@0.5:s=160x90:r=24:d=0.4,format=rgba',
+                '-an', '-c:v', 'prores_ks', '-profile:v', '4444', '-pix_fmt', 'yuva444p12le', str(Path(argv[-1])),
+            ], timeout=60)
+        return Args(returncode=0, stdout='', stderr='')
+
+    with patch.object(colab_sr, '_run_colab', side_effect=_fake_colab_blend_mov):
+        res_blend_mov = colab_3d.cmd_render(Args(
+            blend=str(sample_blend), out=str(root / 'blend-mov-out'), mode='blend',
+            backdrop='transparent', format='mov', frames=10, cli=str(fake_cli), dry_run=False,
+        ))
+    assert res_blend_mov['status'] == 'passed' and res_blend_mov['format'] == 'mov'
+    assert res_blend_mov['output']['probe']['has_alpha'] is True
+
+    def _fake_colab_exec(_cli, argv, *, env, timeout=120, allow_exit_codes=(0,)):
+        if argv[0] == 'exec':
+            return Args(
+                returncode=0,
+                stdout='COLAB_3D_DONE:{"results":[{"ok":true,"blender":"5.2.3"}],"result":{"ok":true,"blender":"5.2.3"},"saved_blend":"/content/saved.blend"}\n',
+                stderr='',
+            )
+        if argv[0] == 'download':
+            Path(argv[-1]).write_bytes(b'BLENDER-v502-saved')
+        return Args(returncode=0, stdout='', stderr='')
+
+    with patch.object(colab_sr, '_run_colab', side_effect=_fake_colab_exec):
+        res_exec = colab_3d.cmd_exec(Args(
+            skill='blender-core', script='env_report.py', blend=str(sample_blend),
+            out=str(root / 'exec-out'), download_blend=True, cli=str(fake_cli), dry_run=False,
+        ))
+    assert res_exec['status'] == 'passed' and res_exec['result']['blender'] == '5.2.3'
+    assert res_exec['saved_blend'] and Path(res_exec['saved_blend']).is_file()
+    checks.append('mocked blend transparent ProRes 4444 .mov and colab-3d exec + .blend download pass')
+
+    # 8. Guaranteed colab stop even when remote exec fails for shape, render, and exec.
     fail_shape_calls = []
 
     def _fake_fail(_cli, argv, *, env, timeout=120, allow_exit_codes=(0,)):
@@ -165,8 +218,11 @@ def check(root):
         _refuses(lambda: colab_3d.cmd_render(Args(
             mesh=str(sample_glb), out=str(root / 'fail-r'), mode='preview', cli=str(fake_cli), dry_run=False
         )))
-    assert sum(1 for c in fail_shape_calls if c[0] == 'stop') == 2
-    checks.append('ephemeral VM stop runs in finally for both shape and render failures')
+        _refuses(lambda: colab_3d.cmd_exec(Args(
+            skill='blender-core', script='env_report.py', out=str(root / 'fail-e'), cli=str(fake_cli), dry_run=False
+        )))
+    assert sum(1 for c in fail_shape_calls if c[0] == 'stop') == 3
+    checks.append('ephemeral VM stop runs in finally for shape, render, and exec failures')
 
     return {
         'status': 'passed',

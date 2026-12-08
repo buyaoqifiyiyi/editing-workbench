@@ -27,7 +27,7 @@
 |---|---|---|
 | **A. AI 实拍 / B-roll 线** | `openedit gflow video --normalize` | **先超分无字原片再剪辑（禁超分已烧字成品）**：用 `colab-sr` 前置将选中无字原片批量超分成 4K 干净底库；**AI 原片必抽至片尾全段密集表**（禁只看前 1.5s），原片自带丝滑扫光/过渡则整段保留（禁同机位碎切叠缩放抽动）；滑轨/形变穿帮改用**已验真 2K 静帧浮点亚像素仿射缓推**（`PIL` `AFFINE`+`BICUBIC`，压轴用 100% 静态帧，避开 FFmpeg `zoompan` 1px 阶梯微抖）；液体后半段发糊则裁前段配 `minterpolate` 慢放。提示词防穿帮与 REV-15 救片见 [AI 视频提示词手册](../references/ai-video-prompting-and-appeal.md) |
 | **B. 五层真实声场与配音红线** | `stock` / `sfx-search`（CC0）+ `separate` + 真人/`LibTV` 配音 | **禁用廉价合成 DSP `whoosh` / `glitch` 怪音**。按“环境底噪 → 陶瓷/触碰物理拟音 → 低通冲击/低音（`<= 180Hz`/`550Hz`）→ `Demucs` 抽空鼓点造真空反差 → 完整返场”编排。**成片旁白严禁使用本机机械 TTS（Edge TTS / Piper `openedit voiceover` 等）**（缺情绪、错断句、无气口）；正式旁白须采用真人录音或已接入的高表现力配音渠道（如 `LibTV` `synthesize_speech` 搭 `speech-2.8-hd` 等），保持 `1.0x` 自然语速并按句意和切镜编排呼吸气口；无可用高表现力渠道须先告知用户确认，绝不静默用机械语音顶替 |
-| **C. 1:1 云端 3D 与插帧线** | `matting --backend birefnet` → `colab-3d`（`Hunyuan3D-2mini` + `render --mode preview` → 全渲）→ `interpolate` | 见 [Colab 3D 指南](../references/colab-3d.md)：全片 3D 镜头必须共用同一套 Poly Haven CC0 棚拍 HDRI 与曲线；合体态保留未剖切 `IntactShell` 防穿帮；**下载后立刻停机** |
+| **C. 1:1 3D 与插帧线** | `matting --backend birefnet` → `colab-3d shape` → 本机 `blender render-glb`（或云端 `colab-3d render`）→ `interpolate` | 见 [Colab 3D](../references/colab-3d.md) 与 [本机 Blender](../references/blender.md)：本机已装 Blender 5.2+ 时优先本机 `blender render-glb` / `overlays[].backend="blender"` 直渲 `.glb`；全片 3D 须共用同套 Poly Haven HDRI，合体态留未剖切 `IntactShell`；用云端渲染时**下载后立刻停机** |
 
 ### 第 3 阶段：后期高精度合成与零误差校准（FC + EC + HyperFrames）
 

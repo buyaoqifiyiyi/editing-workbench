@@ -199,7 +199,7 @@ class RuntimeSafety(unittest.TestCase):
     def test_open_scripts_import_cleanly_in_fresh_process(self):
         probe_cmd = [
             sys.executable, '-c',
-            'import sys; sys.path.insert(0, %r); import runtime_core, craft_rpc, media_prep, effectcraft_backend, hyperframes_backend, filmcraft_backend, open_engine, editor' % SCRIPTS,
+            'import sys; sys.path.insert(0, %r); import runtime_core, craft_rpc, media_prep, effectcraft_backend, hyperframes_backend, blender_backend, filmcraft_backend, open_engine, editor' % SCRIPTS,
         ]
         subprocess.run(probe_cmd, check=True)
         for symbol in ('validate_plan', 'probe', 'snap_range', 'provenance', 'source_delivery', 'build_draft', 'doctor'):

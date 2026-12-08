@@ -29,13 +29,13 @@
 2. **VFR / Hi10P 选择性标准化**：命中 VFR 或 10-bit H.264（`yuv420p10le`）时先用 `openedit normalize-media --input <路径> --out <目录>` 转为 8-bit `yuv420p` CFR，防 `MEDIA UNREADABLE` 与声画漂移；大长片先代理 + `shot-search [--with-motion]` 初筛再只转命中段。
 3. **按需离线 AI 与知识检索**：
    - 用 `openedit knowledge "<问题>"` / MCP `search_knowledge` 检索方法并 `read_guide` 读原文。
-   - 按问题调用白名单工具：`music-gen`（ACE-Step 1.5 MIT 原创配乐）、`music-structure`、`sfx [--from-structure]` / `sfx-search`、`audio-master --preset streaming|streaming_aac|podcast|broadcast`（商业 MP4/AAC 分发推荐 `--preset streaming_aac` 预留 `-1.8 dBTP` 余量）、`beats` / `beat-apply [--use-downbeats]`、`separate`、`ducking`、`denoise-audio`（DeepFilterNet 神经降噪）、`transcribe [--align --diarize]`（WhisperX 对齐/说话人）、`captions --strip-trailing-periods`（商业片自动清句末「。」）、`rough-cut`、`auto-cut`、`auto-reframe`、`matting`、`sam2`（任意物体分割追踪）、`mesh-avatar`、`manim`、`shot-search [--with-motion]`、`motion-analyze`、`interpolate`、`depth`、`shader-fx`、`tracking`/`tracking-apply`。前期快审可对 `build` / `export` / `render-overlay` 加 `--draft`。
+   - 按问题调用白名单工具：`music-gen`（ACE-Step 1.5 MIT 原创配乐）、`music-structure`、`sfx [--from-structure]` / `sfx-search`、`audio-master --preset streaming|streaming_aac|podcast|broadcast`（商业 MP4/AAC 分发推荐 `--preset streaming_aac` 预留 `-1.8 dBTP` 余量）、`beats` / `beat-apply [--use-downbeats]`、`separate`、`ducking`、`denoise-audio`（DeepFilterNet 神经降噪）、`transcribe [--align --diarize]`（WhisperX 对齐/说话人）、`captions --strip-trailing-periods`（商业片自动清句末「。」）、`rough-cut`、`auto-cut`、`auto-reframe`、`matting`、`sam2`（任意物体分割追踪）、`mesh-avatar`、`manim`、`blender`（本机 Blender 5.2+ 3D 渲染、`render-glb` 与按需调用 `EL4CTEO/blender-skills`）、`shot-search [--with-motion]`、`motion-analyze`、`interpolate`、`depth`、`shader-fx`、`tracking`/`tracking-apply`。前期快审可对 `build` / `export` / `render-overlay` 加 `--draft`。
 
 ## 3. 编写计划、校验、轨道整理与工程编译
 
 1. 在独立目录写 `edit-plan.json`（见 [计划格式](../references/plan-format.md) 与 [开源工作流](../references/openedit.md)）：
    - 支持 `64..7680` × `64..4320`、`1..120fps` 自由画布；整微秒边界算术防源重叠；多轨显式 `layer_order` 将字幕置于常规叠层上方，主轨不叫 `video` 时写顶层 `main_track`。
-   - **动效层（所有片型默认必做）**：按 [动效层默认考虑](planning.md#动效层默认考虑) 写进 `overlays[]`——EffectCraft 22 套配方、`layers`/`script`（308 特效/JSX/3D），或 HyperFrames（`backend: "hyperframes"`，含 **14 套** 离线配方及 `hyperframes-catalog` 448+ 组件/自定义 `overlays[].html`，遵循 `hyperframes` 技能契约），全部输出 **`ProRes 4444 RGBA (.mov)`**；不加动效的段落须在 `notes` / `剪辑交付.md` 写明理由。
+   - **动效层（所有片型默认必做）**：按 [动效层默认考虑](planning.md#动效层默认考虑) 写进 `overlays[]`——EffectCraft 22 套配方、`layers`/`script`（308 特效/JSX/3D），HyperFrames（`backend: "hyperframes"`，含 **14 套** 离线配方及 `hyperframes-catalog` 448+ 组件/自定义 `overlays[].html`，遵循 `hyperframes` 技能契约），或本机 Blender（`backend: "blender"`，支持 `.glb`/`.blend`/`.py`/`blender-skills`），全部输出 **`ProRes 4444 RGBA (.mov)`**；不加动效的段落须在 `notes` / `剪辑交付.md` 写明理由。
    - 第三方/AI 生成资产均需带通过校验的 `.provenance.json` sidecar。
 2. 校验与可选合轨：`openedit validate --plan <edit-plan.json>`；多轨显式 `layer_order` 可按 [安全轨道复用](../references/plan-format.md#安全轨道复用) 跑 `openedit layout-tracks` 审阅合轨再决定采用。
 3. **先小样看图再全分辨率导出**：长片或重特效先 `--preview-times` 或 `--draft` 出图核帧，确认无误再全分辨率编译导出与交换：

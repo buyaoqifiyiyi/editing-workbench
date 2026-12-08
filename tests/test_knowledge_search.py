@@ -122,9 +122,9 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             'ai-matting', 'auto-reframe', 'rough-cut', 'audio-master', 'music-structure',
             'sfx-design', 'sfx-search', 'motion-flow', 'interpolate', 'depth-parallax',
             'shot-search', 'shader-fx', 'ducking', 'offline-denoise', 'beat-editing',
-            'offline-tracking', 'project-audit', 'mesh-avatar', 'gflow-media', 'colab-sr', 'colab-3d', 'manim-animation', 'sam2-segmentation', 'music-gen',
+            'offline-tracking', 'project-audit', 'mesh-avatar', 'gflow-media', 'colab-sr', 'colab-3d', 'blender-3d', 'manim-animation', 'sam2-segmentation', 'music-gen',
         )
-        self.assertEqual(len(expected_anchors), 34)
+        self.assertEqual(len(expected_anchors), 35)
         for anchor_id in expected_anchors:
             self.assertIn(f'<a id="{anchor_id}"></a>', text)
         for q in (
@@ -187,6 +187,9 @@ class KnowledgeInterfaceTests(unittest.TestCase):
         manim_hits = api.search_knowledge('manim 数学公式动画', 5)['results']
         self.assertTrue({'capabilities', 'reference/manim'}.intersection({r['guide'] for r in manim_hits}), manim_hits)
         self.assertIn('manim-animation', [h['anchor'] for r in manim_hits for h in r.get('capability_hints', [])])
+        bl_hits = api.search_knowledge('blender-skills 本机3D render-glb', 5)['results']
+        self.assertTrue({'capabilities', 'reference/blender'}.intersection({r['guide'] for r in bl_hits}), bl_hits)
+        self.assertIn('blender-3d', [h['anchor'] for r in bl_hits for h in r.get('capability_hints', [])])
         collage_hits = api.search_knowledge('报纸拼贴 三闸门 collage-broll', 5)['results']
         self.assertTrue({'reference/collage-broll', 'reference/recipes', 'reference/gflow'}.intersection({r['guide'] for r in collage_hits}), collage_hits)
         for q, expected_guide in (

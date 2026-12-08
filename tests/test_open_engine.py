@@ -480,6 +480,8 @@ class HyperFramesOverlayTests(unittest.TestCase):
             bad_cases = [
                 ({'name': 'x', 'start': 0, 'duration': 1, 'backend': 'hyperframes', 'recipe': 'kpi_bar_chart', 'layers': []}, 'only supported with backend="effectcraft"'),
                 ({'name': 'x', 'start': 0, 'duration': 1, 'backend': 'effectcraft', 'recipe': 'beat_flash', 'html': '<div></div>'}, 'only supported with backend="hyperframes"'),
+                ({'name': 'x', 'start': 0, 'duration': 1, 'backend': 'effectcraft', 'recipe': 'beat_flash', 'glb': 'a.glb'}, 'only supported with backend="blender"'),
+                ({'name': 'x', 'start': 0, 'duration': 1, 'backend': 'blender', 'glb': 'a.glb', 'layers': []}, 'not supported with backend="blender"'),
                 ({'name': 'x', 'start': 0, 'duration': 1, 'backend': 'hyperframes', 'html': '<script src="https://cdn.example.com/gsap.js"></script>'}, 'external HTTP'),
                 ({'name': 'x', 'start': 0, 'duration': 1, 'backend': 'hyperframes', 'recipe': 'kpi_bar_chart', 'params': {'title': 'A', 'kpi_target': 10, 'bars': [{'label': 'only1', 'value': 1}]}}, '2\\.\\.6'),
             ]

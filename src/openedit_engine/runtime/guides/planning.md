@@ -26,6 +26,7 @@ OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时�
 | **漫剪 / 情绪 MV** | [漫剪与节奏混剪](../references/styles/anime-mix.md) | [组合方法](../references/technique-combinations.md) | [创作案例](../references/cases/creative-cases.md) |
 | **AI 广告短剧 / 从零生镜** | [全链路制片指南](production.md) + [AI 防穿帮手册](../references/ai-video-prompting-and-appeal.md) | [短剧全流程](../references/short-drama.md) | [商业片案例](../references/cases/commercial-cases.md) |
 | **数学 / 公式 / 算法科普** | [讲解与解说](../references/styles/explainer.md) | [Manim 科普动画](../references/manim.md) | — |
+| **本机 3D 渲染 / Blender 技能** | [产品宣传片实战](../references/product-promo.md) | [本机 Blender 指南](../references/blender.md) | — |
 
 ## 分流（唯一维护位置）
 

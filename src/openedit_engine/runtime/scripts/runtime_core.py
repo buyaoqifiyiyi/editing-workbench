@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 
+import blender_backend
 import file_hash
 import hyperframes_backend
 import motion_curves
@@ -1075,7 +1076,8 @@ def _validate_overlays(plan, base_dir, canvas, tracks, track_types):
         label = f'overlays[{index}]'
         fields(ov, {'id', 'name', 'backend', 'track', 'start', 'duration', 'width', 'height', 'fps',
                     'layers', 'script', 'recipe', 'params', 'effects', 'out_format', 'gpu', 'motion_blur',
-                    'html', 'variables', 'check', 'safe_zone', 'allow_network', 'font_path', 'fonts', 'project', 'comp', 'preview_frame'},
+                    'html', 'variables', 'check', 'safe_zone', 'allow_network', 'font_path', 'fonts', 'project', 'comp', 'preview_frame',
+                    *blender_backend.BLENDER_ONLY_KEYS},
                label, ('start', 'duration'))
         if 'motion_blur' in ov and type(ov['motion_blur']) is not bool:
             raise ValueError(f'{label}.motion_blur must be boolean')
@@ -1097,15 +1099,21 @@ def _validate_overlays(plan, base_dir, canvas, tracks, track_types):
         number(ov['height'], f'{label}.height', 64, 4320)
         number(ov['fps'], f'{label}.fps', 1, 120)
         backend = ov.get('backend', 'effectcraft')
-        if backend not in ('effectcraft', 'hyperframes'):
-            raise ValueError(f'{label}.backend must be effectcraft or hyperframes')
+        if backend not in ('effectcraft', 'hyperframes', 'blender'):
+            raise ValueError(f'{label}.backend must be effectcraft, hyperframes, or blender')
         if backend == 'hyperframes':
             for bad_key in sorted({'project', 'comp', 'preview_frame'} & ov.keys()):
                 raise ValueError(f'{label}.{bad_key} is only supported with backend="effectcraft"')
+            for bad_key in sorted(blender_backend.BLENDER_ONLY_KEYS & ov.keys()):
+                raise ValueError(f'{label}.{bad_key} is only supported with backend="blender"')
             hyperframes_backend.validate_overlay_spec(ov, base_dir=base_dir, label=label)
+        elif backend == 'blender':
+            blender_backend.validate_overlay_spec(ov, base_dir=base_dir, label=label)
         else:
             for bad_key in sorted(hyperframes_backend.HYPERFRAMES_ONLY_KEYS & set(ov)):
                 raise ValueError(f'{label}.{bad_key} is only supported with backend="hyperframes"')
+            for bad_key in sorted(blender_backend.BLENDER_ONLY_KEYS & set(ov)):
+                raise ValueError(f'{label}.{bad_key} is only supported with backend="blender"')
             source = resolve_effectcraft_project(ov, base_dir, label)
             if source:
                 ov['project'] = source
@@ -1155,6 +1163,9 @@ def provenance(plan):
         if ov.get('backend') == 'hyperframes':
             for rpath in hyperframes_backend.iter_recipe_media_paths(ov):
                 paths.append(rpath)
+        elif ov.get('backend') == 'blender':
+            for bpath in blender_backend.iter_overlay_media_paths(ov):
+                paths.append(bpath)
     records = []
     for material in dict.fromkeys(paths):
         path = Path(material)

@@ -1,6 +1,6 @@
 # Google Colab 云端图生 3D 与棚拍 HDRI 渲染指南（colab-3d）
 
-用于“外观 1:1 匹配产品片”或“需要把单张高清参考图变成可拆解、与实拍质感一致的 3D 光追镜头”时，通过本机已安装并授权的 [`google-colab-cli`](https://github.com/googlecolab/google-colab-cli) 调用用户 Google Colab GPU（`L4` / `T4` / `A100`），串联 **Tencent `Hunyuan3D-2mini`（5–6 GB 显存纯几何重建 `.glb`）** 与 **Blender 4.2 Cycles + Poly Haven CC0 摄影棚柔光 HDRI** 完成云端 3D 生成与渲染，并在本机衔接 RIFE 2 倍插帧与 FilmCraft / EffectCraft 合成。
+用于“外观 1:1 匹配产品片”或“需要把单张高清参考图变成可拆解、与实拍质感一致的 3D 光追镜头”，以及**把本机 Blender 5.2+ 建好的 `.blend` 工程或 `EL4CTEO/blender-skills` 脚本卸载到云端大显卡终渲**时，通过本机已安装并授权的 [`google-colab-cli`](https://github.com/googlecolab/google-colab-cli) 调用用户 Google Colab GPU（`L4` / `T4` / `A100`），串联 **Tencent `Hunyuan3D-2mini`（5–6 GB 显存纯几何重建 `.glb`）** 与 **Blender 5.2.3 LTS Cycles/EEVEE + Poly Haven CC0 摄影棚柔光 HDRI + `EL4CTEO/blender-skills`** 完成云端 3D 生成、烘焙与渲染，并在本机衔接 RIFE / FilmCraft / EffectCraft 合成。
 
 > 硬件实测结论（已于 `SONIQ X1 v3.3` 实战验证）：**`T4` 与 `L4` 在 `Hunyuan3D-2mini` 纯几何生成与 Blender Cycles 渲染成片上像素质量完全一致**；`L4` 显存更大（24GB vs 16GB）、光追速度快约 1.5–2 倍（`~22s` 出三张预审、`~9min` 渲完 144 帧 1080p）且算力点费率更高；`T4` 费率更低、在 `L4` 缺货时可无缝作为备选。
 
@@ -14,7 +14,8 @@
 | `usage` | 查询 Colab 算力余额、消耗速率与活动会话数 | 否（只读） |
 | `presets` | 列出内置 3D 生成模型、`Poly Haven` CC0 摄影棚 HDRI 预设与画布/GPU 选项 | 否（只读） |
 | `shape` | 上传清洁透明/白棚参考图 → `Hunyuan3D-2mini` 生成 **1:1 几何 `.glb`** → 强制停机 → 写 `.provenance.json` | **消耗 Colab 算力** |
-| `render` | 上传 `.glb`（或自定义拆解渲染 `--script`）→ Blender 4.2 + Poly Haven HDRI 光追渲染 `preview` / `turntable` / `custom` → 严格解码 & 可选 `--normalize` → 强制停机 → 写 `.provenance.json` | **消耗 Colab 算力** |
+| `render` | 上传 `.glb`、`.blend`（`--mode blend`）或自定义/技能脚本（`--skill`+`--skill-script`）→ Blender 5.2.3 LTS 光追渲染（支持 `--backdrop transparent` 直出 ProRes 4444 `.mov`）→ 严格解码 & 可选 `--normalize` → 强制停机 → 写 `.provenance.json` | **消耗 Colab 算力** |
+| `exec` | 在 Colab Blender 5.2.3 上按 `@@JSON@@` 契约无头运行 `EL4CTEO/blender-skills`（`--skill` + `--script`）或自定义 `.py`（支持 `--blend`/`--mesh`/`--download-blend` 拉回保存的 `.blend`）→ 强制停机 | **消耗 Colab 算力** |
 
 内置 CC0 HDRI 预设（Poly Haven 2K）：
 - `studio_small_09`（默认）：双八角柔光箱环形裹光，陶瓷、金属倒角高光渐变极细腻；
@@ -41,7 +42,7 @@
 - **锁死兼容版本并强制重启内核**：Colab Python 3.13 预装的 `transformers 5.x` 重命名了 DINOv2 权重键且与 `diffusers`/`huggingface-hub` 冲突；`colab-3d shape` 先以 `--no-deps` 锁死 `diffusers==0.32.2`、`transformers==4.48.3`、`huggingface-hub==0.28.1` 并自动调用 `colab restart-kernel` 后再加载推理，**从根源避免半途报错**。
 - **先看图再全渲 & `finally` 自动关机**：永远先跑 `render --mode preview` 拉回 `PNG` 核对朝向、比例与光照；长期会话或单次临时会话未传 `--keep-session` 时，`shape` / `render` 均在 `finally` 块强制执行 `colab stop` 防漏费（并在交付前再用 `colab-3d status --live` 复核 `Active assignments: 0`）。
 
-> 可选本机加速联动：`colab-3d render` 默认渲 30fps 半帧数/关键帧序列即可，拉回本机后用 RTX 显卡跑 `openedit interpolate --slow-factor 0.5 --target-fps 30 --model rife-v4.6 --backend rife --gpu-id 0` 倍帧成丝滑 30fps，算力开销立减一半。
+> 本机与云端黄金分工（均统一在 Blender 5.2 LTS）：**本机免费快速做**建模、UV、绑骨、布光、看小样与 QA 质检（`openedit blender`）；遇到重度 Cycles 光追长镜头、高分辨率贴图烘焙或 `Hunyuan3D` 生模再一键用 `openedit colab-3d render --mode blend` 或 `colab-3d exec` 卸载到 Colab L4/A100 终渲。若走云端渲染且要省算力，也可仅渲半帧数后用本机 RIFE 2x 倍帧；`colab-3d shape` 拉回的 `.glb` 也可用本机 `openedit blender render-glb` 直接渲染。
 
 ---
 
