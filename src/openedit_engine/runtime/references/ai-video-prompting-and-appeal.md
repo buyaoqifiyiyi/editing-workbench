@@ -18,6 +18,7 @@
 | **Kling 2.5** | 主体 + 运动向量 + 落点 + 简洁机位 | 单镜**严控 3–4 条指令上限**；1 镜 1 核心主体 | **I2V 严禁复述首帧外貌/衣着**，只写怎么动与**落点** | 禁用抽象副词堆叠，写清受力和回稳点 |
 | **Wan 2.2 (MoE)** | 主体 + 空间层次 + 速率幅度 + 光影 | 高噪定宏观轨迹，低噪合成材质纹理 | 写明 **`layered composition` / 前中后纵深**防平面化 | 明确运动速率与幅度防边缘糊边 |
 | **MiniMax H3（海螺 3）** | 官方三段式：`参考素材说明 → 核心创意（主风格+主体地点事件） → 画面过程说明 → 反向提示词` | 4–15s；支持多 Shot 分段或显式写“不要切镜”做一镜到底 | 全能参考上限 9 图/3 视频/3 音频（混合 `<=12`）；首尾帧 2 图不自动切镜 | 显式标注 J/L-cut；末尾附 `非叙事性音乐：N/A` |
+| **`HappyWan`（LibTV 多图全能参考）** | `35mm 电影风格主干 + {{Node id}} 人物/场景锚点 + 分秒运镜与物理约束` | `2–45s`，原生 **`21:9/16:9` `1080P @ 24fps`**；30s 大片拆 **2 段 `15s`** 并行生成，切点误差 `<0.05s`（**停用暗部/皮肤噪点重的 `MAGI-2` 30s 直出**） | 单段 `intent: "reference"` 绑 `<=6` 张图防稀释；人物用独立单张正/侧定妆（禁三视图拼版）；双人/头纱图须先 `1:1` 放大验真 | `enableSound: "on"` 同期风声/引擎/海浪/烟花可直接 `30%–42%` 低混；**`21:9` 手持道具近景必写明中景构图、头顶留足 headroom 与完整双眼防裁额头** |
 
 **通用单镜骨架**：`起点定格（朝向/重心/双手与支撑面）→ 因果动作（触发+单手/身体接触）→ 落点与同步（明确支撑点，不抢手才写环境变化）→ 机位运动（单轨迹）→ 声音时间线（对白归属 + 物理拟音 + 环境底声）`。
 
@@ -44,6 +45,8 @@
 | **双人递接抢夺** | “A 拿包碰 B 又摸第三只，B 伸手挡” | **1 镜 1 交互**：写清 A 右手推至盘沿稳停、左手垂落，B 左手护盘 |
 | **双扇玻璃门推门** | “侧身单手推玻璃门进店” | **中轴对称推双门**：正对中缝左手推左把、右手推右把，脸居亮区无框挡 |
 | **3D 变真人 / 跨段漂移** | 写 `photorealistic`、各自独立 `r2v` 盲拼 | 删写实触发词统一 `stylized 3D`；能单段不拆生，分段必走首尾帧接力 |
+| **婚纱头纱 / 飘带穿帮** | 笼统写“头纱随风飘扬” | 锁死附着点（“仅附着于后脑发髻，顺风向左后方垂落，双人头顶天空 100% 干净无纱影”），锚点图必做 `1:1` 放大查零穿帮再跑视频 |
+| **`21:9` 手持道具近景裁脸** | “近景特写手持仙女棒/捧花” | 改写为“中景构图，预留充足头顶 headroom，完整保留双人头部与双眼”，避开超宽画幅上沿裁掉额头 |
 
 ---
 
@@ -93,3 +96,10 @@
 | **[shiz81463/vertical-drama-director-skills](https://github.com/shiz81463/vertical-drama-director-skills)** | 未声明（仅思路） | `frame-residue` 6 源、`rescue-playbook`、`73%` 跨切、禁手搓声 | 夹帧扫描与 `triage` 已内置 `media-qc`/`audit` |
 
 - **衔接入口**：分镜提示词与全片型创作见 [全片型剧本写作](screenwriting-craft.md)、[全类型片呈现指南](genre-playbooks.md)、[电影分镜与场面调度](storyboard-blocking-camera.md)、[提示词编译与生图母版](prompt-compilation-craft.md) 及 [短剧全流程](short-drama.md)；商业拉片见 [产品宣传片](product-promo.md) + [创作修订](creative-review.md) + 三章；声音母带见 `sfx-search`/`separate`/`audio-master`；审片救片见 [全链路制片](../guides/production.md) + `audit` + 四章；开源追溯见 [知识来源](creative-knowledge-sources.md)。
+
+## LibTV Agent 免费策划取回要点
+
+- `get_agent_status` 返回的 `recentMessages[].preview` 会在约 `2000` 字处截断；需同一会话续写：`run_agent(autoGenerate=false, runId=<上一轮runId>)` 分段输出，每段要求 `<=1500` 字、在段落或表格边界截断并标 `【待续】`/`【完】`，若又触及上限则从断句处接着要。
+- `runId` 与 `upload_id` 一律从工具输出原样复制，严禁手打漏字符触发 `AGENT_RUN_NOT_FOUND`。
+- 若遇到 MCP SSE 断连，等待约 `90s`（调用 `schedule`）确认 `doctor` 恢复后用原 `path` 与 `upload_id` 重试 `upload_complete`，不要重新申请 ticket 重传。
+- `pendingActions` 出现任何需扣费项一律 `resolve_agent_action` 选 `reject`/`cancel`，`confirmSpend` 永远为 `false`。

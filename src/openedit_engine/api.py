@@ -924,12 +924,19 @@ OPERATION_SCHEMAS = {
             'models': {
                 'cli': _str_param('--cli'),
             },
+            'lint': {
+                'prompt': _str_param('--prompt'),
+                'ref': _list_param('--ref', 'string', repeat=True),
+                'is_video': _bool_param('--is-video'),
+                'cast_bible': _str_param('--cast-bible'),
+                'shots': _str_param('--shots'),
+            },
             'image': {
                 'prompt': _str_param('--prompt', required=True),
                 'out': _str_param('--out', required=True),
                 'name': _str_param('--name'),
                 'ref': _list_param('--ref', 'string', repeat=True),
-                'model': _str_param('--model', choices=('nano2', 'nano21', 'nano2.1', 'nano-2.1', 'nano-pro', 'nano2-lite', 'image4', 'imagen4')),
+                'model': _str_param('--model', choices=('nano3', 'nano-3', 'nano2', 'nano21', 'nano2.1', 'nano-2.1', 'nano-pro', 'nano2-lite', 'image4', 'imagen4')),
                 'aspect': _str_param('--aspect', choices=('16:9', '9:16', '1:1', '4:3', '3:4')),
                 'count': _num_param('--count', 'integer'),
                 'project': _str_param('--project'),
@@ -1289,7 +1296,7 @@ OPERATION_SCHEMAS = {
             'generate': {
                 'out': _str_param('--out', required=True),
                 'prompt': _str_param('--prompt'),
-                'preset': _str_param('--preset', choices=('tech_launch', 'luxury_cinematic', 'upbeat_promo', 'corporate_warm', 'emotional_piano', 'lo_fi_explainer')),
+                'preset': _str_param('--preset', choices=('tech_launch', 'luxury_cinematic', 'upbeat_promo', 'corporate_warm', 'emotional_piano', 'lo_fi_explainer', 'guofeng_comedy', 'epic_ancient_battle', 'warm_nostalgia', 'short_drama_tension', 'emotional_reversal', 'quirky_stinger')),
                 'lyrics': _str_param('--lyrics'),
                 'duration': _num_param('--duration'),
                 'bpm': _num_param('--bpm', 'integer'),
@@ -1302,6 +1309,11 @@ OPERATION_SCHEMAS = {
                 'cli': _str_param('--cli'),
                 'timeout': _num_param('--timeout', 'integer'),
                 'dry_run': _bool_param('--dry-run'),
+            },
+            'score': {
+                'plan': _str_param('--plan', required=True),
+                'genre': _str_param('--genre', choices=('guofeng_comedy', 'short_drama', 'warm_nostalgia', 'commercial')),
+                'out': _str_param('--out'),
             },
         },
     },

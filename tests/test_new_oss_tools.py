@@ -228,6 +228,33 @@ class MusicGenTests(unittest.TestCase):
         self.assertEqual(prov['license'], 'MIT')
         self.assertEqual(prov['sha256'], ok_rep['sha256'])
 
+    def test_narrative_presets_and_score_planner(self):
+        p_code, p_rep = self._run_cli(['presets'])
+        self.assertEqual(p_code, 0)
+        for key in (
+            'guofeng_comedy', 'epic_ancient_battle', 'warm_nostalgia',
+            'short_drama_tension', 'emotional_reversal', 'quirky_stinger',
+        ):
+            self.assertIn(key, p_rep['presets'])
+
+        plan_path = self.root / 'plan.json'
+        plan_path.write_text(json.dumps({
+            'clips': [{'start': 0.0, 'duration': 40.0}],
+            'emotion_curve': [
+                {'time': 0.0, 'intensity': 3.8, 'beat': '开场冲突'},
+                {'time': 12.0, 'intensity': 1.5, 'beat': '三虾兵冷场'},
+                {'time': 28.0, 'intensity': 4.8, 'beat': '多米诺反转'},
+            ],
+        }, ensure_ascii=False), encoding='utf-8')
+        out_score = self.root / 'score.json'
+        s_code, s_rep = self._run_cli([
+            'score', '--plan', str(plan_path), '--genre', 'guofeng_comedy', '--out', str(out_score),
+        ])
+        self.assertEqual(s_code, 0, s_rep)
+        self.assertEqual(s_rep['cue_count'], 3)
+        self.assertTrue(s_rep['recommended_silence_windows'])
+        self.assertTrue(out_score.is_file())
+
 
 class WhisperXAlignmentTests(unittest.TestCase):
     def setUp(self):

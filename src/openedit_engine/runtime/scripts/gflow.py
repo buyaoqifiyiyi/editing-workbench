@@ -12,6 +12,7 @@ import time
 import editor
 import file_hash
 import media_prep
+import prompt_guard
 import runtime_paths
 
 RETIRING_MODELS = {
@@ -19,7 +20,7 @@ RETIRING_MODELS = {
     'veo-fast': '2026-12-07 (use veo-lite or omni-1.2 instead)',
     'veo-quality': '2026-12-07 (use veo-lite or omni-1.2 instead)',
 }
-IMAGE_MODELS = ('nano2', 'nano21', 'nano2.1', 'nano-2.1', 'nano-pro', 'nano2-lite', 'image4', 'imagen4')
+IMAGE_MODELS = ('nano3', 'nano-3', 'nano2', 'nano21', 'nano2.1', 'nano-2.1', 'nano-pro', 'nano2-lite', 'image4', 'imagen4')
 VIDEO_MODELS = ('omni-1.2', 'omni-1.2-flash', 'omni-flash', 'veo-lite', 'veo-fast', 'veo-quality', 'veo-lite-lp')
 IMAGE_ASPECTS = ('16:9', '9:16', '1:1', '4:3', '3:4')
 VIDEO_ASPECTS = ('16:9', '9:16')
@@ -76,6 +77,21 @@ def _model_warnings(model):
     if model in RETIRING_MODELS:
         return [f'Model {model} is scheduled for Flow retirement on {RETIRING_MODELS[model]}.']
     return []
+
+
+def _prompt_costume_warnings(prompt, refs):
+    """Warn when i2i period prompts risk copying modern clothing from a character reference instead of translating tailoring."""
+    return prompt_guard.lint_costume_period(prompt, refs)
+
+
+def _prompt_crowd_and_motion_warnings(prompt):
+    """Warn when anthropomorphic crowd or retreat prompts risk human-face reversion, human hands, or converging crowds."""
+    return prompt_guard.lint_crowd_and_motion(prompt)
+
+
+def _prompt_hygiene_warnings(prompt, refs=None, *, is_video=False):
+    """Run unified prompt-hygiene checks (costume, pink-elephant bans, attribute bleeding, crowd/flow)."""
+    return prompt_guard.lint_prompt(prompt, refs=refs, is_video=is_video)
 
 
 def _parse_json_output(text):
@@ -391,7 +407,7 @@ def cmd_image(args):
             'out': str(out_dir),
             'cli_path': str(cli_path) if cli_path else None,
             'command': [str(cli_path or 'gflow')] + gflow_args,
-            'warnings': _model_warnings(args.model) + _proxy_status(env)['warnings'],
+            'warnings': _model_warnings(args.model) + _proxy_status(env)['warnings'] + _prompt_hygiene_warnings(args.prompt, refs, is_video=False),
         }
 
     cli_path = _require_cli(getattr(args, 'cli', None))
@@ -430,8 +446,49 @@ def cmd_image(args):
         'model': args.model,
         'aspect': args.aspect,
         'outputs': outputs,
-        'warnings': _model_warnings(args.model) + _proxy_status(env)['warnings'],
+        'warnings': _model_warnings(args.model) + _proxy_status(env)['warnings'] + _prompt_hygiene_warnings(args.prompt, refs, is_video=False),
     }
+
+
+def _inspect_frame_quality(paths, target_aspect):
+    """Inspect local i2v/r2v input frames for low resolution or aspect mismatch before spending video credits."""
+    expected_map = {'16:9': 16.0 / 9.0, '9:16': 9.0 / 16.0}
+    expected_ratio = expected_map.get(str(target_aspect or '').strip())
+    frames = []
+    warnings = []
+    for raw_path in paths:
+        try:
+            info = editor.probe(raw_path)
+        except Exception:
+            continue
+        width = int(info.get('width') or 0)
+        height = int(info.get('height') or 0)
+        if width <= 0 or height <= 0:
+            continue
+        low_res = (min(width, height) < 720) or (max(width, height) < 1280)
+        aspect_mismatch = False
+        if expected_ratio and height > 0:
+            actual_ratio = width / float(height)
+            aspect_mismatch = abs(actual_ratio - expected_ratio) / expected_ratio > 0.20
+        frames.append({
+            'path': str(raw_path),
+            'width': width,
+            'height': height,
+            'low_res': low_res,
+            'aspect_mismatch': aspect_mismatch,
+        })
+        name = Path(raw_path).name
+        if low_res:
+            warnings.append(
+                f'Input frame {name} ({width}x{height}) is below 1280x720; redraw to 2.7K via '
+                f'`openedit gflow image --model nano3 --ref "{raw_path}"` and verify text 1:1 before i2v.'
+            )
+        if aspect_mismatch:
+            warnings.append(
+                f'Input frame {name} ({width}x{height}) mismatches target aspect {target_aspect}; reframe via '
+                f'`openedit gflow image --model nano3 --aspect {target_aspect} --ref "{raw_path}"` before i2v.'
+            )
+    return {'frames': frames, 'warnings': warnings}
 
 
 def _resolve_video_mode(args):
@@ -470,6 +527,7 @@ def _resolve_video_mode(args):
 def cmd_video(args, *, source_frames=None):
     out_dir = runtime_paths.external_directory(args.out, '--out')
     mode, init_frame, end_frame, refs = _resolve_video_mode(args)
+    frame_qc = _inspect_frame_quality([x for x in (init_frame, end_frame, *refs) if x], getattr(args, 'aspect', None))
     env = _load_env_overrides()
     cli_path = runtime_paths.discover_gflow_cli(getattr(args, 'cli', None))
 
@@ -507,7 +565,8 @@ def cmd_video(args, *, source_frames=None):
             'cli_path': str(cli_path) if cli_path else None,
             'command': [str(cli_path or 'gflow')] + preview_args,
             'normalize': bool(getattr(args, 'normalize', False)),
-            'warnings': _model_warnings(args.model) + _proxy_status(env)['warnings'],
+            'input_frame_qc': frame_qc['frames'],
+            'warnings': _model_warnings(args.model) + _proxy_status(env)['warnings'] + frame_qc['warnings'] + _prompt_hygiene_warnings(args.prompt, refs, is_video=True),
         }
 
     cli_path = _require_cli(getattr(args, 'cli', None))
@@ -570,7 +629,8 @@ def cmd_video(args, *, source_frames=None):
         'aspect': args.aspect,
         'attempt_lock': str(lock_path),
         'outputs': outputs,
-        'warnings': _model_warnings(args.model) + _proxy_status(env)['warnings'],
+        'input_frame_qc': frame_qc['frames'],
+        'warnings': _model_warnings(args.model) + _proxy_status(env)['warnings'] + frame_qc['warnings'] + _prompt_hygiene_warnings(args.prompt, refs, is_video=True),
     }
 
 
@@ -585,6 +645,32 @@ def _extract_png_frame(video_path, ts, out_png):
     if info.get('kind') != 'image':
         raise ValueError(f'Extracted frame is not a valid image: {out_png}')
     return {'path': str(out_png), 'time': ts, 'probe': info}
+
+
+def cmd_lint(args):
+    """Lint generation prompt for pollution/costume/crowd issues and optionally validate cast bible + blocking."""
+    refs = [_validate_image_ref(r, '--ref') for r in (getattr(args, 'ref', None) or [])]
+    prompt_warnings = (
+        prompt_guard.lint_prompt(args.prompt, refs=refs, is_video=bool(getattr(args, 'is_video', False)))
+        if getattr(args, 'prompt', None)
+        else []
+    )
+    board_res = None
+    if getattr(args, 'cast_bible', None) or getattr(args, 'shots', None):
+        bible = editor.read_json(args.cast_bible) if getattr(args, 'cast_bible', None) else {}
+        shots_payload = editor.read_json(args.shots) if getattr(args, 'shots', None) else []
+        shots_list = shots_payload.get('shots', shots_payload) if isinstance(shots_payload, dict) else shots_payload
+        board_res = prompt_guard.validate_cast_and_blocking(bible, shots_list)
+    status = board_res['status'] if board_res is not None else 'passed'
+    errors = list(board_res['errors']) if board_res is not None else []
+    warnings = prompt_warnings + (list(board_res['warnings']) if board_res is not None else [])
+    return {
+        'status': status,
+        'errors': errors,
+        'warnings': warnings,
+        'prompt_warnings': prompt_warnings,
+        'cast_blocking': board_res,
+    }
 
 
 def cmd_bridge(args):
@@ -735,12 +821,20 @@ def main():
     p_br.add_argument('--target-fps', type=int, default=30)
     _add_common_gen_flags(p_br)
 
+    p_lint = sub.add_parser('lint', help='Lint prompt hygiene, pink-elephant pollution, cast bible, and spatial blocking')
+    p_lint.add_argument('--prompt', help='Generation prompt text to lint')
+    p_lint.add_argument('--ref', action='append', default=[], help='Reference image paths bound to the prompt')
+    p_lint.add_argument('--is-video', action='store_true', help='Lint as video prompt')
+    p_lint.add_argument('--cast-bible', help='Optional cast-bible.json path')
+    p_lint.add_argument('--shots', help='Optional shots JSON path (list or {"shots": [...]})')
+
     args = parser.parse_args()
     try:
         dispatch = {
             'status': cmd_status,
             'credits': cmd_credits,
             'models': cmd_models,
+            'lint': cmd_lint,
             'image': cmd_image,
             'video': cmd_video,
             'bridge': cmd_bridge,

@@ -4713,9 +4713,16 @@ def build_overlay(
             raise RuntimeError(f'HyperFrames snapshot produced no PNG in {snap_dir}')
         shutil.copy2(snap_files[0], preview_png)
 
+    converted = None
     with Image.open(preview_png) as img:
-        if img.mode != 'RGBA' or img.size != (w, h):
+        if img.size != (w, h):
             raise RuntimeError(f'HyperFrames PNG preview unexpected mode/size: {img.mode} {img.size}')
+        if img.mode == 'RGB':
+            converted = img.convert('RGBA')
+        elif img.mode != 'RGBA':
+            raise RuntimeError(f'HyperFrames PNG preview unexpected mode/size: {img.mode} {img.size}')
+    if converted is not None:
+        converted.save(preview_png)
 
     result = {
         'status': 'passed',

@@ -1094,17 +1094,20 @@ def build_project(
                     'clip': placed_ov['clip'], 'start': float(ov['start']), 'duration': float(ov['duration']),
                 })
 
-        # Place standalone audio clips and apply volume / keyframes / fades / loudness / beat markers.
+        # Place standalone audio clips and apply speed / volume / keyframes / fades / loudness / beat markers.
         for aud in plan.get('audio', []):
             item_id = path_to_item[str(Path(aud['path']).resolve())]
             aud_track_name = aud.get('track', 'voice')
             a_track = a_map[aud_track_name]
+            aud_speed = float(aud.get('speed', 1.0))
+            aud_dur = float(aud['duration'])
+            place_dur = min(aud_dur, aud_dur * aud_speed)
             client.call_tool('command_run', {'id': 'timeline.place', 'params': {
                 'item': item_id,
                 'track': a_track,
                 'seconds': float(aud['start']),
                 'sourceIn': _ticks(aud.get('source_in', 0.0)),
-                'duration': _ticks(aud['duration']),
+                'duration': _ticks(place_dur),
                 'insert': False,
                 'video': False,
                 'audio': True,
@@ -1113,12 +1116,25 @@ def build_project(
             a_idx = int(a_track[1:]) - 1
             placed_a = min(seq['audio'][a_idx]['items'], key=lambda x: abs(x['start'] - _ticks(aud['start'])))
             aclip_id = placed_a['clip']
+            if abs(aud_speed - 1.0) > 1e-6:
+                client.call_tool('command_run', {'id': 'clip.speedDuration', 'params': {
+                    'clips': [aclip_id], 'speed': aud_speed * 100.0, 'reverse': False, 'ripple': False, 'maintainPitch': True,
+                }})
+                placed_a = _find_sequence_clip(client.call_tool('sequence_inspect'), aclip_id, section='audio') or placed_a
+                if isinstance(placed_a, dict) and 'start' in placed_a and 'duration' in placed_a:
+                    target_end = _ticks(float(aud['start']) + aud_dur)
+                    delta = target_end - (int(placed_a['start']) + int(placed_a['duration']))
+                    if abs(delta) > 1000:
+                        client.call_tool('command_run', {'id': 'timeline.trim', 'params': {
+                            'clip': aclip_id, 'edge': 'out', 'mode': 'regular', 'delta': delta, 'linked': False,
+                        }})
+                        placed_a = _find_sequence_clip(client.call_tool('sequence_inspect'), aclip_id, section='audio') or placed_a
             placed_entries_by_track.setdefault(aud_track_name, []).append({
-                'clip': aclip_id, 'start': float(aud['start']), 'duration': float(aud['duration']),
+                'clip': aclip_id, 'start': float(aud['start']), 'duration': aud_dur,
             })
             if abs(float(aud.get('volume', 1.0)) - 1.0) > 1e-6:
                 _set_effect_param(client, aclip_id, 'volume', 'level', _linear_to_db(aud['volume']))
-            a_start_ticks, _, _ = _clip_timing(placed_a, aud['start'], aud.get('source_in', 0.0), aud.get('speed', 1.0))
+            a_start_ticks, _, _ = _clip_timing(placed_a, aud['start'], aud.get('source_in', 0.0), aud_speed)
             for kf in aud.get('keyframes', []):
                 timeline_ticks = a_start_ticks + _ticks(kf['time'])
                 _set_effect_param(
@@ -1143,9 +1159,8 @@ def build_project(
                 default_type = 'music' if any(k in str(aud_track_name).lower() for k in ('bgm', 'music')) else 'dialogue'
                 _apply_audio_loudness(client, aclip_id, aud['loudness'], default_type=default_type)
             aud_source_in = float(aud.get('source_in', 0.0))
-            aud_speed = float(aud.get('speed', 1.0))
             aud_start = float(aud['start'])
-            aud_end = aud_start + float(aud['duration'])
+            aud_end = aud_start + aud_dur
             for bi, mark in enumerate(aud.get('beat_marks', [])):
                 seq_sec = aud_start + (float(mark) - aud_source_in) / aud_speed
                 seq_sec = max(aud_start, min(aud_end, seq_sec))

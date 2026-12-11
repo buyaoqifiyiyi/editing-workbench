@@ -118,6 +118,12 @@ def _load_env_overrides():
     for key in ('HTTPS_PROXY', 'HTTP_PROXY'):
         if not env.get(key) and values.get(key):
             env[key] = values[key]
+    if env.get('HTTPS_PROXY') and not env.get('HTTP_PROXY'):
+        env['HTTP_PROXY'] = env['HTTPS_PROXY']
+    if env.get('HTTPS_PROXY') and not env.get('https_proxy'):
+        env['https_proxy'] = env['HTTPS_PROXY']
+    if env.get('HTTP_PROXY') and not env.get('http_proxy'):
+        env['http_proxy'] = env['HTTP_PROXY']
     env.setdefault('PYTHONUTF8', '1')
     env.setdefault('PYTHONIOENCODING', 'utf-8')
     env.setdefault('NO_COLOR', '1')
@@ -128,6 +134,7 @@ def _run_colab(cli_path, args, *, env, timeout=120, allow_exit_codes=(0,)):
     cmd = [str(cli_path)] + [str(a) for a in args]
     proc = subprocess.run(
         cmd,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding='utf-8',

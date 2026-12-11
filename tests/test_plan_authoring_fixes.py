@@ -119,6 +119,29 @@ class PlanAuthoringFixTests(unittest.TestCase):
         lanes = [c['track'] for c in plan['clips'][1:]]
         self.assertEqual(lanes, ['flash1', 'flash2', 'flash3', 'flash1', 'flash1'])
 
+    # ---- emotion_curve ----
+    def test_emotion_curve_accepts_valid_and_rejects_bad_order_or_range(self):
+        plan, _, _ = self.validate(emotion_curve=[
+            {'time': 0.0, 'intensity': 3.5, 'beat': '开场钩子'},
+            {'time': 1.5, 'intensity': 1.2, 'beat': '低谷'},
+            {'time': 2.8, 'intensity': 4.8, 'beat': '峰值'},
+        ])
+        self.assertEqual(len(plan['emotion_curve']), 3)
+
+        with self.assertRaisesRegex(ValueError, 'strictly increasing'):
+            self.validate(emotion_curve=[
+                {'time': 0.0, 'intensity': 3.0},
+                {'time': 1.5, 'intensity': 1.5},
+                {'time': 1.5, 'intensity': 4.5},
+            ])
+
+        with self.assertRaisesRegex(ValueError, 'intensity'):
+            self.validate(emotion_curve=[
+                {'time': 0.0, 'intensity': 3.0},
+                {'time': 1.0, 'intensity': 6.0},
+                {'time': 2.0, 'intensity': 4.0},
+            ])
+
     def test_auto_tracks_expand_layer_order_and_skip_taken_names(self):
         clips = [{'path': 'bg.png', 'track': 'flash1', 'start': 0, 'duration': 1},
                  {'path': 'white.png', 'track': 'auto:flash', 'start': 0, 'duration': 1},
@@ -134,6 +157,23 @@ class PlanAuthoringFixTests(unittest.TestCase):
     def test_bad_auto_track_name_refused(self):
         with self.assertRaisesRegex(ValueError, 'auto:<prefix>'):
             self.validate(clips=[{'path': 'white.png', 'track': 'auto:', 'start': 0, 'duration': 1}])
+
+    def test_graphic_caption_frame_collision_warns_until_gap_left(self):
+        _, _, warnings_tight = self.validate(
+            captions=[
+                {'kind': 'graphic', 'track': 'captions', 'start': 0.0, 'duration': 1.0, 'text': '第一句'},
+                {'kind': 'graphic', 'track': 'captions', 'start': 1.0, 'duration': 1.0, 'text': '第二句'},
+            ],
+        )
+        self.assertTrue(any('graphics.newText' in w and 'collide at frame' in w for w in warnings_tight))
+
+        _, _, warnings_clean = self.validate(
+            captions=[
+                {'kind': 'graphic', 'track': 'captions', 'start': 0.0, 'duration': 0.9, 'text': '第一句'},
+                {'kind': 'graphic', 'track': 'captions', 'start': 1.0, 'duration': 1.0, 'text': '第二句'},
+            ],
+        )
+        self.assertFalse(any('graphics.newText' in w for w in warnings_clean))
 
 
 if __name__ == '__main__':

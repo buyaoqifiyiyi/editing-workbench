@@ -16,3 +16,11 @@
 
 - **竖屏 `1080×1920 @ 30fps` 杂志风口播**：面部净空 `y=350..1080`；胸下浮卡 `y=1080..1460`；高亮字幕 `y=1710`（`#0E1117E6` + `#FACC15`）；全屏 UI 使用 `0.40–0.46s` 双向 `clip-path: inset(... round 40~44px)` 卷帘转场，并把主轨景别切换提前 `0.5–0.6s` 藏在不透明全屏 UI 背后；12-bit `yuva444p12le` 水印现已由 `inspect` 自动标出 `alpha_overlay_warning`（FFmpeg 裁切须先 `format=rgba` 防亮度跌成 1/4）。
 - **横屏 `1920×1080 @ 30fps` 发布会双语口播**：4K 二次剪辑先抽帧实测原硬字幕精确像素高度（如双行黑条 `140.5px`），在顶层 `ProRes 4444` 以略高实黑遮幅（如 `152px`）100% 严密覆盖；切点成对组合原生转场 + 跨切点 `camera_motion` + 轻音效达到 `connection_qc.hard_cuts == 0`；亮底 UI 浮卡底不透明度 `>= 0.90`；先 `separate` 剥离现场残响再以干声 `sidechaincompress` 压低 BGM `-10..-12 dB`。
+
+---
+
+## 三、华语犯罪悬疑院线长预告（《烈日灼心》90s 纯剪辑实战基线）
+
+- **结构与选材铁律**：4 幕 120 BPM 强节拍推进（`1088×454` 无字原片直裁 `2.40:1`，72 处出场镜次零重复）；第 78s 用 `1.25s` 真真空黑场静音（`-160 dBFS`）承接压轴金句与低音号角砸落。
+- **院线排版与抠像教训**：删光 `// 01`、假英文、`pill` 描边盒与彩色高亮字幕，改用竖排主创、雕塑重黑宋 `NotoSerifSC-VF 900`、行楷 `STXINGKA` 与 `#EAE6DC` 素白台词；人物抠像必须保留 OpenCV 膨胀修补的干净原环境底景+浅景深暗调，并让头肩实质遮挡中景巨字、配三速视差推进，禁止死黑底。
+- **引擎同步升级**：修复 `shader_fx` 中 `diagonal_slice_shear`/`suction_shake` 的 `_mirror_uv` `[0,1]` 上下倒置 Bug；`hyperframes_backend` 自动将不透明 `RGB` 预览升格 `RGBA`；`colab_sr` 传入 `stdin=DEVNULL` 并镜像代理变量防挂起；`subject_interleave_stage` 新增 `headline_image` 与 `parallax_depth`；`audit_project` 新增 `duplicate_source_files` 统计及闪切/分屏误报过滤。

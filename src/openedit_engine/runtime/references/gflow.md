@@ -21,9 +21,9 @@
 
 ## 费用、风控与模型建议
 
-- **中文包装与双渠道分工**：`nano2` 适合空镜与材质光影，但密集汉字包装细节易丢笔画；当主体带有复杂中文品名/小字时，优先用对中文包装更稳的 2K 生图渠道（如本机 `rhTV` MCP `Seedream 5.5`）出母版并做 1:1 汉字裁切核验，再把已验真 2K PNG 送入 Flow `video` 做图生视频（`i2v`），避免浪费 Veo 积分在错字素材上。
+- **Nano Banana 3 与双渠道分工**：生图现已支持 **Nano Banana 3**（`--model nano3` / `nano-3`，需 `gflow-cli >= 0.116.0`，最多支持 **14 张参考图**，计入每日 Flow 图片配额、不扣 Veo 积分）；工作台 `openedit gflow image` 覆盖 `t2i` / `i2i` 生图，而 `gflow-cli >= 0.117.0` 已原生新增 `gflow image layers`（补全背景 + 透明 RGBA 前景 PNG 拆层）与 `gflow image svg`（可编辑 `<text>` 分层 SVG + 伴随 RGBA PNG，支持 `--embed`，需 Google AI 付费计划、不扣 Veo 积分），需要时可按需直调原生 CLI。当主体带有复杂密集中文品名/小字时，仍须做 1:1 汉字裁切核验，或走对汉字更稳的 2K 生图渠道（如本机 `rhTV` MCP `Seedream 5.5`）出母版后再送入 Flow `video` 做 `i2v`，避免浪费 Veo 积分在错字素材上。
 - **调用前确认授权**：任何会提交生成（尤其消耗 Veo 积分的 `video` 或带 `--prompt` 的 `bridge`）前，必须先得到用户明确授权，并先用 `credits` 核对余额或通过 `--max-credits` 设上限；不满足条件或中途失败时绝不自动重试。
-- **停用模型替换**：Flow 将于 **2026-12-05** 停用 `omni-flash`、`veo-fast` 与 `veo-quality`；视频优先使用 `veo-lite`（默认）或 `omni-1.2`，图片优先使用 `nano2`（默认）。
+- **停用与默认模型**：Flow 将于 **2026-12-07** 停用 `omni-flash`、`veo-fast` 与 `veo-quality`；视频优先使用 `veo-lite`（默认）或 `omni-1.2`。图片默认保持 `nano2` 向后兼容，已升级 `gflow-cli >= 0.116.0` 时推荐显式选用 `--model nano3`。
 - **输出目录隔离**：`--out` 必须位于引擎源码及 Skills 目录之外；同目录已存在同名成片或 `.provenance.json` 时会拒绝覆盖。
 - **规范化入轨**：FilmCraft 主轨建议对生成的 AI 视频加 `--normalize`（默认 30fps 8-bit `yuv420p` CFR），生成 `.provenance.json` 后随计划一起进入 [素材来源核查](capabilities.md#media-prep) 与 `素材来源.md` 台账。
 - **非官方接口边界**：`gflow-cli` 自动化 Google Flow 网页与私有接口，存在触发风控拦截或因前端改版报错的风险，应控制频率并保留重试决策给用户。
@@ -34,6 +34,8 @@
 2. **所有调用严格串行（禁并发浏览器配置锁）**：多个镜头或图片生成任务必须按队列串行提交，并发调用会直接触发 `ProfileLockedError`。
 3. **迁移宿主模型参数边界**：`veo-lite` 在当前宿主不支持强传 `--duration` / `--resolution`（触发参数校验报错但不扣费，按默认配置提交即可）；需要多图参考锁相与精确 `4s / 16:9` 控制时选用 `omni-1.2`（`--duration 4 --aspect 16:9`）。
 4. **`MediaDownloadError` 免费拉回守卫**：若日志显示 `charged: "yes"` 云端已扣费成片，但因代理波动在 `flow-content.google` 下载阶段报错，**严禁重发 `video` 重新生成**；直接取回回执中的 `media_id`，改用 `gflow data download --out <dir> --json <media_id>` 免费重试拉回本地。
+5. **`--initial-frame` 画质与画幅门禁**：`openedit gflow video` 会自动探测本地输入帧分辨率与画幅；若低于 `1280×720` 或与目标画幅偏差超 20%，会输出 `nano3` 重绘警告。严禁把低清糊图直接送入 `i2v`，应先用 `gflow image --model nano3 --ref <原图>` 二次高清重绘到 2.7K 并 1:1 核对文字。
+6. **免费原生 `1080p` 增强**：视频生成后可用 `gflow video upscale <mediaId> --scale 1080p` 免费拉取原生增强版（仅 `--scale 4k` 消耗积分；若某条返回退出码 `22` 表示暂未提供该档位，回退使用原片高质量放大）。
 
 ## 与半调纸拼贴 B-roll 工作流联动
 

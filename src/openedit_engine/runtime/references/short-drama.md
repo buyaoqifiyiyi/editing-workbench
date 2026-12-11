@@ -1,6 +1,6 @@
 # 短剧全流程实战（9:16 实拍 & AI 短剧：策划卡点 → 正反打 → 音效调色 → 安全区交付）
 
-> **一键工程预设与审片门禁**：直接调用 **`openedit style-profile scaffold --profile short_drama`** 起稿（`1080×1920 @ 30fps`，字幕默认避让底部禁区 `y=-0.48`），交付前必跑 **`openedit audit --profile short_drama`** 自动检查竖屏画幅、`≤3.5s` 开场钩子、9:16 平台安全区碰撞与句末多余句号。
+> **一键工程预设与审片门禁**：直接调用 **`openedit style-profile scaffold --profile short_drama`** 起稿（`1080×1920 @ 30fps`，字幕默认避让底部禁区 `y=-0.48`），交付前必跑 **`openedit audit --profile short_drama`** 自动检查竖屏画幅、`≤3.5s` 开场钩子、9:16 平台安全区碰撞与句末多余句号，并检查 `emotion_curve`（缺失、太平、峰前无谷、谷底无静默）。带有现成 IP/人物参考图进入古装/怀旧短剧时，须先完成服装时代转译并做全员定妆同框审校；开拍前须过 **Director's Pass 二次视听改编**、维护系列 **`cast-bible.json`**（含群演兵种 `ref_*.jpg`）并优先用 **`openedit music-gen`（`guofeng_comedy`/`short_drama_tension`/`warm_nostalgia`）+ `music-gen score`** 配乐，告别机械念白与廉价罐头曲。
 
 结合 [企业宣传片实战](corporate-promo.md) 与 [产品宣传片实战](product-promo.md)，竖屏微短剧以 **前 3 秒强情绪锤 + 10–15 秒高频反转** 驱动：
 

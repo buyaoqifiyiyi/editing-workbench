@@ -138,6 +138,9 @@ def _offline_preview(preview, cut, root, blue_id):
     project = root / 'missing-blue.fcproj'
     fixture = json.loads(cut.read_text(encoding='utf-8'))
     fixture['project']['items'][str(blue_id)]['kind']['Media']['media']['File']['path'] = 'absent-blue.mp4'
+    saved_paths = fixture['project'].get('saved_media_paths')
+    if isinstance(saved_paths, dict):
+        saved_paths.pop(str(blue_id), None)
     core.write_json(project, fixture)
     views = []
     for page, warnings in [(0, [2]), (2, [])]:

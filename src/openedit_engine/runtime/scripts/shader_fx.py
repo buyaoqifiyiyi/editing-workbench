@@ -640,7 +640,7 @@ uniform float shiftAmount;
 uniform float blurSamples;
 uniform float blurStrength;
 vec2 _mirror_uv(vec2 p) {
-    return abs(fract(p * 0.5) * 2.0 - 1.0);
+    return 1.0 - abs(mod(p, 2.0) - 1.0);
 }
 vec4 transition(vec2 uv) {
     float p = clamp(progress, 0.0, 1.0);
@@ -688,7 +688,7 @@ uniform float shakeFreq;
 uniform float blurSamples;
 uniform float cutPoint;
 vec2 _mirror_uv_s(vec2 p) {
-    return abs(fract(p * 0.5) * 2.0 - 1.0);
+    return 1.0 - abs(mod(p, 2.0) - 1.0);
 }
 vec4 transition(vec2 uv) {
     float p = clamp(progress, 0.0, 1.0);

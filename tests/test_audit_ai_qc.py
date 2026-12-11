@@ -329,6 +329,82 @@ class PromotedExperienceGuardTests(unittest.TestCase):
                 self.assertGreaterEqual(im.size[0], 600)
         self.assertEqual(rep['inspect_frames']['count'], 24)
 
+    def test_editorial_qc_flags_still_photo_interleave_and_low_res_clips(self):
+        plan_mixed = {
+            'canvas': {'width': 1920, 'height': 1080, 'fps': 30},
+            'clips': [
+                {'path': 'v1.mp4', 'start': 0.0, 'duration': 3.0},
+                {'path': 'photo.jpg', 'start': 3.0, 'duration': 2.0},
+            ],
+            'audio': [],
+            'captions': [],
+            'overlays': [],
+        }
+        probes_mixed = {
+            'v1.mp4': {'kind': 'video', 'width': 1024, 'height': 576, 'fps': 30.0},
+            'photo.jpg': {'kind': 'image', 'width': 1024, 'height': 576},
+        }
+        res_bad = audit_project._analyze_editorial_qc(
+            plan_mixed, plan_mixed['clips'], probes_mixed, {}, {}, {}, {}, []
+        )
+        smq = res_bad['source_media_quality']
+        self.assertEqual(len(smq['still_photo_interleave']), 1)
+        self.assertEqual(len(smq['low_res_upscale_clips']), 2)
+        self.assertTrue(any('PPT-slideshow feel' in w for w in res_bad['warnings']))
+        self.assertTrue(any('below 75% of canvas 1920x1080' in w for w in res_bad['warnings']))
+
+        plan_hd = {
+            'canvas': {'width': 1920, 'height': 1080, 'fps': 30},
+            'clips': [
+                {'path': 'hd1.mp4', 'start': 0.0, 'duration': 3.0},
+                {'path': 'hd2.mp4', 'start': 3.0, 'duration': 3.0},
+            ],
+            'audio': [],
+            'captions': [],
+            'overlays': [],
+        }
+        probes_hd = {
+            'hd1.mp4': {'kind': 'video', 'width': 1920, 'height': 1080, 'fps': 30.0},
+            'hd2.mp4': {'kind': 'video', 'width': 1920, 'height': 1080, 'fps': 30.0},
+        }
+        res_ok = audit_project._analyze_editorial_qc(
+            plan_hd, plan_hd['clips'], probes_hd, {}, {}, {}, {}, []
+        )
+        self.assertEqual(res_ok['source_media_quality']['still_photo_interleave'], [])
+        self.assertEqual(res_ok['source_media_quality']['low_res_upscale_clips'], [])
+
+    def test_cut_boundaries_check_detects_night_to_day_shock_and_renders_sheet(self):
+        ffmpeg = audit_project.core.tool('ffmpeg')
+        dark_mp4 = self.root / 'dark_night.mp4'
+        day_mp4 = self.root / 'bright_day.mp4'
+        merged_mp4 = self.root / 'merged.mp4'
+        audit_project.core.run([
+            ffmpeg, '-hide_banner', '-v', 'error', '-y',
+            '-f', 'lavfi', '-i', 'color=c=#081028:s=360x640:r=24:d=1.0',
+            '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(dark_mp4),
+        ], timeout=60)
+        audit_project.core.run([
+            ffmpeg, '-hide_banner', '-v', 'error', '-y',
+            '-f', 'lavfi', '-i', 'color=c=#f6e4b8:s=360x640:r=24:d=1.0',
+            '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(day_mp4),
+        ], timeout=60)
+        audit_project.core.run([
+            ffmpeg, '-hide_banner', '-v', 'error', '-y',
+            '-i', str(dark_mp4), '-i', str(day_mp4),
+            '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0[v]',
+            '-map', '[v]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(merged_mp4),
+        ], timeout=60)
+        clips = [
+            {'path': str(dark_mp4), 'start': 0.0, 'duration': 1.0},
+            {'path': str(day_mp4), 'start': 1.0, 'duration': 1.0},
+        ]
+        res = audit_project._build_cut_boundaries_check(merged_mp4, clips, 2.0, self.root)
+        self.assertIsNotNone(res)
+        self.assertTrue(Path(res['path']).is_file())
+        self.assertEqual(len(res['pairs']), 1)
+        self.assertEqual(len(res['shocks']), 1)
+        self.assertGreater(res['shocks'][0]['delta_oklab'], 0.4)
+
 
 if __name__ == '__main__':
     unittest.main()

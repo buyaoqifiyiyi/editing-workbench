@@ -7,6 +7,10 @@ from pathlib import Path
 
 import runtime_core as core
 
+EMOTION_MIN_RANGE = 2.0
+TROUGH_SILENCE_MIN_S = 0.8
+TROUGH_SEARCH_S = 3.0
+
 STYLE_PROFILES = {
     'anime_mix': {
         'label': '漫剪与高密度节奏混剪',
@@ -160,6 +164,7 @@ STYLE_PROFILES = {
             'max_concurrent_text': 2,
             'allow_light_ui_blowout': False,
             'require_delayed_bgm_open': False,
+            'require_emotion_curve': True,
         },
     },
     'corporate_promo': {
@@ -379,6 +384,8 @@ def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual
             'and must not be darkened artificially.'
         )
 
+    _evaluate_emotion_curve(plan, profile_name, policy, violations, warnings)
+
     return {
         'profile': profile_name,
         'label': cfg['label'],
@@ -388,6 +395,70 @@ def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual
         'warnings': warnings,
         'pass_profile_qc': len(violations) == 0,
     }
+
+
+def _evaluate_emotion_curve(plan, profile_name, policy, violations, warnings):
+    """Validate story emotion arc contrast, pre-peak trough, and music silence near the trough."""
+    curve = plan.get('emotion_curve')
+    if not curve:
+        if policy.get('require_emotion_curve'):
+            violations.append({'rule': 'missing_emotion_curve'})
+            warnings.append('请在 plan.emotion_curve 登记逐段情绪强度 1–5')
+        return
+    pts = [
+        (float(p['time']), float(p['intensity']))
+        for p in curve
+        if isinstance(p, dict) and 'time' in p and 'intensity' in p
+    ]
+    if not pts:
+        return
+    intensities = [v for _, v in pts]
+    lo, hi = min(intensities), max(intensities)
+    if hi - lo < EMOTION_MIN_RANGE:
+        violations.append({'rule': 'flat_emotion_curve', 'min': lo, 'max': hi})
+        warnings.append(f'Profile {profile_name}: emotion_curve range {hi - lo:.2f} < {EMOTION_MIN_RANGE} (min={lo}, max={hi}).')
+
+    peak_idx = max(i for i, (_, v) in enumerate(pts) if v == hi)
+    if not any(v <= hi - EMOTION_MIN_RANGE for _, v in pts[:peak_idx]):
+        violations.append({'rule': 'peak_without_preceding_low', 'peak_time': pts[peak_idx][0], 'peak': hi})
+        warnings.append(
+            f'Profile {profile_name}: emotion_curve peak at {pts[peak_idx][0]}s lacks a preceding low (<= {hi - EMOTION_MIN_RANGE:g}).'
+        )
+
+    trough_idx = next(i for i, (_, v) in enumerate(pts) if v == lo)
+    t = pts[trough_idx][0]
+    music_items = [
+        a for a in (plan.get('audio') or [])
+        if isinstance(a, dict) and any(k in str(a.get('track', '')).lower() for k in ('music', 'bgm'))
+    ]
+    if music_items:
+        timeline_end = max(
+            (float(c.get('start', 0.0)) + float(c.get('duration', 0.0)) for c in (plan.get('clips') or []) if isinstance(c, dict)),
+            default=0.0,
+        )
+        w_start = max(0.0, t - TROUGH_SEARCH_S)
+        w_end = min(max(timeline_end, w_start), t + TROUGH_SEARCH_S)
+        intervals = []
+        for a in music_items:
+            s = max(w_start, float(a.get('start', 0.0)))
+            e = min(w_end, float(a.get('start', 0.0)) + float(a.get('duration', 0.0)))
+            if e > s:
+                intervals.append((s, e))
+        intervals.sort()
+        cursor = w_start
+        max_gap = 0.0
+        for s, e in intervals:
+            if s > cursor:
+                max_gap = max(max_gap, s - cursor)
+            cursor = max(cursor, e)
+        if w_end > cursor:
+            max_gap = max(max_gap, w_end - cursor)
+        if max_gap + 1e-6 < TROUGH_SILENCE_MIN_S:
+            violations.append({'rule': 'no_silence_near_trough', 'trough_time': t, 'max_gap': round(max_gap, 3)})
+            warnings.append(
+                f'Profile {profile_name}: emotion_curve trough at {t}s lacks >= {TROUGH_SILENCE_MIN_S}s music silence '
+                f'(longest gap {round(max_gap, 3)}s).'
+            )
 
 
 def scaffold_plan(profile_name, clips, out_path, *, audio=None, clip_duration=2.5, name=None):
@@ -440,6 +511,12 @@ def scaffold_plan(profile_name, clips, out_path, *, audio=None, clip_duration=2.
         })
         layers.append('music')
 
+    notes = [
+        f'Scaffolded from style-profile {profile_name} ({cfg["label"]}); recommended loudness preset={cfg["loudness_preset"]}.'
+    ]
+    if cfg['audit_policy'].get('require_emotion_curve'):
+        notes.append('交付前填写 emotion_curve（谷底配 ≥0.8s 音乐静默）')
+
     plan = {
         'schema_version': 2,
         'name': name or f'{profile_name}_starter',
@@ -447,9 +524,7 @@ def scaffold_plan(profile_name, clips, out_path, *, audio=None, clip_duration=2.
         'layer_order': layers,
         'clips': plan_clips,
         'audio': audio_items,
-        'notes': [
-            f'Scaffolded from style-profile {profile_name} ({cfg["label"]}); recommended loudness preset={cfg["loudness_preset"]}.'
-        ],
+        'notes': notes,
     }
     tmp_p = None
     try:

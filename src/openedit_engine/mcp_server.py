@@ -49,6 +49,7 @@ def create_server(state_dir=None, *, check_releases=True):
         instructions=(
             'Open-source video editing and VFX engine (FilmCraft + EffectCraft + FFmpeg + offline AI). '
             'For new or full-reedit creative work, first read_guide("planning") and consult search_knowledge to design both story/content progression and visual-audio editing decisions (including peer-reference study, proactive transition/connection creation, and contrast checks) before building timelines; for scoped edits, review only affected clips and adjacent transitions. '
+            'For standalone screenwriting, genre planning, storyboarding/blocking, or AI image/video prompt writing (even without timeline rendering), proactively use read_guide or search_knowledge across reference/screenwriting-craft, reference/genre-playbooks, reference/storyboard-blocking-camera, reference/prompt-compilation-craft, and reference/ai-video-prompting-and-appeal before drafting. '
             'start_job returns a job ID; poll job_status until terminal state and read_job_output for complete JSON. '
             'The server checks the workbench GitHub Releases in the background on connection. '
             'describe_operations reports the latest workbench_release outcome. '

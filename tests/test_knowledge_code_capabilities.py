@@ -147,6 +147,11 @@ class KnowledgeCodeCapabilitiesTests(unittest.TestCase):
                     {'path': str(c2), 'start': 4.2, 'duration': 1.2},
                 ],
                 'captions': [{'text': '底栏挡住了', 'start': 0.2, 'duration': 1.0, 'y': -0.82}],
+                'emotion_curve': [
+                    {'time': 0.0, 'intensity': 3.5, 'beat': '开场'},
+                    {'time': 2.0, 'intensity': 1.5, 'beat': '低谷'},
+                    {'time': 4.5, 'intensity': 4.5, 'beat': '峰值'},
+                ],
             })
             rep_sd = audit_project.run_audit(SimpleNamespace(
                 plan=str(sd_plan_path), export=None, build_dir=None, beats=None, preset=None,
@@ -157,6 +162,67 @@ class KnowledgeCodeCapabilitiesTests(unittest.TestCase):
             ))
             sd_rules = {v['rule'] for v in rep_sd['editorial_qc']['profile_qc']['violations']}
             self.assertEqual(sd_rules, {'slow_opening_hook', 'platform_safe_zone'})
+
+            # emotion_curve profile discipline checks
+            bgm_wav = root / 'bgm_curve.wav'
+            _make_wav(bgm_wav, duration=8.0)
+            sd_base = {
+                'schema_version': 2,
+                'name': 'sd-emotion',
+                'canvas': {'width': 1080, 'height': 1920, 'fps': 30},
+                'clips': [
+                    {'path': str(c1), 'start': 0.0, 'duration': 2.0},
+                    {'path': str(c2), 'start': 2.0, 'duration': 6.0},
+                ],
+            }
+            missing_qc = style_profiles.evaluate_plan_against_profile(sd_base, 'short_drama')
+            self.assertIn('missing_emotion_curve', {v['rule'] for v in missing_qc['violations']})
+            self.assertTrue(any('emotion_curve' in w for w in missing_qc['warnings']))
+
+            flat_qc = style_profiles.evaluate_plan_against_profile({
+                **sd_base,
+                'emotion_curve': [
+                    {'time': 0.0, 'intensity': 3.0},
+                    {'time': 3.0, 'intensity': 4.0},
+                    {'time': 6.0, 'intensity': 3.5},
+                ],
+            }, 'short_drama')
+            self.assertIn('flat_emotion_curve', {v['rule'] for v in flat_qc['violations']})
+
+            no_low_qc = style_profiles.evaluate_plan_against_profile({
+                **sd_base,
+                'emotion_curve': [
+                    {'time': 0.0, 'intensity': 4.0},
+                    {'time': 2.5, 'intensity': 5.0},
+                    {'time': 6.0, 'intensity': 1.5},
+                ],
+            }, 'short_drama')
+            self.assertIn('peak_without_preceding_low', {v['rule'] for v in no_low_qc['violations']})
+
+            no_silence_qc = style_profiles.evaluate_plan_against_profile({
+                **sd_base,
+                'audio': [{'path': str(bgm_wav), 'track': 'bgm', 'start': 0.0, 'duration': 8.0}],
+                'emotion_curve': [
+                    {'time': 0.0, 'intensity': 3.5},
+                    {'time': 4.0, 'intensity': 1.0, 'beat': '谷底'},
+                    {'time': 7.0, 'intensity': 4.5, 'beat': '峰值'},
+                ],
+            }, 'short_drama')
+            self.assertIn('no_silence_near_trough', {v['rule'] for v in no_silence_qc['violations']})
+
+            good_curve_qc = style_profiles.evaluate_plan_against_profile({
+                **sd_base,
+                'audio': [
+                    {'path': str(bgm_wav), 'track': 'music', 'start': 0.0, 'duration': 3.4},
+                    {'path': str(bgm_wav), 'track': 'music', 'start': 4.6, 'duration': 3.4},
+                ],
+                'emotion_curve': [
+                    {'time': 0.0, 'intensity': 3.5},
+                    {'time': 4.0, 'intensity': 1.0, 'beat': '谷底静默'},
+                    {'time': 7.0, 'intensity': 4.8, 'beat': '互递峰值'},
+                ],
+            }, 'short_drama')
+            self.assertTrue(good_curve_qc['pass_profile_qc'], good_curve_qc)
 
             # corporate_promo (<85% hard cuts) & product_promo (uniform flat clip rhythm)
             c4 = root / 'c4.mp4'

@@ -398,6 +398,11 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             ('WhisperX 强制对齐 说话人分离', 'capabilities'),
             ('LibTV 免费策划 autoGenerate 独立判断 不可照搬', 'production'),
             ('严禁 本机 机械 TTS 旁白 呼吸气口 LibTV', 'production'),
+            ('HappyWan 21:9 拆段 头纱 1:1 裁额头', 'reference/ai-video-prompting-and-appeal'),
+            ('阿马尔菲日落 婚礼微电影 HappyWan 双版本 谈单', 'reference/cases/commercial-cases'),
+            ('emotion_curve 谷底 静默 情绪曲线 审片', 'reference/creative-review'),
+            ('时代锚点 水磨石 绿墙裙 搪瓷 海魂衫', 'reference/prompt-compilation-craft'),
+            ('参考图 服装时代转译 身份锚点 古装剪裁 现代马甲', 'reference/prompt-compilation-craft'),
         ):
             hits = api.search_knowledge(query, 5)['results']
             self.assertIn(expected_guide, {r['guide'] for r in hits}, (query, hits))
@@ -440,6 +445,8 @@ class KnowledgeMcpTests(unittest.IsolatedAsyncioTestCase):
             async with Client(create_server(state, check_releases=False)) as client:
                 self.assertIn('FilmCraft', client.instructions)
                 self.assertIn('planning', client.instructions)
+                self.assertIn('reference/screenwriting-craft', client.instructions)
+                self.assertIn('reference/prompt-compilation-craft', client.instructions)
                 info = (await client.call_tool('describe_operations', {})).structured_content
                 self.assertIn('reference/creative-knowledge', info['guides'])
                 self.assertIn('reference/course-techniques-openedit', info['guides'])

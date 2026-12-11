@@ -242,7 +242,7 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 <a id="music-gen"></a>
 ## ACE-Step 1.5 商用免版权配乐生成（music-gen，可选）
 
-- 通过 `openedit music-gen status / presets / generate`（MCP `start_job(operation="music-gen", ...)`）调用 **ACE-Step 1.5**（MIT 商业合规训练）按风格预设（`tech_launch`/`luxury_cinematic`/`upbeat_promo`/`corporate_warm`/`emotional_piano`/`lo_fi_explainer`）或自定义提示词/歌词生成 `48kHz` 立体声 `music.wav` + MIT `.provenance.json`（支持本地隔离 CUDA venv 或 `--backend colab` 自动停机渲染）。详见 [ACE-Step 1.5 配乐指南](music-gen.md)。
+- 通过 `openedit music-gen status / presets / score / generate`（MCP `start_job(operation="music-gen", ...)`）调用 **ACE-Step 1.5**（MIT 商业合规训练）按 12 套商业与短剧/国风/情绪预设（或自定义提示词/歌词）及 `emotion_curve` 自动分幕规划，生成 `48kHz` 立体声 `music.wav` + MIT `.provenance.json`（支持本地隔离 CUDA venv 或 `--backend colab` 自动停机渲染）。详见 [ACE-Step 1.5 配乐指南](music-gen.md)。
 
 ## 其他扩展能力与验收边界
 

@@ -1,6 +1,6 @@
 interface:
   display_name: "Agent 剪辑"
-  short_description: "直接调用纯开源 OpenEdit 引擎（FilmCraft+EffectCraft+FFmpeg）完成创作规划与剪辑"
-  default_prompt: "使用 $editing-workbench，在当前对话根据我的素材、脚本或参考规划或剪辑，并应用本机剪辑知识。"
+  short_description: "覆盖全片型剧本、分镜调度、AI 提示词编写，以及调用纯开源 OpenEdit 引擎完成创作规划与剪辑"
+  default_prompt: "使用 $editing-workbench，在当前对话按需自动查阅本机剧本、分镜、提示词与剪辑知识库，完成文稿创作、规划或纯开源剪辑。"
 policy:
   allow_implicit_invocation: true

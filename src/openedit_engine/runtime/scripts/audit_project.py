@@ -517,6 +517,84 @@ def _check_source_overlaps(plan, probes, overlap_tol):
     return v1_clips, overlaps
 
 
+def _check_duplicate_source_files(plan, probes):
+    """Identify source video files reused across multiple main-track clips (advisory)."""
+    v1_clips = sorted(
+        (c for c in plan.get('clips', []) if c.get('track', 'video') == main_track(plan)),
+        key=lambda c: float(c['start']),
+    )
+    grouped = defaultdict(list)
+    for clip in v1_clips:
+        p = str(Path(clip['path']).resolve())
+        info = probes.get(clip['path']) or probes.get(p) or {}
+        if info.get('kind') == 'image':
+            continue
+        s_in = float(clip.get('source_in', 0.0))
+        spd = float(clip.get('speed', 1.0))
+        s_out = s_in + float(clip['duration']) * spd
+        grouped[p].append((float(clip['start']), s_in, s_out))
+
+    duplicates = []
+    for p, entries in grouped.items():
+        if len(entries) >= 2:
+            duplicates.append({
+                'path': p,
+                'name': Path(p).name,
+                'count': len(entries),
+                'timeline_starts': [round(e[0], 4) for e in entries],
+                'source_intervals': [[round(e[1], 4), round(e[2], 4)] for e in entries],
+            })
+    return duplicates
+
+
+def _filter_intentional_overlay_residue(ai_residue_qc, plan):
+    """Move expected beat_flash / progressive_split_reveal findings out of AI defect alerts."""
+    if not isinstance(ai_residue_qc, dict):
+        return ai_residue_qc
+    filtered = list(ai_residue_qc.get('filtered_intentional_overlays') or [])
+    flash_windows = []
+    split_windows = []
+    for ov in plan.get('overlays') or []:
+        if not isinstance(ov, dict) or 'start' not in ov or 'duration' not in ov:
+            continue
+        st = float(ov['start'])
+        dur = max(0.0, float(ov['duration']))
+        w0, w1 = st - 0.15, st + dur + 0.15
+        recipe = str(ov.get('recipe') or '')
+        kind = str(ov.get('kind') or '')
+        oid = str(ov.get('id') or '')
+        if recipe == 'beat_flash' or kind == 'beat_flash' or oid.startswith('auto:flash') or 'flash' in recipe.lower():
+            flash_windows.append((w0, w1, oid or recipe or 'beat_flash', recipe or kind or 'beat_flash'))
+        if recipe == 'progressive_split_reveal' or 'split' in recipe.lower():
+            split_windows.append((w0, w1, oid or recipe or 'progressive_split_reveal', recipe or 'progressive_split_reveal'))
+
+    def _match(t_s, windows):
+        for w0, w1, oid, rec in windows:
+            if w0 <= t_s <= w1:
+                return oid, rec
+        return None
+
+    kept_residue = []
+    for item in ai_residue_qc.get('residue_frames') or []:
+        hit = _match(float(item.get('time_s', -1.0)), flash_windows)
+        if hit:
+            filtered.append({**item, 'category': 'residue_frames', 'overlay_id': hit[0], 'overlay_recipe': hit[1]})
+        else:
+            kept_residue.append(item)
+    ai_residue_qc['residue_frames'] = kept_residue
+
+    kept_half = []
+    for item in ai_residue_qc.get('half_black_frames') or []:
+        hit = _match(float(item.get('time_s', -1.0)), split_windows)
+        if hit:
+            filtered.append({**item, 'category': 'half_black_frames', 'overlay_id': hit[0], 'overlay_recipe': hit[1]})
+        else:
+            kept_half.append(item)
+    ai_residue_qc['half_black_frames'] = kept_half
+    ai_residue_qc['filtered_intentional_overlays'] = filtered
+    return ai_residue_qc
+
+
 def _check_rhythm_alignment(plan, v1_clips, beats_arg):
     import music_structure
 
@@ -658,6 +736,100 @@ def _build_contact_sheet(export_path, v1_clips, total_dur, sheet_frames, out_pat
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     return {'path': str(out_path), 'frames': len(picked), 'times': [round(t, 3) for t in picked]}
+
+
+def _build_cut_boundaries_check(export_path, v1_clips, total_dur, out_dir):
+    """Extract prev-tail vs next-head pairs across V1 cuts, detect night/day or color shocks, and save cut_boundaries.jpg."""
+    raw_cuts = []
+    seen = set()
+    for clip in (v1_clips or [])[1:]:
+        ct = round(float(clip.get('start', 0.0)), 4)
+        if 0.12 <= ct <= max(0.12, float(total_dur) - 0.12) and ct not in seen:
+            seen.add(ct)
+            raw_cuts.append(ct)
+    cut_times = sorted(raw_cuts)[:16]
+    if not cut_times:
+        return None
+
+    info = core.probe(export_path)
+    src_w = max(1, int(info.get('width') or 1920))
+    src_h = max(1, int(info.get('height') or 1080))
+    tile_w = 340
+    tile_h = max(90, round(tile_w * src_h / float(src_w)))
+    header_h, pad = 24, 6
+    canvas = Image.new(
+        'RGB',
+        (2 * (tile_w + pad) + pad, len(cut_times) * (tile_h + header_h + pad) + pad),
+        (16, 18, 24),
+    )
+    draw = ImageDraw.Draw(canvas)
+    mono_font = runtime_paths.discover_mono_font_file()
+    try:
+        font = ImageFont.truetype(str(mono_font), 12) if mono_font else ImageFont.load_default()
+    except Exception:
+        font = ImageFont.load_default()
+
+    ffmpeg = core.tool('ffmpeg')
+    tmp_dir = out_dir / '_tmp_cut_boundaries'
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    pairs, shocks = [], []
+    out_path = out_dir / 'cut_boundaries.jpg'
+    try:
+        for r_idx, ct in enumerate(cut_times):
+            ta = max(0.0, round(ct - 0.12, 3))
+            tb = min(max(0.0, float(total_dur) - 0.04), round(ct + 0.12, 3))
+            feats = []
+            imgs = []
+            for side_idx, ts in enumerate((ta, tb)):
+                png = tmp_dir / f'b_{r_idx}_{side_idx}.png'
+                pre = max(0.0, ts - 1.0)
+                post = ts - pre
+                core.run(
+                    [ffmpeg, '-hide_banner', '-v', 'error', '-y', '-ss', f'{pre:.6f}', '-i', str(export_path),
+                     '-ss', f'{post:.6f}', '-frames:v', '1', str(png)],
+                    timeout=60,
+                )
+                with Image.open(png) as raw_im:
+                    rgb_im = raw_im.convert('RGB')
+                    feats.append(_analyze_visual_frame(rgb_im, ts))
+                    imgs.append(rgb_im.resize((tile_w, tile_h), Image.Resampling.LANCZOS))
+            la, aa, ba = feats[0]['oklab_mean']
+            lb, ab, bb = feats[1]['oklab_mean']
+            dl = abs(la - lb)
+            db = abs(ba - bb)
+            de = ((la - lb) ** 2 + (aa - ab) ** 2 + (ba - bb) ** 2) ** 0.5
+            shock = bool(de >= 0.28 or (dl >= 0.20 and db >= 0.06))
+            pair = {
+                'cut_time': round(ct, 3),
+                'tail_time': ta,
+                'head_time': tb,
+                'delta_oklab_l': round(dl, 4),
+                'delta_oklab_b': round(db, 4),
+                'delta_oklab': round(de, 4),
+                'shock': shock,
+            }
+            pairs.append(pair)
+            if shock:
+                shocks.append(pair)
+
+            y0 = pad + r_idx * (tile_h + header_h + pad)
+            border = (244, 63, 94) if shock else (65, 76, 96)
+            labels = (
+                f'cut#{r_idx + 1} TAIL {ta:.2f}s (L={la:.2f},b={ba:+.2f})',
+                f'HEAD {tb:.2f}s (dL={dl:.2f},dE={de:.2f}{" !SHOCK" if shock else ""})',
+            )
+            for c_idx, (im, lbl) in enumerate(zip(imgs, labels)):
+                x0 = pad + c_idx * (tile_w + pad)
+                canvas.paste(im, (x0, y0 + header_h))
+                draw.rectangle([x0, y0 + header_h, x0 + tile_w - 1, y0 + header_h + tile_h - 1], outline=border)
+                draw.rectangle([x0, y0, x0 + tile_w - 1, y0 + header_h - 2], fill=(56, 20, 30) if shock else (28, 32, 42))
+                draw.text((x0 + 6, y0 + 5), lbl, fill=(240, 245, 255), font=font)
+        canvas.save(out_path, quality=90)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return {'path': str(out_path), 'pairs': pairs, 'shocks': shocks}
 
 
 def _analyze_motion_qc(export_path, v1_clips, total_dur, sample_fps=DEFAULT_REVIEW_FPS):
@@ -1315,6 +1487,38 @@ def _analyze_editorial_qc(plan, v1_clips, probes, visual_qc, pacing_qc, connecti
     if wall_of_sound:
         warnings.append('Music runs >40s continuously with no pause/dropout (>=-6dB dip); consider a rhythmic pause.')
 
+    canvas_w = int((plan.get('canvas') or {}).get('width') or 1920)
+    canvas_h = int((plan.get('canvas') or {}).get('height') or 1080)
+    has_video_clip = any((probes.get(c['path']) or {}).get('kind') == 'video' for c in v1_clips)
+    still_interleave = []
+    low_res_clips = []
+    for idx, c in enumerate(v1_clips):
+        info = probes.get(c['path']) or {}
+        kind = info.get('kind')
+        if has_video_clip and kind == 'image':
+            still_interleave.append({'clip_index': idx, 'path': Path(c['path']).name})
+        w_px = int(info.get('width') or 0)
+        h_px = int(info.get('height') or 0)
+        if w_px > 0 and h_px > 0 and (w_px < int(canvas_w * 0.75) or h_px < int(canvas_h * 0.75)):
+            low_res_clips.append({
+                'clip_index': idx,
+                'path': Path(c['path']).name,
+                'width': w_px,
+                'height': h_px,
+                'canvas_width': canvas_w,
+                'canvas_height': canvas_h,
+            })
+    if still_interleave:
+        warnings.append(
+            f'{len(still_interleave)} raw still image(s) interleaved directly into video main track (PPT-slideshow feel); '
+            'redraw via Nano Banana 3 and animate into full-motion video instead.'
+        )
+    if low_res_clips:
+        warnings.append(
+            f'{len(low_res_clips)} main-track clip(s) are below 75% of canvas {canvas_w}x{canvas_h}; '
+            'redraw low-res photos at 2.7K (nano3) or upscale natively (e.g. `gflow video upscale --scale 1080p`) before cutting.'
+        )
+
     return {
         'fps_drift_risks': fps_drift_risks,
         'opening_hook_hygiene': {'heavy_transitions_first_30s': heavy_open, 'desynced_overlay_pairs': desynced_pairs},
@@ -1330,6 +1534,10 @@ def _analyze_editorial_qc(plan, v1_clips, probes, visual_qc, pacing_qc, connecti
         },
         'beat_groove': {'metronome_beat_streak': metronome_streak, 'metronome_fatigue': metronome_streak >= 4},
         'wall_of_sound_warning': wall_of_sound,
+        'source_media_quality': {
+            'still_photo_interleave': still_interleave,
+            'low_res_upscale_clips': low_res_clips,
+        },
         'warnings': warnings,
     }
 
@@ -1536,6 +1744,7 @@ def run_audit(args):
     plan, probes, plan_warnings = core.validate_plan(plan_path)
     font_glyphs = _check_font_glyphs(plan, extra_font_path=getattr(args, 'font_check', None))
     v1_clips, overlaps = _check_source_overlaps(plan, probes, overlap_tol)
+    duplicate_sources = _check_duplicate_source_files(plan, probes)
 
     rhythm_alignment = None
     if args.beats:
@@ -1650,6 +1859,7 @@ def run_audit(args):
 
     out_dir = core.new_directory(out_cand)
     contact_sheet = None
+    cut_boundaries = None
     motion_qc = None
     motion_review = None
     review_sheets = None
@@ -1659,7 +1869,7 @@ def run_audit(args):
     if export_path is not None and export_probe and export_probe.get('has_video'):
         eff_dur = export_probe.get('duration') or timeline_dur
         motion_qc = _analyze_motion_qc(export_path, v1_clips, eff_dur, sample_fps=review_fps)
-        ai_residue_qc = media_qc.scan_ai_residue(export_path)
+        ai_residue_qc = _filter_intentional_overlay_residue(media_qc.scan_ai_residue(export_path), plan)
         if ai_residue_qc.get('residue_frames'):
             r_times = ', '.join(f'{x["time_s"]:.2f}s' for x in ai_residue_qc['residue_frames'][:4])
             attention_reasons.append(f'Detected {len(ai_residue_qc["residue_frames"])} AI residue flash frame span(s) at {r_times}.')
@@ -1674,6 +1884,8 @@ def run_audit(args):
                 export_path, v1_clips, eff_dur,
                 sheet_frames, out_dir / 'qc_contact_sheet.jpg', metrics_out=frame_metrics,
             )
+            if len(v1_clips) > 1:
+                cut_boundaries = _build_cut_boundaries_check(export_path, v1_clips, eff_dur, out_dir)
         elif getattr(args, 'visual_qc', False):
             _, frame_metrics = _inspect_sampled_frames(
                 export_path, v1_clips, eff_dur,
@@ -1702,6 +1914,9 @@ def run_audit(args):
     if font_glyphs['missing']:
         first_m = font_glyphs['missing'][0]
         vqc_warnings.append(f'Font missing glyphs in {first_m["source"]}: {", ".join(first_m["missing_chars"])}.')
+    if cut_boundaries and cut_boundaries.get('shocks'):
+        c_times = ', '.join(f'{s["cut_time"]:.2f}s(dE={s["delta_oklab"]:.2f})' for s in cut_boundaries['shocks'][:4])
+        vqc_warnings.append(f'Cut-boundary day/night or color jump detected at {c_times}; review cut_boundaries.jpg.')
     attention_reasons.extend(vqc_warnings)
 
     oklab_deltas = []
@@ -1790,6 +2005,8 @@ def run_audit(args):
         'plan_stats': plan_stats,
         'source_overlaps_count': len(overlaps),
         'source_overlaps': overlaps,
+        'duplicate_source_files_count': len(duplicate_sources),
+        'duplicate_source_files': duplicate_sources,
         'export_probe': export_probe,
         'strict_decode': strict_decode,
         'audio_qc': audio_qc,
@@ -1806,6 +2023,7 @@ def run_audit(args):
         'review_sheets': review_sheets,
         'rhythm_alignment': rhythm_alignment,
         'contact_sheet': contact_sheet,
+        'cut_boundaries': cut_boundaries,
         'attention_reasons': attention_reasons,
         'continuous_audiovisual_review': 'unverified',
     }

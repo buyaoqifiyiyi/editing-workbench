@@ -64,6 +64,42 @@ MUSIC_PRESETS = {
         'default_duration': 30,
         'description': 'Talking-head / explainer BGM bed that leaves mid-band headroom for voice',
     },
+    'guofeng_comedy': {
+        'caption': 'playful Chinese traditional dizi bamboo flute, crisp plucked pipa staccato, bouncy wooden clapper percussion, warm upright bass, witty ancient comedy score, instrumental, 114 bpm',
+        'default_bpm': 114,
+        'default_duration': 35,
+        'description': 'Guofeng historical comedy or lighthearted short-drama underscore with clear comic rests',
+    },
+    'epic_ancient_battle': {
+        'caption': 'resonant Chinese war drums, dramatic erhu and low brass ostinato, driving plucked guzheng rhythmic pulse, urgent siege buildup, instrumental, 126 bpm',
+        'default_bpm': 126,
+        'default_duration': 35,
+        'description': 'Ancient siege, battlefield reversal, and high-stakes strategic reveal',
+    },
+    'warm_nostalgia': {
+        'caption': 'intimate acoustic guitar fingerpicking, warm analog tape Rhodes and soft cello swell, bittersweet 1990s hometown memory atmosphere, sparse behind dialogue, instrumental, 82 bpm',
+        'default_bpm': 82,
+        'default_duration': 45,
+        'description': 'Nostalgic family drama, hospital-to-hometown memory, and heartfelt narrative arc',
+    },
+    'short_drama_tension': {
+        'caption': 'tense muted pizzicato strings, low pulsing sub-bass heartbeat, subtle metallic tick, tight dramatic suspense building toward plot twist, instrumental, 106 bpm',
+        'default_bpm': 106,
+        'default_duration': 30,
+        'description': 'Vertical micro-drama hook, confrontation standoff, and pre-reveal tension bed',
+    },
+    'emotional_reversal': {
+        'caption': 'delicate upright felt piano starting spare and fragile, blooming into soaring warm cinematic strings and cello counterpoint, emotional catharsis, instrumental, 88 bpm',
+        'default_bpm': 88,
+        'default_duration': 45,
+        'description': 'Turnaround climax after dramatic pause/silence drop',
+    },
+    'quirky_stinger': {
+        'caption': 'cheeky dry pizzicato bassoon and woodblock comic stumble, snappy brass mute punchline tag, crisp clean tail ending, instrumental, 120 bpm',
+        'default_bpm': 120,
+        'default_duration': 15,
+        'description': 'Short deadpan punchline or freeze-frame endcard musical tag',
+    },
 }
 
 
@@ -94,30 +130,87 @@ def _resolve_caption(prompt, preset, bpm):
     return caption
 
 
+def _default_checkpoints_dir():
+    env_dir = (os.environ.get('OPENEDIT_ACESTEP_CHECKPOINTS') or '').strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
+    vendor_dir = runtime_paths.discover_vendor_dir('ACE-Step-1.5')
+    if vendor_dir is not None:
+        return vendor_dir / 'checkpoints'
+    return runtime_paths.openedit_tools_dir() / 'vendors' / 'ACE-Step-1.5' / 'checkpoints'
+
+
+def _checkpoints_ready(ckpt_dir):
+    ckpt = Path(ckpt_dir)
+    return all((ckpt / name).is_dir() for name in ('acestep-v15-turbo', 'vae', 'Qwen3-Embedding-0.6B'))
+
+
 def _build_local_runner_source():
-    return r"""import json, sys, shutil
+    return r"""import inspect, json, os, shutil, sys, tempfile
 from pathlib import Path
+
+for _pv in ('http_proxy', 'https_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'):
+    os.environ.pop(_pv, None)
+
+from acestep.handler import AceStepHandler
+from acestep.llm_inference import LLMHandler
 from acestep.inference import GenerationConfig, GenerationParams, generate_music
 
 spec = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
 out_audio = Path(sys.argv[2])
-params_kw = dict(
+ckpt_dir = Path(spec['checkpoints_dir'])
+(ckpt_dir / 'acestep-5Hz-lm-1.7B').mkdir(parents=True, exist_ok=True)
+
+dit_handler = AceStepHandler()
+init_msg, init_ok = dit_handler.initialize_service(
+    checkpoint_dir=str(ckpt_dir),
+    config_path=spec['dit_model'],
+    device='cuda' if spec.get('use_cuda', True) else 'cpu',
+    use_flash_attention=False,
+    compile_model=False,
+    offload_to_cpu=True,
+    offload_dit_to_cpu=bool(spec.get('offload_dit_to_cpu', False)),
+)
+if not init_ok:
+    raise RuntimeError(f'ACE-Step 1.5 handler initialization failed: {init_msg}')
+
+llm_handler = LLMHandler()
+gen_params_kw = dict(
     task_type='text2music',
     caption=spec['caption'],
     lyrics=spec['lyrics'],
+    instrumental=(spec['lyrics'].strip() == '[Instrumental]'),
     duration=float(spec['duration']),
     inference_steps=int(spec['steps']),
+    thinking=False,
+    use_cot_metas=False,
+    use_cot_caption=False,
+    use_cot_language=False,
 )
+if spec.get('bpm') is not None:
+    gen_params_kw['bpm'] = int(spec['bpm'])
 if spec.get('seed') is not None:
-    params_kw['seed'] = int(spec['seed'])
-params = GenerationParams(**params_kw)
-config = GenerationConfig(dit_model=spec['dit_model'], device='cuda' if spec.get('use_cuda', True) else 'cpu')
-res = generate_music(params=params, config=config)
-gen_path = getattr(res, 'output_path', None) or (res.get('output_path') if isinstance(res, dict) else None)
-if not gen_path or not Path(gen_path).is_file():
-    raise RuntimeError(f'ACE-Step finished without readable output_path: {res}')
-shutil.copy2(gen_path, out_audio)
-print(json.dumps({'status': 'passed', 'raw_output': str(gen_path)}))
+    gen_params_kw['seed'] = int(spec['seed'])
+params = GenerationParams(**gen_params_kw)
+
+seed_val = spec.get('seed')
+config = GenerationConfig(
+    batch_size=1,
+    use_random_seed=(seed_val is None),
+    seeds=[int(seed_val)] if seed_val is not None else None,
+    audio_format='wav',
+)
+
+with tempfile.TemporaryDirectory(prefix='acestep-out-') as save_dir:
+    res = generate_music(dit_handler, llm_handler, params, config, save_dir=save_dir)
+    if not getattr(res, 'success', True):
+        raise RuntimeError(f'ACE-Step 1.5 failed: {getattr(res, "error", None) or getattr(res, "status_message", res)}')
+    audios = getattr(res, 'audios', None) or []
+    gen_path = audios[0].get('path') if audios and isinstance(audios[0], dict) else None
+    if not gen_path or not Path(gen_path).is_file():
+        raise RuntimeError(f'ACE-Step finished without readable audio path: {res}')
+    shutil.copy2(gen_path, out_audio)
+    print(json.dumps({'status': 'passed', 'raw_output': str(gen_path)}))
 """
 
 
@@ -134,21 +227,51 @@ try:
 except ImportError:
     subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-e', str(repo)], check=True)
 
+from acestep.handler import AceStepHandler
+from acestep.llm_inference import LLMHandler
 from acestep.inference import GenerationConfig, GenerationParams, generate_music
+
+dit_handler = AceStepHandler()
+init_msg, init_ok = dit_handler.initialize_service(
+    checkpoint_dir=str(repo / 'checkpoints'),
+    config_path=spec['dit_model'],
+    device='cuda',
+    use_flash_attention=False,
+    compile_model=False,
+    offload_to_cpu=True,
+)
+if not init_ok:
+    raise RuntimeError(f'ACE-Step 1.5 Colab init failed: {init_msg}')
+
+llm_handler = LLMHandler()
 params_kw = dict(
     task_type='text2music',
     caption=spec['caption'],
     lyrics=spec['lyrics'],
+    instrumental=(spec['lyrics'].strip() == '[Instrumental]'),
     duration=float(spec['duration']),
     inference_steps=int(spec['steps']),
+    thinking=False,
+    use_cot_metas=False,
+    use_cot_caption=False,
+    use_cot_language=False,
 )
+if spec.get('bpm') is not None:
+    params_kw['bpm'] = int(spec['bpm'])
 if spec.get('seed') is not None:
     params_kw['seed'] = int(spec['seed'])
+seed_val = spec.get('seed')
 res = generate_music(
-    params=GenerationParams(**params_kw),
-    config=GenerationConfig(dit_model=spec['dit_model'], device='cuda'),
+    dit_handler,
+    llm_handler,
+    GenerationParams(**params_kw),
+    GenerationConfig(batch_size=1, use_random_seed=(seed_val is None), seeds=[int(seed_val)] if seed_val is not None else None, audio_format='wav'),
+    save_dir='/content/acestep_out',
 )
-gen_path = getattr(res, 'output_path', None) or (res.get('output_path') if isinstance(res, dict) else None)
+if not getattr(res, 'success', True):
+    raise RuntimeError(f'ACE-Step 1.5 failed: {getattr(res, "error", None) or res}')
+audios = getattr(res, 'audios', None) or []
+gen_path = audios[0].get('path') if audios and isinstance(audios[0], dict) else None
 if not gen_path or not Path(gen_path).is_file():
     raise RuntimeError(f'ACE-Step 1.5 produced no audio file: {res}')
 shutil.copy2(gen_path, '/content/acestep_raw.wav')
@@ -201,10 +324,13 @@ def _run_colab_generation(cli_path, spec, raw_audio_path, gpu, timeout):
 def cmd_status(_args):
     acestep_py = runtime_paths.discover_acestep_python()
     vendor_dir = runtime_paths.discover_vendor_dir('ACE-Step-1.5')
+    ckpt_dir = _default_checkpoints_dir()
     colab_cli = runtime_paths.discover_colab_cli()
     return {
         'status': 'ready' if (acestep_py or colab_cli) else 'unavailable',
         'available_local': acestep_py is not None,
+        'checkpoints_ready': _checkpoints_ready(ckpt_dir),
+        'checkpoints_dir': str(ckpt_dir),
         'available_colab': colab_cli is not None,
         'worker_python': str(acestep_py) if acestep_py else None,
         'vendor_dir': str(vendor_dir) if vendor_dir else None,
@@ -227,6 +353,121 @@ def cmd_presets(_args):
         'presets': MUSIC_PRESETS,
         'license': 'MIT (ACE-Music/ACE-Step-1.5)',
     }
+
+
+_GENRE_SCORE_MAPS = {
+    'guofeng_comedy': {
+        'hook': 'epic_ancient_battle',
+        'trough': 'quirky_stinger',
+        'mid': 'guofeng_comedy',
+        'climax': 'epic_ancient_battle',
+        'resolve': 'guofeng_comedy',
+    },
+    'short_drama': {
+        'hook': 'short_drama_tension',
+        'trough': 'short_drama_tension',
+        'mid': 'emotional_reversal',
+        'climax': 'epic_ancient_battle',
+        'resolve': 'emotional_reversal',
+    },
+    'warm_nostalgia': {
+        'hook': 'emotional_piano',
+        'trough': 'warm_nostalgia',
+        'mid': 'warm_nostalgia',
+        'climax': 'emotional_reversal',
+        'resolve': 'warm_nostalgia',
+    },
+    'commercial': {
+        'hook': 'tech_launch',
+        'trough': 'lo_fi_explainer',
+        'mid': 'upbeat_promo',
+        'climax': 'luxury_cinematic',
+        'resolve': 'corporate_warm',
+    },
+}
+
+
+def cmd_score(args):
+    """Plan narrative BGM cues & intentional silence gaps from edit-plan emotion_curve for ACE-Step 1.5."""
+    plan = editor.read_json(args.plan)
+    clips = [c for c in (plan.get('clips') or []) if isinstance(c, dict)]
+    total_dur = max(
+        [float(c.get('start', 0.0) or 0.0) + float(c.get('duration', 0.0) or 0.0) for c in clips] or [30.0]
+    )
+    curve = sorted(
+        [p for p in (plan.get('emotion_curve') or []) if isinstance(p, dict) and p.get('time') is not None],
+        key=lambda p: float(p.get('time', 0.0)),
+    )
+    if not curve:
+        curve = [
+            {'time': 0.0, 'intensity': 3.5, 'beat': 'Opening hook'},
+            {'time': round(total_dur * 0.4, 2), 'intensity': 1.8, 'beat': 'Mid trough / dramatic breath'},
+            {'time': round(total_dur * 0.75, 2), 'intensity': 4.8, 'beat': 'Climax reversal'},
+        ]
+
+    palette = _GENRE_SCORE_MAPS.get(args.genre, _GENRE_SCORE_MAPS['short_drama'])
+    cues = []
+    silence_windows = []
+    for idx, pt in enumerate(curve):
+        t0 = float(pt.get('time', 0.0))
+        t1 = float(curve[idx + 1]['time']) if idx + 1 < len(curve) else total_dur
+        dur = max(10.0, min(60.0, round(t1 - t0, 2)))
+        val = float(pt.get('intensity', 3.0) or 3.0)
+        beat = str(pt.get('beat') or f'Act {idx + 1}')
+        if val <= 2.0:
+            win_start = round(max(0.0, t0 - 0.5), 2)
+            win_dur = round(min(4.0, max(1.5, (t1 - t0) * 0.5)), 2)
+            silence_windows.append({
+                'start': win_start,
+                'end': round(win_start + win_dur, 2),
+                'duration': win_dur,
+                'reason': f'Drop BGM into silence before/at emotional trough ({beat}) for dialogue/SFX punch.',
+            })
+            role = 'trough'
+        elif idx == 0:
+            role = 'hook'
+        elif val >= 4.5:
+            role = 'climax'
+        elif idx == len(curve) - 1:
+            role = 'resolve'
+        else:
+            role = 'mid'
+        preset = palette[role]
+        preset_cfg = MUSIC_PRESETS[preset]
+        cues.append({
+            'act': idx + 1,
+            'role': role,
+            'start': round(t0, 2),
+            'end': round(t1, 2),
+            'recommended_duration': max(10.0, round(dur, 1)),
+            'intensity': val,
+            'beat': beat,
+            'preset': preset,
+            'bpm': preset_cfg['default_bpm'],
+            'caption': preset_cfg['caption'],
+            'command_example': (
+                f'openedit music-gen generate --preset {preset} --duration {int(max(15, min(60, round(dur))))} '
+                f'--master streaming_aac --out <dir>/cue_{idx + 1}_{preset}'
+            ),
+        })
+
+    result = {
+        'status': 'passed',
+        'operation': 'music-gen-score',
+        'genre': args.genre,
+        'plan': str(Path(args.plan).resolve()),
+        'total_duration': round(total_dur, 3),
+        'cue_count': len(cues),
+        'cues': cues,
+        'recommended_silence_windows': silence_windows,
+        'license': 'MIT (ACE-Music/ACE-Step-1.5)',
+    }
+    if getattr(args, 'out', None):
+        out_path = Path(args.out).resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        editor.write_json(out_path, result)
+        result['written_to'] = str(out_path)
+    return result
 
 
 def cmd_generate(args):
@@ -255,9 +496,11 @@ def cmd_generate(args):
         'caption': caption,
         'lyrics': lyrics,
         'duration': duration,
+        'bpm': bpm,
         'steps': steps,
         'seed': seed,
         'dit_model': args.dit_model,
+        'checkpoints_dir': str(_default_checkpoints_dir()),
         'use_cuda': True,
     }
 
@@ -406,6 +649,12 @@ def main(argv=None):
     p_gen.add_argument('--timeout', type=int, default=900)
     p_gen.add_argument('--dry-run', action='store_true')
     p_gen.set_defaults(func=cmd_generate)
+
+    p_sc = sub.add_parser('score', help='Map edit-plan emotion_curve into ACE-Step 1.5 scoring cues & silence windows')
+    p_sc.add_argument('--plan', required=True, help='Path to edit-plan JSON with emotion_curve')
+    p_sc.add_argument('--genre', choices=tuple(_GENRE_SCORE_MAPS), default='short_drama')
+    p_sc.add_argument('--out', default=None, help='Optional output JSON path for score plan')
+    p_sc.set_defaults(func=cmd_score)
 
     args = parser.parse_args(argv)
     try:

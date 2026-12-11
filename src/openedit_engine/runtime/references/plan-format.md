@@ -21,7 +21,8 @@
 ```
 
 - **必填字段**：`schema_version`（`1` 或 `2`）、`name`（1..200 字符）、`canvas`（`width` 整数 `64..7680`、`height` 整数 `64..4320`、`fps` 有限数值 `1..120`）、`clips`（非空数组）。
-- **可选顶层字段**：`mode`、`backend`、`audio`、`captions`、`overlays`（兼容别名 `motion_graphics`，两者自动归一化为 `overlays`）、`effects`、`filters`、`composites`、`layer_order`、`notes`、`missing_assets`、`export`、`allow_vip_effects`。
+- **可选顶层字段**：`mode`、`backend`、`audio`、`captions`、`overlays`（兼容别名 `motion_graphics`，两者自动归一化为 `overlays`）、`effects`、`filters`、`composites`、`layer_order`、`notes`、`missing_assets`、`export`、`allow_vip_effects`、`emotion_curve`。
+- **情绪曲线 `emotion_curve[]`**：`[{"time": 秒, "intensity": 1..5, "beat": "可选节拍说明"}]`（3–200 个时间严格递增点）；`audit --profile short_drama` 会检查 4 项规则：`missing_emotion_curve`（缺失）、`flat_emotion_curve`（高低差 `< 2`）、`peak_without_preceding_low`（峰前无 `<= peak - 2` 的低谷）、`no_silence_near_trough`（有音乐时谷底前后 `±3s` 缺 `>= 0.8s` 音乐静默）。
 - **路径解析规则**：所有相对路径基于 `edit-plan.json` 所在目录解析，拒绝 `NUL` 字节与缺失文件。构建时同时校对同目录 `*.provenance.json` sidecar。
 
 ## 视频 / 图片片段：`clips[]`

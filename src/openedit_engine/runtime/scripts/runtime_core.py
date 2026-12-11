@@ -1289,7 +1289,7 @@ def validate_plan(plan_path, user_data=None):
     allowed_root = {
         'schema_version', 'name', 'mode', 'backend', 'canvas', 'clips', 'audio', 'captions',
         'overlays', 'motion_graphics', 'effects', 'filters', 'composites', 'layer_order',
-        'notes', 'missing_assets', 'export', 'allow_vip_effects', 'main_track',
+        'notes', 'missing_assets', 'export', 'allow_vip_effects', 'main_track', 'emotion_curve',
     }
     fields(plan, allowed_root, 'edit-plan', ('schema_version', 'name', 'canvas', 'clips'))
     if type(plan['schema_version']) is not int or plan['schema_version'] not in (1, 2):
@@ -1527,7 +1527,40 @@ def validate_plan(plan_path, user_data=None):
                 if end_us(prev) > us(curr['start']):
                     raise ValueError(f'Overlapping items on track: {track} at {curr["start"]:.6f}s')
 
+    if warnings is not None and plan.get('captions'):
+        fps = float(canvas['fps'])
+        graphic_by_track = {}
+        for idx, cap in enumerate(plan['captions']):
+            if isinstance(cap, dict) and cap.get('kind', 'graphic') == 'graphic':
+                graphic_by_track.setdefault(str(cap.get('track') or 'captions'), []).append((idx, cap))
+        for track, gitems in sorted(graphic_by_track.items()):
+            gitems.sort(key=lambda pair: (pair[1]['start'], pair[0]))
+            for (idx_a, prev), (idx_b, curr) in zip(gitems, gitems[1:]):
+                end_f = round((float(prev['start']) + float(prev['duration'])) * fps)
+                start_f = round(float(curr['start']) * fps)
+                if start_f <= end_f:
+                    warnings.append(
+                        f'captions track {track!r}: graphic captions[{idx_a}] and [{idx_b}] collide at frame '
+                        f'{start_f} ({float(curr["start"]):.3f}s); leave >= 1 frame gap so FilmCraft graphics.newText stays clear'
+                    )
+
     _validate_composites(plan['composites'], track_types, canvas)
+
+    if 'emotion_curve' in plan:
+        curve = plan['emotion_curve']
+        if not isinstance(curve, list) or not (3 <= len(curve) <= 200):
+            raise ValueError('emotion_curve must be an array of 3..200 points')
+        prev_t = None
+        for idx, item in enumerate(curve):
+            clabel = f'emotion_curve[{idx}]'
+            fields(item, {'time', 'intensity', 'beat'}, clabel, ('time', 'intensity'))
+            t = number(item['time'], f'{clabel}.time', 0, 86400)
+            number(item['intensity'], f'{clabel}.intensity', 1, 5)
+            if 'beat' in item:
+                check_text(item['beat'], f'{clabel}.beat', 80)
+            if prev_t is not None and t <= prev_t:
+                raise ValueError(f'{clabel}.time must be strictly increasing')
+            prev_t = t
 
     if 'layer_order' in plan:
         order = plan['layer_order']

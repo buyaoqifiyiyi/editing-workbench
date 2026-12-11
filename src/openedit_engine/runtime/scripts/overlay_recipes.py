@@ -34,7 +34,7 @@ RECIPE_PATH_PARAMS = {
     'portal_mirror_composite': ('background', 'foreground'),
     'ghost_clone_echo': ('foreground', 'background'),
     'match_cut_mask_wipe': ('clip_a', 'clip_b', 'wiper'),
-    'subject_interleave_stage': ('foreground', 'background'),
+    'subject_interleave_stage': ('foreground', 'background', 'headline_image'),
     'progressive_split_reveal': ('clip_1', 'clip_2', 'clip_3', 'clip_4'),
     'text_video_knockout': ('video',),
 }
@@ -741,6 +741,7 @@ def _validate_params(recipe_name, raw_params, duration):
             raise ValueError('overlay recipe subject_interleave_stage requires params.foreground')
         p['foreground'] = _check_media_path(p['foreground'], 'params.foreground')
         p['background'] = _check_media_path(p['background'], 'params.background') if p.get('background') is not None else None
+        p['headline_image'] = _check_media_path(p['headline_image'], 'params.headline_image') if p.get('headline_image') is not None else None
         p['headline'] = _check_text(p.get('headline', ''), 'params.headline', 80, allow_empty=True)
         p['kicker'] = _check_text(p.get('kicker', ''), 'params.kicker', 60, allow_empty=True)
         p['accent_color'] = _check_hex(p.get('accent_color', '#38BDF8'), 'params.accent_color')
@@ -756,6 +757,7 @@ def _validate_params(recipe_name, raw_params, duration):
         p['rig_scale_end'] = _check_num(p.get('rig_scale_end', 108.0), 'params.rig_scale_end', 70.0, 160.0)
         p['headline_y'] = _check_num(p.get('headline_y', 0.36), 'params.headline_y', 0.12, 0.85)
         p['fg_scale'] = _check_num(p.get('fg_scale', 100.0), 'params.fg_scale', 40.0, 160.0)
+        p['parallax_depth'] = _check_num(p.get('parallax_depth', 0.0), 'params.parallax_depth', 0.0, 1.0)
     elif recipe_name == 'progressive_split_reveal':
         for req in ('clip_1', 'clip_2'):
             if req not in p:
@@ -3368,8 +3370,11 @@ def _expand_subject_interleave_stage(p, w, h, dur):
         'position': [cx, cy],
         **({'keyframes': rig_kfs} if rig_kfs else {}),
     }]
+    depth = float(p.get('parallax_depth', 0.0))
+    use_parallax = depth > 1e-4 and dur_r >= 0.05
+
     if p['background']:
-        layers.append({
+        bg_layer = {
             'type': 'footage',
             'name': 'interleave_bg',
             'path': p['background'],
@@ -3377,7 +3382,23 @@ def _expand_subject_interleave_stage(p, w, h, dur):
             'out': dur_r,
             'position': [cx, cy],
             'parent': {'layer': 'interleave_rig'},
-        })
+        }
+        if use_parallax:
+            bg_s1 = round(100.0 + 3.0 * depth, 2)
+            bg_dx = round(w * 0.008 * depth, 2)
+            bg_layer['keyframes'] = [
+                {
+                    'path': 'transform/scale',
+                    'keys': [{'time': 0.0, 'value': [100.0, 100.0]}, {'time': dur_r, 'value': [bg_s1, bg_s1]}],
+                    'interpolation': 'easeOut',
+                },
+                {
+                    'path': 'transform/position',
+                    'keys': [{'time': 0.0, 'value': [round(cx + bg_dx, 2), cy]}, {'time': dur_r, 'value': [round(cx - bg_dx, 2), cy]}],
+                    'interpolation': 'easeOut',
+                },
+            ]
+        layers.append(bg_layer)
 
     ring_cx = cx
     ring_cy = round(h * 0.46, 2)
@@ -3406,11 +3427,22 @@ def _expand_subject_interleave_stage(p, w, h, dur):
             **({'keyframes': ring_rot_kfs} if ring_rot_kfs else {}),
         })
 
+    h_in = round(min(0.28, dur * 0.2), 3)
+    h_out = _fade_out_keys(dur, min(0.26, dur * 0.16)) if dur >= 0.5 else []
+
     if p['headline']:
         h_sz = round(max(44.0, min(180.0, unit * 0.13)), 1)
         hy = round(h * p['headline_y'] + h_sz * 0.34, 2)
-        h_in = round(min(0.28, dur * 0.2), 3)
-        h_out = _fade_out_keys(dur, min(0.26, dur * 0.16)) if dur >= 0.5 else []
+        hl_kfs = [
+            {'path': 'transform/opacity', 'keys': _clamp_monotone_keys([{'time': 0.0, 'value': 0.0}, {'time': h_in, 'value': 100.0}, *h_out], dur_r), 'interpolation': 'easeOut'},
+        ]
+        if use_parallax:
+            mid_s1 = round(100.0 + 6.5 * depth, 2)
+            mid_dx = round(w * 0.022 * depth, 2)
+            hl_kfs.extend([
+                {'path': 'transform/scale', 'keys': [{'time': 0.0, 'value': [100.0, 100.0]}, {'time': dur_r, 'value': [mid_s1, mid_s1]}], 'interpolation': 'easeOut'},
+                {'path': 'transform/position', 'keys': [{'time': 0.0, 'value': [round(cx - mid_dx, 2), hy]}, {'time': dur_r, 'value': [round(cx + mid_dx, 2), hy]}], 'interpolation': 'easeOut'},
+            ])
         layers.append({
             'type': 'text',
             'name': 'interleave_mid_headline',
@@ -3421,13 +3453,33 @@ def _expand_subject_interleave_stage(p, w, h, dur):
             'position': [cx, hy],
             'parent': {'layer': 'interleave_rig'},
             'styles': ['dropShadow'],
-            'keyframes': [
-                {'path': 'transform/opacity', 'keys': _clamp_monotone_keys([{'time': 0.0, 'value': 0.0}, {'time': h_in, 'value': 100.0}, *h_out], dur_r), 'interpolation': 'easeOut'},
-            ],
+            'keyframes': hl_kfs,
+        })
+
+    if p.get('headline_image'):
+        img_kfs = [
+            {'path': 'transform/opacity', 'keys': _clamp_monotone_keys([{'time': 0.0, 'value': 0.0}, {'time': h_in, 'value': 100.0}, *h_out], dur_r), 'interpolation': 'easeOut'},
+        ]
+        if use_parallax:
+            mid_s1 = round(100.0 + 6.5 * depth, 2)
+            mid_dx = round(w * 0.022 * depth, 2)
+            img_kfs.extend([
+                {'path': 'transform/scale', 'keys': [{'time': 0.0, 'value': [100.0, 100.0]}, {'time': dur_r, 'value': [mid_s1, mid_s1]}], 'interpolation': 'easeOut'},
+                {'path': 'transform/position', 'keys': [{'time': 0.0, 'value': [round(cx - mid_dx, 2), cy]}, {'time': dur_r, 'value': [round(cx + mid_dx, 2), cy]}], 'interpolation': 'easeOut'},
+            ])
+        layers.append({
+            'type': 'footage',
+            'name': 'interleave_mid_headline_img',
+            'path': p['headline_image'],
+            'time': 0.0,
+            'out': dur_r,
+            'position': [cx, cy],
+            'parent': {'layer': 'interleave_rig'},
+            'keyframes': img_kfs,
         })
 
     fg_sc = round(p['fg_scale'], 2)
-    layers.append({
+    fg_layer = {
         'type': 'footage',
         'name': 'interleave_fg',
         'path': p['foreground'],
@@ -3436,7 +3488,23 @@ def _expand_subject_interleave_stage(p, w, h, dur):
         'position': [cx, cy],
         'scale': [fg_sc, fg_sc],
         'parent': {'layer': 'interleave_rig'},
-    })
+    }
+    if use_parallax:
+        fg_s1 = round(fg_sc * (1.0 + 0.095 * depth), 2)
+        fg_dx = round(w * 0.012 * depth, 2)
+        fg_layer['keyframes'] = [
+            {
+                'path': 'transform/scale',
+                'keys': [{'time': 0.0, 'value': [fg_sc, fg_sc]}, {'time': dur_r, 'value': [fg_s1, fg_s1]}],
+                'interpolation': 'easeOut',
+            },
+            {
+                'path': 'transform/position',
+                'keys': [{'time': 0.0, 'value': [cx, cy]}, {'time': dur_r, 'value': [round(cx - fg_dx, 2), cy]}],
+                'interpolation': 'easeOut',
+            },
+        ]
+    layers.append(fg_layer)
 
     if p['ring_count'] >= 2 or (p['ring_count'] == 1 and p['interleave_split'] > 0.05):
         split_y = round(h * p['interleave_split'], 2)
@@ -4115,6 +4183,7 @@ RECIPES = {
         'params': {
             'foreground': 'required local RGBA/ProRes4444 cutout video or image',
             'background': 'optional local background video/image (omit for transparent stage)',
+            'headline_image': 'optional local RGBA graphic/typography plate composited behind foreground (supports 3D parallax)',
             'headline': 'optional giant behind-subject headline (<=80)',
             'kicker': 'optional foreground pill kicker (<=60)',
             'accent_color': 'hex ring/pill border color (default #38BDF8)',
@@ -4127,6 +4196,7 @@ RECIPES = {
             'rig_scale_end': '70..160 ending master rig scale (default 108)',
             'headline_y': '0.12..0.85 normalized vertical anchor (default 0.36)',
             'fg_scale': '40..160 foreground cutout scale percent (default 100)',
+            'parallax_depth': '0.0..1.0 independent 3-plane parallax strength across BG / headline / FG (default 0.0)',
         },
         'builder': _expand_subject_interleave_stage,
     },

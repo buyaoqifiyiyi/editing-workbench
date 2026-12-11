@@ -1,8 +1,11 @@
 import json
+import math
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import unittest
+import wave
 import xml.etree.ElementTree as ET
 
 from PIL import Image
@@ -115,3 +118,48 @@ class FilmCraftCaptionTracksTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 open_engine.build(plan, root / 'rebuild', export_otio=otio)
             self.assertEqual(otio.read_bytes(), original_otio)
+
+    def test_build_applies_standalone_audio_speed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            image = root / 'background.png'
+            Image.new('RGB', (320, 180), '#172340').save(image)
+            wav = root / 'tone.wav'
+            sr = 48000
+            samples = [int(12000 * math.sin(2 * math.pi * 440 * i / sr)) for i in range(sr * 4)]
+            with wave.open(str(wav), 'wb') as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(struct.pack('<' + 'h' * len(samples), *samples))
+
+            plan = root / 'plan.json'
+            plan.write_text(json.dumps({
+                'schema_version': 2,
+                'name': 'audio-speed',
+                'canvas': {'width': 320, 'height': 180, 'fps': 30},
+                'clips': [{'path': str(image), 'start': 0, 'duration': 2}],
+                'audio': [
+                    {'path': str(wav), 'track': 'voice', 'start': 0.2, 'duration': 1.5, 'source_in': 0.5, 'speed': 2.0},
+                    {'path': str(wav), 'track': 'music', 'start': 0.0, 'duration': 1.0, 'source_in': 0.0, 'speed': 1.0},
+                ],
+            }), encoding='utf-8')
+
+            report = open_engine.build(plan, root / 'build')
+            fcproj = json.loads(Path(report['project']).read_text(encoding='utf-8'))
+            audio_items = []
+            for item in fcproj['project']['items'].values():
+                seq = item.get('kind', {}).get('Sequence')
+                if seq:
+                    for trk in seq.get('audio_tracks', []):
+                        audio_items.extend(trk.get('items', []))
+
+            tol = filmcraft_backend.TICKS_PER_SEC / 30.0 + 1.0
+            fast = [a for a in audio_items if abs(a['start'] - round(0.2 * filmcraft_backend.TICKS_PER_SEC)) <= tol]
+            ctrl = [a for a in audio_items if abs(a['start']) <= tol]
+            self.assertEqual(len(fast), 1, audio_items)
+            self.assertEqual(len(ctrl), 1, audio_items)
+            self.assertAlmostEqual(fast[0]['speed'], 2.0, places=3)
+            self.assertAlmostEqual(fast[0]['duration'], 1.5 * filmcraft_backend.TICKS_PER_SEC, delta=tol)
+            self.assertAlmostEqual(ctrl[0]['speed'], 1.0, places=3)
+            self.assertAlmostEqual(ctrl[0]['duration'], 1.0 * filmcraft_backend.TICKS_PER_SEC, delta=tol)

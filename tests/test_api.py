@@ -206,6 +206,8 @@ class EngineInterfaceTests(unittest.TestCase):
             ('gflow', {'subcommand': 'status', 'live': True}, ['status', '--live']),
             ('gflow', {'subcommand': 'image', 'prompt': 'neon street', 'out': 'img_out', 'ref': ['a.png', 'b.png'], 'model': 'nano2', 'aspect': '16:9', 'count': 2, 'dry_run': True},
              ['image', '--prompt', 'neon street', '--out', 'img_out', '--ref', 'a.png', '--ref', 'b.png', '--model', 'nano2', '--aspect', '16:9', '--count', '2', '--dry-run']),
+            ('gflow', {'subcommand': 'image', 'prompt': 'studio bottle', 'out': 'img_nano3', 'model': 'nano3', 'aspect': '16:9', 'count': 1, 'dry_run': True},
+             ['image', '--prompt', 'studio bottle', '--out', 'img_nano3', '--model', 'nano3', '--aspect', '16:9', '--count', '1', '--dry-run']),
             ('gflow', {'subcommand': 'video', 'prompt': 'camera dolly', 'out': 'vid_out', 'model': 'veo-lite', 'aspect': '16:9', 'duration': 4, 'max_credits': 20, 'normalize': True, 'dry_run': True},
              ['video', '--prompt', 'camera dolly', '--out', 'vid_out', '--model', 'veo-lite', '--aspect', '16:9', '--duration', '4', '--max-credits', '20', '--normalize', '--dry-run']),
             ('gflow', {'subcommand': 'bridge', 'from_video': 'a.mp4', 'to_video': 'b.mp4', 'out': 'br_out', 'prompt': 'smooth match', 'normalize': True},
