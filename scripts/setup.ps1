@@ -3,6 +3,8 @@
     One-command fresh-PC setup for OpenEdit Engine (Python deps, external tools, and offline AI weights).
 .EXAMPLE
     .\scripts\setup.ps1 -Tier ai -Gpu -HfMirror -SyncSkill
+.EXAMPLE
+    .\scripts\setup.ps1 -Tier full -InstallCopy -Gpu -HfMirror -SyncSkill -WithAceStep
 #>
 [CmdletBinding()]
 param(
@@ -10,6 +12,7 @@ param(
     [string]$Tier = 'ai',
     [switch]$Gpu,
     [switch]$HfMirror,
+    [switch]$WithAceStep,
     [switch]$DryRun,
     [switch]$SyncSkill,
     [switch]$InstallCopy,
@@ -122,6 +125,26 @@ sys.exit(bootstrap_tools.main(args, _before_switch=before_switch))
     Write-Host "[DryRun] Would run bootstrap: openedit bootstrap $($bootArgs -join ' ')"
 }
 
+if ($WithAceStep -and $Tier -ne 'gpu-heavy') {
+    $aceArgs = @('--only', 'acestep', '--tools-dir', $ToolsDir, '--engine-dir', $EngineDir)
+    if ($HfMirror) { $aceArgs += @('--hf-endpoint', 'https://hf-mirror.com') }
+    if ($DryRun) { $aceArgs += '--dry-run' }
+    if ($bootstrapPy) {
+        $aceEntry = @'
+from pathlib import Path
+import sys
+src = Path(sys.argv[1])
+sys.path[:0] = [str(src / 'openedit_engine/runtime/scripts'), str(src)]
+import bootstrap_tools
+sys.exit(bootstrap_tools.main(sys.argv[2:]))
+'@
+        & $bootstrapPy -I -B -c $aceEntry (Join-Path $RepoRoot 'src') @aceArgs
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } else {
+        Write-Host "[DryRun] Would run bootstrap: openedit bootstrap $($aceArgs -join ' ')"
+    }
+}
+
 if (-not $DryRun) {
     Write-Host '[OpenEdit Setup] Running openedit doctor...'
     $previousToolsDir = $env:OPENEDIT_CRAFT_TOOLS_DIR
@@ -141,21 +164,27 @@ if (-not $DryRun) {
 
 if ($SyncSkill) {
     $srcSkill = Join-Path $RepoRoot 'adapters\skills\editing-workbench'
-    $dstSkill = Join-Path $env:USERPROFILE '.agents\skills\editing-workbench'
-    if ($DryRun) {
-        Write-Host "[DryRun] Would copy Skill template '$srcSkill' -> '$dstSkill'"
-    } else {
-        New-Item -ItemType Directory -Force -Path $dstSkill | Out-Null
-        foreach ($sub in @('SKILL.md', 'agents', 'modules')) {
-            $s = Join-Path $srcSkill $sub
-            $d = Join-Path $dstSkill $sub
-            if (Test-Path $s -PathType Container) {
-                if (Test-Path $d) { Remove-Item $d -Recurse -Force }
-                Copy-Item $s $d -Recurse -Force
-            } else {
-                Copy-Item $s $d -Force
+    $dstRoots = @((Join-Path $env:USERPROFILE '.agents\skills\editing-workbench'))
+    $geminiSkillsParent = Join-Path $env:USERPROFILE '.gemini\config\skills'
+    if (Test-Path $geminiSkillsParent -PathType Container) {
+        $dstRoots += (Join-Path $geminiSkillsParent 'editing-workbench')
+    }
+    foreach ($dstSkill in $dstRoots) {
+        if ($DryRun) {
+            Write-Host "[DryRun] Would copy Skill template '$srcSkill' -> '$dstSkill'"
+        } else {
+            New-Item -ItemType Directory -Force -Path $dstSkill | Out-Null
+            foreach ($sub in @('SKILL.md', 'agents', 'modules')) {
+                $s = Join-Path $srcSkill $sub
+                $d = Join-Path $dstSkill $sub
+                if (Test-Path $s -PathType Container) {
+                    if (Test-Path $d) { Remove-Item $d -Recurse -Force }
+                    Copy-Item $s $d -Recurse -Force
+                } else {
+                    Copy-Item $s $d -Force
+                }
             }
+            Write-Host "[OpenEdit Setup] Synced Skill template to $dstSkill"
         }
-        Write-Host "[OpenEdit Setup] Synced Skill template to $dstSkill"
     }
 }

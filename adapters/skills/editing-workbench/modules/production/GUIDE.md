@@ -14,9 +14,9 @@ $enginePython = if ($env:OPENEDIT_ENGINE_PYTHON) { $env:OPENEDIT_ENGINE_PYTHON }
 
 ## 五阶段速查与必查守卫
 
-1. **免费策划、独立判断与预算门禁**：从零制片且已接入 `LibTV` MCP 时，默认先用 `search_skill_templates` 选对应片型 Skill 并调 `run_agent(autoGenerate=false)`（0 积分）做免费策划，再结合实际素材、产品纠错、合规边界、`reference` 与 `stock` + `music-structure` 独立判断改编并锁拍点（不可全盘照搬原稿），再用 `gflow image`（`nano2`）锁全片统一视觉母版图；调用任何付费/消耗算力工具前先跑 `gflow credits` / `colab-3d usage` 核查余额并取得用户授权。
+1. **免费策划、导演二次加工与提示词防污染**：从零制片且已接入 `LibTV` MCP 时，默认先用 `search_skill_templates` 选对应片型 Skill 并调 `run_agent(autoGenerate=false)`（0 积分）做免费策划，再结合实际素材、产品纠错、合规边界、`reference` 与 `stock` + `music-structure` 做**导演视听二次加工**（改枯燥直白台词为动作/停顿/反差/喜剧三拍，禁止照本宣科）；多角色/连续剧先建 `cast-bible.json`（含**中近景群演兵种**独立纯净 `ref_*.jpg` 与时代服装转译），再用 `gflow image`（`nano2`）锁全片视觉母版图；生图/生视频提示词与镜表须先过 **`openedit gflow lint`**（防“粉红大象”负面禁令污染、属性串色、缺参考图硬写群演外貌及同场日夜/站位跳变）；调用任何付费/消耗算力工具前先跑 `gflow credits` / `colab-3d usage` 核查余额并取得用户授权。
 2. **三线并进做素材**：
-   - AI 实拍镜头：跑完 `gflow video --normalize` 必须抽密集网格核查原片自带丝滑过渡，原生有过渡时整段保留；
-   - 五层真实声场与配音红线：`stock` 检 CC0 拟音与环境底噪 + `separate`（Demucs）分轨控制鼓点进出，禁用廉价合成 DSP 怪音；**正式成片严禁使用本机机械 TTS（Edge TTS / Piper `voiceover`）合成旁白**，须采用真人实录或 `LibTV` `synthesize_speech` 等高表现力配音并编排自然断句与呼吸气口；
-   - 1:1 云端 3D：`matting --backend birefnet` 抠单主体 → `colab-3d shape` 出 `.glb` → **`colab-3d render --mode preview` 看图过关再全渲**，多段 3D 必须共用同一套 `Poly Haven` CC0 棚拍 HDRI，下载完成立刻关停并复核 `No active sessions`。
-3. **精剪对齐与分层交付**：同缩放比切片喂入 EffectCraft `velocity_cut` 光学推镜、对最终缩放后的出片帧叠 `100px` 坐标网格看图精准对齐 `HyperFrames` SVG 引导线并验证名称一一对应，最后通过 `validate` -> `build --preview-times` -> 拼接总览大图复检 -> `audit --contact-sheet --visual-qc --motion-review` -> 确认云端会话归零后交付 `.fcproj` 与成片。
+   - AI 实拍镜头：跑完 `gflow video --normalize` 必须抽密集网格（非人群演须 `1:1` 原图核脸）核查原片自带丝滑过渡，原生有过渡时整段保留；
+   - 原创配乐与五层声场红线：`music-gen score`（12 套商业/短剧/国风预设 + 情绪曲线留白）配本机 `ACE-Step 1.5` 免费出曲，叠加 `stock` 检 CC0 拟音与环境底噪 + `separate` 分轨控制鼓点进出，禁用廉价合成 DSP 怪音；**正式成片严禁使用本机机械 TTS（Edge TTS / Piper `voiceover`）合成旁白**，须采用真人实录或 `LibTV` `synthesize_speech` 等高表现力配音并编排自然断句与呼吸气口；
+   - 1:1 3D 资产与本机渲染：`matting --backend birefnet` 抠单主体 → `colab-3d shape` 出 `.glb` → 本机已装 Blender 5.2+ 时优先用 `blender render-glb` 本机预览/全渲（或走 `colab-3d render --mode preview` 看图过关再全渲），多段 3D 必须共用同一套 `Poly Haven` CC0 棚拍 HDRI，走云端时下载完成立刻关停并复核 `No active sessions`。
+3. **精剪对齐与分层交付**：同缩放比切片喂入 EffectCraft `velocity_cut` 光学推镜、对最终缩放后的出片帧叠 `100px` 坐标网格看图精准对齐 `HyperFrames` SVG 引导线并验证名称一一对应，最后通过 `validate` -> `build --preview-times` -> 拼接总览大图复检 -> `audit [--profile short_drama] --contact-sheet --visual-qc --motion-review`（短剧必查 `cut_boundaries.jpg` 切点前后并排照） -> 确认云端会话归零后交付 `.fcproj` 与成片。

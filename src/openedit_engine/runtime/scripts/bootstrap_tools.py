@@ -28,6 +28,10 @@ _RIFE_LINUX_URL = 'https://github.com/nihui/rife-ncnn-vulkan/releases/download/2
 _YUNET_URL = 'https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx'
 _RVM_URL = 'https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp32.onnx'
 _MATANYONE2_URL = 'https://github.com/pq-yang/MatAnyone2/releases/download/v1.0.0/matanyone2.pth'
+_DEEPFILTER_WIN_URL = 'https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/deep-filter-0.5.6-x86_64-pc-windows-msvc.exe'
+_DEEPFILTER_MACOS_ARM64_URL = 'https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/deep-filter-0.5.6-aarch64-apple-darwin'
+_DEEPFILTER_MACOS_X64_URL = 'https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/deep-filter-0.5.6-x86_64-apple-darwin'
+_DEEPFILTER_LINUX_URL = 'https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/deep-filter-0.5.6-x86_64-unknown-linux-musl'
 
 _ALLIN1_REPO = 'taejunkim/allinone'
 _ALLIN1_REV = '379e5fd010b3fdd0ee8381ff8cbcfa51d70b5c19'
@@ -247,6 +251,21 @@ CATALOG = (
         'description': 'Google SigLIP 2 ONNX vision/text encoders for bilingual natural-language shot search.',
     },
     {
+        'id': 'deepfilternet',
+        'tier': 'ai',
+        'kind': 'platform_binary',
+        'target_rel': 'deepfilternet/deep-filter.exe' if os.name == 'nt' else 'deepfilternet/deep-filter',
+        'urls_by_platform': {
+            'win32': _DEEPFILTER_WIN_URL,
+            'darwin-arm64': _DEEPFILTER_MACOS_ARM64_URL,
+            'darwin-x64': _DEEPFILTER_MACOS_X64_URL,
+            'linux': _DEEPFILTER_LINUX_URL,
+        },
+        'license': 'MIT / Apache-2.0',
+        'size_mb': 26,
+        'description': 'DeepFilterNet portable CLI for offline 48kHz neural speech denoising.',
+    },
+    {
         'id': 'hyperframes',
         'tier': 'full',
         'kind': 'npm_hyperframes',
@@ -254,6 +273,16 @@ CATALOG = (
         'license': 'Apache-2.0',
         'size_mb': 112,
         'description': 'Headless HyperFrames + GSAP data-motion overlay backend (requires Node.js >=22.19 + Chrome/Edge).',
+    },
+    {
+        'id': 'blender_skills',
+        'tier': 'full',
+        'kind': 'git_clone',
+        'repo_url': 'https://github.com/EL4CTEO/blender-skills.git',
+        'target_dir': 'blender-skills',
+        'license': 'MIT',
+        'size_mb': 5,
+        'description': '28 isolated EL4CTEO/blender-skills workflow modules for headless Blender 5.2+ 3D rendering.',
     },
     {
         'id': 'matanyone2_vendor',
@@ -317,6 +346,16 @@ CATALOG = (
         'license': 'BSD-3-Clause / Apache-2.0 / MIT',
         'size_mb': 4950,
         'description': 'Isolated PyTorch CUDA worker venv for MatAnyone 2, Video Depth Anything, and allin1.',
+    },
+    {
+        'id': 'acestep',
+        'tier': 'gpu-heavy',
+        'kind': 'acestep_venv',
+        'venv_rel': 'venvs/acestep',
+        'checkpoints_rel': 'vendors/ACE-Step-1.5/checkpoints',
+        'license': 'MIT',
+        'size_mb': 7200,
+        'description': 'Isolated ACE-Step 1.5 (MIT) local music generation venv (PyTorch 2.6 cu124/MPS + torchao==0.9.0) and MIT checkpoints.',
     },
 )
 
@@ -430,6 +469,16 @@ def _zip_bundle_url(entry):
     return entry['url']
 
 
+def _platform_binary_url(entry):
+    platform_urls = entry.get('urls_by_platform') or {}
+    if sys.platform == 'darwin':
+        arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'
+        return platform_urls[f'darwin-{arch}']
+    if sys.platform.startswith('linux'):
+        return platform_urls['linux']
+    return platform_urls['win32']
+
+
 def _craft_archive(entry):
     if sys.platform == 'darwin':
         filename = f"{entry['app_id']}-cli-{entry['version']}-macos-universal.zip"
@@ -517,6 +566,23 @@ def detect_component(entry, tools_dir, engine_dir, *, preferred=None):
                 if cand.is_file():
                     return True, str(cand.resolve())
         return False, None
+    if kind == 'platform_binary':
+        dest = tools_dir / entry['target_rel']
+        ok = dest.is_file() and dest.stat().st_size > 0
+        return ok, (str(dest.resolve()) if ok else None)
+    if kind == 'acestep_venv':
+        rel = 'Scripts/python.exe' if os.name == 'nt' else 'bin/python'
+        py_cand = tools_dir / entry['venv_rel'] / rel
+        if not py_cand.is_file():
+            for alt_rel in ('Scripts/python.exe', 'bin/python'):
+                alt = tools_dir / entry['venv_rel'] / alt_rel
+                if alt.is_file():
+                    py_cand = alt
+                    break
+        ckpt_dir = tools_dir / entry['checkpoints_rel']
+        ckpts_ok = all((ckpt_dir / name).is_dir() for name in ('acestep-v15-turbo', 'vae', 'Qwen3-Embedding-0.6B'))
+        ok = py_cand.is_file() and ckpts_ok
+        return ok, (str(py_cand.resolve()) if ok else None)
     raise ValueError(f'Unknown catalog kind: {kind}')
 
 
@@ -727,6 +793,83 @@ def _install_torch_venv(entry, tools_dir, torch_index_url):
     return {'action': 'installed', 'path': str(py_exe)}
 
 
+def _install_platform_binary(entry, tools_dir, *, force=False, timeout=120):
+    dest = (tools_dir / entry['target_rel']).resolve()
+    if force or not dest.is_file() or dest.stat().st_size <= 0:
+        download_file(_platform_binary_url(entry), dest, expected_sha256=entry.get('sha256'), timeout=timeout)
+    if os.name != 'nt':
+        os.chmod(dest, 0o755)
+    return {'action': 'installed', 'path': str(dest)}
+
+
+def _install_acestep_venv(entry, tools_dir, hf_endpoint, torch_index_url):
+    venv_dir = (tools_dir / entry['venv_rel']).resolve()
+    py_exe = venv_dir / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    if not py_exe.is_file():
+        venv_dir.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([sys.executable, '-m', 'venv', str(venv_dir)], check=True)
+
+    china_mirror = (
+        'hf-mirror' in (hf_endpoint or '').lower()
+        or 'modelscope' in (hf_endpoint or '').lower()
+        or os.environ.get('OPENEDIT_CHINA_MIRROR') == '1'
+    )
+    pypi_args = ['-i', 'https://mirrors.aliyun.com/pypi/simple/'] if china_mirror else []
+
+    if sys.platform == 'darwin':
+        torch_cmd = [str(py_exe), '-m', 'pip', 'install', *pypi_args, 'torch==2.6.0', 'torchvision==0.21.0', 'torchaudio==2.6.0']
+    else:
+        idx_args = (
+            ['-i', 'https://mirrors.aliyun.com/pypi/simple/', '--find-links', 'https://mirrors.aliyun.com/pytorch-wheels/cu124/']
+            if china_mirror
+            else ['--index-url', torch_index_url if (torch_index_url and torch_index_url != DEFAULT_TORCH_INDEX_URL) else 'https://download.pytorch.org/whl/cu124']
+        )
+        torch_cmd = [
+            str(py_exe), '-m', 'pip', 'install', *idx_args,
+            'torch==2.6.0+cu124', 'torchvision==0.21.0+cu124', 'torchaudio==2.6.0+cu124',
+        ]
+    subprocess.run(torch_cmd, check=True)
+    # torchao==0.9.0 avoids torch 2.6 pytree.register_constant AttributeError in diffusers.
+    subprocess.run([str(py_exe), '-m', 'pip', 'install', *pypi_args, 'torchao==0.9.0'], check=True)
+    subprocess.run([str(py_exe), '-m', 'pip', 'install', *pypi_args, '--no-deps', 'ace-step15-fork'], check=True)
+    subprocess.run(
+        [
+            str(py_exe), '-m', 'pip', 'install', *pypi_args,
+            'accelerate>=1.12.0', 'diffusers', 'diskcache', 'einops>=0.8.1', 'loguru>=0.7.3',
+            'matplotlib>=3.7.5', 'modelscope', 'numba>=0.63.1', 'scipy>=1.10.1', 'soundfile>=0.13.1',
+            'transformers>=4.51.0,<4.58.0', 'vector-quantize-pytorch>=1.27.15', 'huggingface-hub',
+        ],
+        check=True,
+    )
+
+    ckpt_dir = (tools_dir / entry['checkpoints_rel']).resolve()
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    if not all((ckpt_dir / name).is_dir() for name in ('acestep-v15-turbo', 'vae', 'Qwen3-Embedding-0.6B')):
+        dl_script = (
+            'import os, sys\n'
+            'from pathlib import Path\n'
+            'ckpt_dir = sys.argv[1]\n'
+            'use_ms = sys.argv[2] == "1"\n'
+            'hf_ep = sys.argv[3]\n'
+            'patterns = ["acestep-v15-turbo/**", "vae/**", "Qwen3-Embedding-0.6B/**", "config.json", "configuration.json"]\n'
+            'if use_ms:\n'
+            '    from modelscope import snapshot_download\n'
+            '    snapshot_download("ACE-Step/Ace-Step1.5", local_dir=ckpt_dir, allow_patterns=patterns)\n'
+            'else:\n'
+            '    os.environ["HF_ENDPOINT"] = hf_ep\n'
+            '    try:\n'
+            '        from huggingface_hub import snapshot_download\n'
+            '        snapshot_download("ACE-Step/Ace-Step1.5", local_dir=ckpt_dir, allow_patterns=patterns)\n'
+            '    except Exception:\n'
+            '        from modelscope import snapshot_download\n'
+            '        snapshot_download("ACE-Step/Ace-Step1.5", local_dir=ckpt_dir, allow_patterns=patterns)\n'
+        )
+        subprocess.run([str(py_exe), '-c', dl_script, str(ckpt_dir), '1' if china_mirror else '0', hf_endpoint or DEFAULT_HF_ENDPOINT], check=True)
+    # Placeholder marker enables 6GB VRAM DiT-only execution in AceStepHandler.check_main_model_exists.
+    (ckpt_dir / 'acestep-5Hz-lm-1.7B').mkdir(parents=True, exist_ok=True)
+    return {'action': 'installed', 'path': str(py_exe), 'checkpoints_dir': str(ckpt_dir)}
+
+
 def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_endpoint=None,
                   torch_index_url=None, dry_run=False, force=False,
                   keep_archives=False, timeout=120, _before_switch=None):
@@ -801,6 +944,10 @@ def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_e
                     res = _install_git_clone(entry, tools_root)
                 elif kind == 'torch_venv':
                     res = _install_torch_venv(entry, tools_root, resolved_torch_index)
+                elif kind == 'platform_binary':
+                    res = _install_platform_binary(entry, tools_root, force=force, timeout=timeout)
+                elif kind == 'acestep_venv':
+                    res = _install_acestep_venv(entry, tools_root, endpoint, resolved_torch_index)
                 else:
                     raise ValueError(f'Unsupported installer kind: {kind}')
                 rec.update(status='installed', path=res.get('path'))

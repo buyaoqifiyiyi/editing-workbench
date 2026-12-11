@@ -40,6 +40,7 @@ OPERATIONS = {
     'matanyone2_vendor': 'matting', 'depth_video': 'depth', 'video_depth_anything_vendor': 'depth',
     'allin1': 'music-structure', 'rife': 'interpolate', 'piper': 'voiceover',
     'torch_worker': 'matting, depth, music-structure',
+    'blender_skills': 'blender', 'acestep': 'music-gen',
 }
 
 
@@ -169,6 +170,13 @@ def _observe(name, timeout):
                 'notes': f'https://github.com/googlecolab/google-colab-cli/tree/v{version}',
             },
             _local_cli_state(cli, 'version'),
+        )
+    if name == 'acestep':
+        latest = guard._github_json('ACE-Music/ACE-Step-1.5', 'commits?per_page=1', timeout=timeout)[0]
+        installed, found = bootstrap.detect_component(entry, tools, engine)
+        return (
+            {'revision': latest['sha'], 'source': latest['html_url'], 'notes': latest['commit']['message']},
+            {'catalog_install_detected': installed, 'path': found},
         )
     if entry.get('files') and entry['files'][0]['kind'] == 'hf':
         return _hf_model(entry, timeout)

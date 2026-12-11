@@ -349,6 +349,58 @@ class CraftReleaseInstallTests(unittest.TestCase):
         mono = runtime_paths.discover_mono_font_file()
         self.assertTrue(mono is None or Path(mono).is_file())
 
+    def test_acestep_deepfilternet_and_blender_skills_detection_and_urls(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-parity-test-') as tmp:
+            root = Path(tmp)
+            tools = root / 'tools'
+            engine = root / 'engine'
+            ace_entry = bootstrap_tools.CATALOG_BY_ID['acestep']
+            df_entry = bootstrap_tools.CATALOG_BY_ID['deepfilternet']
+            bs_entry = bootstrap_tools.CATALOG_BY_ID['blender_skills']
+
+            self.assertEqual([c['id'] for c in bootstrap_tools.select_components(only=['acestep'])], ['acestep'])
+            self.assertFalse(bootstrap_tools.detect_component(ace_entry, tools, engine)[0])
+
+            # Partial checkpoints + venv should still report incomplete
+            py_rel = 'Scripts/python.exe' if os.name == 'nt' else 'bin/python'
+            py_path = tools / ace_entry['venv_rel'] / py_rel
+            py_path.parent.mkdir(parents=True, exist_ok=True)
+            py_path.write_text('py', encoding='utf-8')
+            ckpt = tools / ace_entry['checkpoints_rel']
+            (ckpt / 'acestep-v15-turbo').mkdir(parents=True, exist_ok=True)
+            (ckpt / 'vae').mkdir(parents=True, exist_ok=True)
+            self.assertFalse(bootstrap_tools.detect_component(ace_entry, tools, engine)[0])
+
+            # All 3 checkpoint dirs + venv present -> detected
+            (ckpt / 'Qwen3-Embedding-0.6B').mkdir(parents=True, exist_ok=True)
+            ok_ace, found_ace = bootstrap_tools.detect_component(ace_entry, tools, engine)
+            self.assertTrue(ok_ace)
+            self.assertEqual(Path(found_ace), py_path.resolve())
+
+            # blender_skills detection
+            self.assertFalse(bootstrap_tools.detect_component(bs_entry, tools, engine)[0])
+            bs_dir = tools / bs_entry['target_dir']
+            bs_dir.mkdir(parents=True, exist_ok=True)
+            (bs_dir / 'README.md').write_text('# skills', encoding='utf-8')
+            self.assertTrue(bootstrap_tools.detect_component(bs_entry, tools, engine)[0])
+
+            # deepfilternet platform URL resolution + detection
+            with patch.object(bootstrap_tools.sys, 'platform', 'win32'):
+                self.assertEqual(bootstrap_tools._platform_binary_url(df_entry), bootstrap_tools._DEEPFILTER_WIN_URL)
+            with patch.object(bootstrap_tools.sys, 'platform', 'darwin'), \
+                    patch.object(bootstrap_tools.platform, 'machine', return_value='arm64'):
+                self.assertEqual(bootstrap_tools._platform_binary_url(df_entry), bootstrap_tools._DEEPFILTER_MACOS_ARM64_URL)
+            with patch.object(bootstrap_tools.sys, 'platform', 'darwin'), \
+                    patch.object(bootstrap_tools.platform, 'machine', return_value='x86_64'):
+                self.assertEqual(bootstrap_tools._platform_binary_url(df_entry), bootstrap_tools._DEEPFILTER_MACOS_X64_URL)
+            with patch.object(bootstrap_tools.sys, 'platform', 'linux'):
+                self.assertEqual(bootstrap_tools._platform_binary_url(df_entry), bootstrap_tools._DEEPFILTER_LINUX_URL)
+
+            df_bin = tools / df_entry['target_rel']
+            df_bin.parent.mkdir(parents=True, exist_ok=True)
+            df_bin.write_bytes(b'df-bin')
+            self.assertTrue(bootstrap_tools.detect_component(df_entry, tools, engine)[0])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,5 +1,15 @@
 # 更新日志
 
+## 未发布（Unreleased）
+
+### 短剧导演、提示词净化与切点审片升级
+- **提示词防污染与系列人物圣经（`prompt_guard.py` + `openedit gflow lint`）**：落地 `no-pink-elephant` 负面禁令去污检测、多主体跨角色属性串色检测、`cast-bible.json` 系列人物与中近景群演独立纯净 `ref_*.jpg` 强制覆盖校验、以及同场光影一致性/围城机位侧/溃退统一方向矢量的镜表拦截闸。
+- **切点并排照与短剧门禁（`audit --profile short_drama`）**：自动生成 `cut_boundaries.jpg`（`prev_tail | next_head` 并排对照拼图 + Oklab 日夜/色温跳变检测），配合图形字幕零间隙碰撞警告、`emotion_curve` 情绪曲线核验与「导演二次加工卡（Director's Pass）」。
+
+### 原创配乐与本机 3D/新机同配部署
+- **ACE-Step 1.5（MIT）短剧/国风配乐引擎升级**：新增 6 套短剧/国风/情绪预设（共 12 套，含 `guofeng_comedy`、`epic_ancient_battle`、`warm_nostalgia`、`short_drama_tension`、`emotional_reversal`、`quirky_stinger`），新增 `openedit music-gen score` 按时间轴情绪曲线自动分幕配乐与设置谷底静默窗口，并接入真实上游 `AceStepHandler` + `generate_music` 本地/Colab 推理通道。
+- **本机 3D 与一键同配引导器（`bootstrap_tools.py` / `setup.ps1` / `setup.sh`）**：将 `deepfilternet`、`blender_skills`（28 套 `EL4CTEO/blender-skills`）及可一键走国内阿里云/魔搭镜像安装的 `acestep`（PyTorch 2.6 `cu124`/MPS + `torchao==0.9.0` + MIT 权重）纳入分级安装器，安装脚本新增 `-WithAceStep` / `--with-acestep` 及双目录 Skill 同步。
+
 ## 1.3.1（2026-11-30）
 
 - 修复 `openedit bootstrap --help` 遇到 Windows 默认路径时退出报错的问题。安装帮助现在能显示工具和引擎目录，并覆盖了实际 CLI 入口的回归测试。

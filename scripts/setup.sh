@@ -4,6 +4,7 @@ set -euo pipefail
 
 TIER="ai"
 HF_MIRROR=0
+WITH_ACESTEP=0
 DRY_RUN=0
 SYNC_SKILL=0
 INSTALL_COPY=0
@@ -16,6 +17,7 @@ usage() {
 Usage: ./scripts/setup.sh [options]
   --tier core|ai|full|gpu-heavy   Install tier (default: ai)
   --hf-mirror                     Use https://hf-mirror.com for Hugging Face downloads
+  --with-acestep                  Also install isolated ACE-Step 1.5 (MIT) local music venv & checkpoints
   --dry-run                       Print plan and detect existing tools without downloading
   --sync-skill                    Copy editing-workbench Skill template to ~/.agents/skills (and ~/.gemini/config/skills if present)
   --install-copy                  Install package as copy instead of editable (-e)
@@ -33,6 +35,8 @@ while [ "$#" -gt 0 ]; do
       TIER="$2"; shift 2 ;;
     --hf-mirror)
       HF_MIRROR=1; shift ;;
+    --with-acestep)
+      WITH_ACESTEP=1; shift ;;
     --dry-run)
       DRY_RUN=1; shift ;;
     --sync-skill)
@@ -187,6 +191,28 @@ sys.exit(bootstrap_tools.main(args, _before_switch=before_switch))
 PYEOF
 else
   echo "[DryRun] Would run bootstrap: openedit bootstrap ${BOOT_ARGS[*]}"
+fi
+
+if [ "$WITH_ACESTEP" -eq 1 ] && [ "$TIER" != "gpu-heavy" ]; then
+  ACE_ARGS=(--only acestep --tools-dir "$TOOLS_DIR" --engine-dir "$ENGINE_DIR")
+  if [ "$HF_MIRROR" -eq 1 ]; then
+    ACE_ARGS+=(--hf-endpoint "https://hf-mirror.com")
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    ACE_ARGS+=(--dry-run)
+  fi
+  if [ -n "$BOOTSTRAP_PY" ]; then
+    "$BOOTSTRAP_PY" -I -B - "${REPO_ROOT}/src" "${ACE_ARGS[@]}" <<'PYEOF'
+from pathlib import Path
+import sys
+src = Path(sys.argv[1])
+sys.path[:0] = [str(src / 'openedit_engine/runtime/scripts'), str(src)]
+import bootstrap_tools
+sys.exit(bootstrap_tools.main(sys.argv[2:]))
+PYEOF
+  else
+    echo "[DryRun] Would run bootstrap: openedit bootstrap ${ACE_ARGS[*]}"
+  fi
 fi
 
 if [ "$DRY_RUN" -eq 0 ]; then

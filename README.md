@@ -10,15 +10,17 @@
 |---|---|---|---|
 | **ArtCraft FilmCraft** (`filmcraft-cli`) | MIT OR Apache-2.0 | 多轨 V/A 时间轴、硬切/转场、变速倒放、Lumetri 曲线/色轮/HSL/LUT 调色、26 种混合模式、CJK 图形文字/多色重点词高亮、Subtitle 字幕轨、OTIO/FCPXML 互操作与成片导出 | 明文 `.fcproj`、`.otio`、`.fcpxml`、PNG 预览帧、H.264/HEVC/ProRes/NVENC 成片 |
 | **ArtCraft EffectCraft** (`effectcraft-cli`) | MIT OR Apache-2.0 | 308 种特效、9 种图层样式、形状/纯色/文字/素材层、文字动画器、蒙版、表达式、3D 相机/灯光、时间重映射/运动模糊、AE 风格 JSX 脚本 | 明文 `.ecproj`、RGBA 预览 PNG、锁定 **`ProRes 4444 RGBA (.mov)`** 透明叠层 |
-| **HyperFrames**（可选数据动画叠层） | HyperFrames 为 Apache-2.0，GSAP 采用其 Standard License | 纯离线无头 HTML/CSS/SVG/GSAP 数据动画（16 套内置离线配方 + 448+ 官方组件库 + 自定义离线 HTML）与布局/WCAG 对比度质检 | 透明 RGBA 预览 PNG、锁定 **`ProRes 4444 RGBA (.mov)`** 直通 FilmCraft 叠层 |
+| **HyperFrames**（可选数据动画叠层） | HyperFrames 为 Apache-2.0，GSAP 采用其 Standard License | 纯离线无头 HTML/CSS/SVG/GSAP 数据动画（14 套内置离线配方 + 448+ 官方组件库 + 自定义离线 HTML）与布局/WCAG 对比度质检 | 透明 RGBA 预览 PNG、锁定 **`ProRes 4444 RGBA (.mov)`** 直通 FilmCraft 叠层 |
+| **本地开源配乐引擎（`ACE-Step 1.5`）** | MIT（代码与权重均商用友好） | `music-gen` / `music-gen score` 原创配乐生成（12 套预设：6 商业宣传 + 6 短剧/国风/古战/悬疑/催泪/冷场收尾）；支持按 `emotion_curve` 自动分幕编曲与谷底留白，6GB+ 独显可本机零费用出曲（亦支持 `--backend colab`） | `48kHz` 立体声 `music.wav`、EBU R128 母带、分幕配乐规划 JSON 与 `.provenance.json` MIT 溯源卡 |
+| **本地 3D 渲染与技能栈（可选）** | Blender GPL-3.0-or-later；`EL4CTEO/blender-skills` MIT | 无头驱动本机 **Blender 5.2 LTS+** 与隔离安装的 **28 套 `blender-skills`**（`openedit blender`、`overlays[].backend: "blender"`），接管 `.glb`/`.blend` 做 Poly Haven CC0 棚拍布光/转盘渲染与资产 QA | 锁定 **`ProRes 4444 RGBA (.mov)`** 3D 透明叠层、单帧预览 PNG 与 `.provenance.json` |
 | **FFmpeg / FFprobe** | LGPL / GPL | 媒体流探测、手机 VFR 可变帧率转码标准化（`normalize-media`）、参考抽帧与导出后严格全解码核验 | 标准 CFR 中间件、严格全解码回执（`ffmpeg -v error -xerror`） |
-| **可选离线 AI 工具与模型** | 按组件和权重分别授权，见[兼容记录](docs/component-compatibility.md) | 节拍乐段结构（`music-structure`，Beat This! ONNX + allin1 CUDA）、本地零样本音效搜素（`sfx-search`，CLAP ONNX + Freesound CC0）、Vulkan 补帧慢放（`interpolate`，`rife-ncnn-vulkan`）、时域深度景深与 2.5D 视差（`depth`，Video Depth Anything / Depth Anything V2）、双语自然语言搜镜（`shot-search`，SigLIP 2 ONNX）、无头 GPU Shader 转场/特效（`shader-fx`，ModernGL GL-Transitions & ISF）、竖屏跟拍（`auto-reframe`）、一键粗剪（`rough-cut`）、EBU R128 母带 + `afir` 混响/侧链（`audio-master`）、非绿幕抠像（`matting`）、程序化音效（`sfx`）、NeuFlow v2 光流 & OpenColorIO 2.6 AgX/ACES 3D LUT（`motion-analyze`）、`auto-cut`、`faster-whisper`、Demucs ONNX、`librosa`、CSRT 跟踪 | `edit-plan.json` 增补轨迹/关键帧/字幕、`ProRes 4444` 透明通道、深度视差层、3D LUT 及母带音频 |
-| **创作知识库与全模态选配** | — | BM25 节级知识检索引擎（`search_knowledge`）；可选调用用户自配 OpenAI 兼容或 Gemini 原生多模态服务的 `music-edit` | 创作方法引用、`analysis.json` / `review.json` |
+| **可选离线 AI 工具与模型** | 按组件和权重分别授权，见[兼容记录](docs/component-compatibility.md) | 神经人声降噪（`denoise-audio`，DeepFilterNet）、节拍乐段结构（`music-structure`，Beat This! ONNX + allin1 CUDA）、本地零样本音效搜索（`sfx-search`，CLAP ONNX + Freesound CC0）、Vulkan 补帧慢放（`interpolate`，`rife-ncnn-vulkan`）、时域深度景深与 2.5D 视差（`depth`，Video Depth Anything / Depth Anything V2）、双语自然语言搜镜（`shot-search`，SigLIP 2 ONNX）、无头 GPU Shader 转场/特效（`shader-fx`，ModernGL GL-Transitions & ISF）、竖屏跟拍（`auto-reframe`）、一键粗剪（`rough-cut`）、EBU R128 母带 + `afir` 混响/侧链（`audio-master`）、非绿幕抠像（`matting`，MatAnyone 2 / BiRefNet / RVM）、程序化音效（`sfx`）、NeuFlow v2 光流 & OpenColorIO 2.6 AgX/ACES 3D LUT（`motion-analyze`）、`auto-cut`、`faster-whisper`、Demucs ONNX、`librosa`、CSRT 跟踪 | `edit-plan.json` 增补轨迹/关键帧/字幕、`ProRes 4444` 透明通道、深度视差层、3D LUT 及母带音频 |
+| **创作知识库、提示词净化与短剧门禁** | — | BM25 节级知识检索引擎（`search_knowledge`）；导演视听二次加工（`Director's Pass`）；`openedit gflow lint`（**`prompt_guard`**：粉红大象负面禁令去污、多角色串色、`cast-bible.json` 系列人物圣经与群演独立 `ref_*.jpg` 检查、同场日夜/站位/溃退方向校验）；`audit --profile short_drama`（`cut_boundaries.jpg` 切点前后并排对照图、Oklab 日夜跳变告警、情绪曲线门禁）；可选用户自配多模态服务的 `music-edit` | 创作方法引用、去污提示词与 `cast-bible.json`、切点对照图、`analysis.json` / `review.json` |
 
 ### 已解除的商业边界锁
 - **自由画布与帧率**：支持 `64..7680` × `64..4320` 分辨率与 `1..120fps`，移除曾经的 `640×360` / `720p`、2s/4s/20s 时长上限与离散数值白名单。
 - **全明文可审阅工程**：所有 `.fcproj` / `.ecproj` 均为清晰明文 JSON，用户随时可用 FilmCraft / EffectCraft 桌面客户端打开微调，无草稿加密与版本号漂移。
-- **自动全链路严格校验**：每次构建校验 `.provenance.json` 来源 SHA-256、导出后自动运行 `ffprobe` 与 `ffmpeg -v error -xerror` 全解码验证，写出 `剪辑交付.md` 与 `素材来源.md`，并可通过 `openedit audit` 一次性完成重复源区间审计、全资产解码、响度/0削波体检、节拍对齐误差与联系表拼图。
+- **自动全链路严格校验**：每次构建校验 `.provenance.json` 来源 SHA-256、导出后自动运行 `ffprobe` 与 `ffmpeg -v error -xerror` 全解码验证，写出 `剪辑交付.md` 与 `素材来源.md`；短剧及全片可通过 `openedit audit [--profile short_drama]` 一次性完成重复源区间审计、全资产解码、响度/0削波体检、图形字幕整帧碰撞检查、节拍对齐误差、`cut_boundaries.jpg` 切点前后并排图（含 Oklab 日夜跳变告警）与联系表拼图。
 
 ## 安装与常用命令
 
@@ -34,39 +36,60 @@
 
 ```powershell
 # 查看将要安装的工具、模型清单与磁盘预估（零下载、零修改）
-.\scripts\setup.ps1 -Tier full -DryRun
+.\scripts\setup.ps1 -Tier full -WithAceStep -DryRun
 
-# 标准完全体（推荐，约 2.9 GB）：含核心引擎 + 全套常用离线 AI + HyperFrames 动效（需 Node.js >=22.19 与 Chrome/Edge；无 N 卡可去掉 -Gpu）
+# 方案 A：标准完全体（约 2.9 GB）：核心引擎 + DeepFilterNet 神经降噪 + 全套常用离线 AI + HyperFrames + 28 套 blender-skills
 .\scripts\setup.ps1 -Tier full -InstallCopy -Gpu -HfMirror -SyncSkill
 
-# 重型 GPU 满血版（约 8.2 GB）：在上面基础上追加独立 CUDA PyTorch、MatAnyone 2、Video Depth Anything 与 allin1
+# 方案 B：标准完全体 + 本机零成本 MIT 原创配乐 ACE-Step 1.5（约 10 GB，推荐 6GB+ N 卡新机日常同配）
+.\scripts\setup.ps1 -Tier full -InstallCopy -Gpu -HfMirror -SyncSkill -WithAceStep
+
+# 方案 C：重型 GPU 1:1 满血同配版（约 15.4 GB）：在方案 B 基础上追加 MatAnyone 2、Video Depth Anything 与 allin1
 .\scripts\setup.ps1 -Tier gpu-heavy -InstallCopy -Gpu -HfMirror -SyncSkill
+
+# 已有旧环境，只按需增量补装本机配乐 / 神经降噪 / Blender 技能库（自动走国内镜像）：
+$enginePython = Join-Path $env:LOCALAPPDATA 'OpenEditEngine\venv\Scripts\python.exe'
+& $enginePython -m openedit_engine bootstrap --only acestep deepfilternet blender_skills --hf-endpoint https://hf-mirror.com
 ```
 
-**新机收尾清单**：
+**新机 1:1 同配收尾清单**：
 
-1. **Skill 与本机 MCP**：`-SyncSkill` 默认将模板同步至 `%USERPROFILE%\.agents\skills\editing-workbench`；若客户端读取 `%USERPROFILE%\.gemini\config\skills\editing-workbench` 等其他目录，同步复制其中的 `SKILL.md`、`agents/`、`modules/`（切勿覆盖 `.magpie-library`）。需手动添加本地 MCP 服务的客户端，启动程序填 `%LOCALAPPDATA%\OpenEditEngine\venv\Scripts\openedit-mcp.exe` 展开后的完整路径（无需参数），运行 `openedit doctor` 确认就绪。
-2. **外部云端服务（不随仓库同步，按需在新机单独接入/登录）**：`LibTV` MCP（推荐，从零制片用于 0 积分免费策划与高表现力配音）、`Google Flow (gflow)` / `Colab`（按需用于 AI 生镜、云端 3D 与 4K 超分）。
-3. **可选配套技能**：如需编写自定义 HyperFrames HTML 动效叠层，建议同时启用 `hyperframes` / `hyperframes-registry` 技能。
+1. **Skill 与本机 MCP**：`-SyncSkill` 默认将 `adapters\skills\editing-workbench` 同步至 `%USERPROFILE%\.agents\skills\editing-workbench`（若存在 `%USERPROFILE%\.gemini\config\skills` 也会自动同步过去，切勿覆盖 `.magpie-library`）。需手动添加本地 MCP 服务的客户端，启动程序填 `%LOCALAPPDATA%\OpenEditEngine\venv\Scripts\openedit-mcp.exe` 展开后的完整路径（无需参数）。
+2. **本机外挂软件（可选但为完整同配所需）**：
+   - **Node.js `>=22.19` + Chrome/Edge**：用于 `HyperFrames` 数据动画叠层；
+   - **Blender `5.2 LTS+`**：安装后加入 `PATH` 或设置 `OPENEDIT_BLENDER_EXE`，配合脚本自动拉取的 28 套 `EL4CTEO/blender-skills` 实现本机无头 3D 渲染；
+   - **可选周边 CLI**：`gflow-cli`（Google Flow 生图/生视频：`gflow`）、`google-colab-cli`（`pip install google-colab-cli`，用于云端 1:1 3D 建模/4K 超分）。
+3. **外部云端服务与关联技能**：
+   - **`LibTV` MCP**：在新机单独接入并登录，用于 0 积分免费策划、高表现力 `speech-2.8-hd` 配音与视频生成；
+   - **可选配套技能**：启用 `hyperframes` / `hyperframes-registry` 技能以便编写自定义 HTML 动效叠层。
+4. **装完一句验收**：依次运行以下 3 条命令，全部返回 `ready` 即与本机配置完全一致：
+   ```powershell
+   & $enginePython -m openedit_engine doctor
+   & $enginePython -m openedit_engine music-gen status
+   & $enginePython -m openedit_engine blender status
+   ```
 
 #### macOS（Apple Silicon / Intel）一键安装
 
-Mac 端（原生支持 M 系列 Apple Silicon 与 Intel）通过 `scripts/setup.sh` 自动安装 Python 3.12（可经 Homebrew 补齐）、FFmpeg、**FilmCraft / EffectCraft macOS Universal CLI**、RIFE macOS 版、离线 AI 权重与 HyperFrames（自动跳过 NVIDIA CUDA 依赖）；默认将引擎装在 `~/OpenEditEngine`、工具与模型装在 `~/OpenEditTools`，加 `--sync-skill` 时会自动同步 Skill 至 `~/.agents/skills/editing-workbench`（若存在 `~/.gemini/config/skills` 也会同步过去，不会改动 `.magpie-library`）：
+Mac 端（原生支持 M 系列 Apple Silicon 与 Intel）通过 `scripts/setup.sh` 自动安装 Python 3.12（可经 Homebrew 补齐）、FFmpeg、**FilmCraft / EffectCraft macOS Universal CLI**、RIFE macOS 版、DeepFilterNet macOS 版、28 套 `blender-skills`、离线 AI 权重与 HyperFrames（自动跳过 NVIDIA CUDA 依赖，`ACE-Step 1.5` 在 Mac 上自动切至标准 PyTorch / Apple Silicon MPS 模式）；默认将引擎装在 `~/OpenEditEngine`、工具与模型装在 `~/OpenEditTools`，加 `--sync-skill` 时会自动同步 Skill 至 `~/.agents/skills/editing-workbench`（若存在 `~/.gemini/config/skills` 也会同步过去，不会改动 `.magpie-library`）：
 
 ```bash
 chmod +x ./scripts/setup.sh
 
 # 预览将要安装的组件与体积（零下载）
-./scripts/setup.sh --tier full --dry-run
+./scripts/setup.sh --tier full --with-acestep --dry-run
 
-# 标准完全体（推荐，约 2.9 GB）：含全套常用离线 AI + HyperFrames 动效（需 Node.js >=22.19 + Chrome/Edge）
+# 标准完全体（推荐，约 2.9 GB）：含全套常用离线 AI + DeepFilterNet + HyperFrames + blender-skills
 ./scripts/setup.sh --tier full --install-copy --hf-mirror --sync-skill
 
-# 重型满血版（约 8.2 GB）：追加标准版 PyTorch（支持 Apple Silicon MPS 加速）/ MatAnyone 2 / Video Depth Anything / allin1
+# 标准完全体 + 本机 ACE-Step 1.5 原创配乐（约 10 GB）
+./scripts/setup.sh --tier full --install-copy --hf-mirror --sync-skill --with-acestep
+
+# 重型满血同配版（约 15.4 GB）：追加标准版 PyTorch / MatAnyone 2 / Video Depth Anything / allin1 / ACE-Step 1.5
 ./scripts/setup.sh --tier gpu-heavy --install-copy --hf-mirror --sync-skill
 ```
 
-Mac 端本地 MCP 启动程序填 `~/OpenEditEngine/venv/bin/openedit-mcp` 展开后的完整路径（无参数），外部云端服务（`LibTV` / `gflow` / `Colab`）与可选 `hyperframes` 技能按前文清单接入。注：macOS 适配与包校验已通过跨平台模拟单测，首次在 Mac 实机安装后建议跑一遍 `~/OpenEditEngine/venv/bin/openedit doctor` 核验全部组件就绪。
+Mac 端本地 MCP 启动程序填 `~/OpenEditEngine/venv/bin/openedit-mcp` 展开后的完整路径（无参数），外部软件与云端服务（Node.js >=22.19、Blender 5.2+、`LibTV` / `gflow` / `Colab`）与可选 `hyperframes` 技能按前文清单接入。注：macOS 适配与包校验已通过跨平台模拟单测，首次在 Mac 实机安装后建议跑一遍 `~/OpenEditEngine/venv/bin/openedit doctor` 与 `music-gen status` / `blender status` 核验就绪。
 
 也可以在激活虚拟环境后单独调用内置 `openedit bootstrap` 分级安装器（`core` / `ai` / `full` / `gpu-heavy`）：
 
@@ -84,9 +107,9 @@ $enginePython = Join-Path $engineVenv 'Scripts\python.exe'
 | 档位（累计包含） | 约需磁盘空间 | 包含内容与许可说明 |
 |---|---|---|
 | `core` | ~550 MB | **FilmCraft** + **EffectCraft** 便携版 + 系统 `ffmpeg`/`ffprobe` 检测（MIT / Apache-2.0 / LGPL） |
-| `ai`（推荐默认） | ~2.7 GB | `core` + **RIFE** Vulkan 补帧、PySceneDetect（无冲突独立挂载）、Demucs、faster-whisper-base、Silero VAD、YuNet、BiRefNet（MIT）、RVM（GPL-3.0）、Beat This!、CLAP、NeuFlow v2、Depth Anything V2、SigLIP 2 |
-| `full` | ~2.9 GB | `ai` + **HyperFrames** 数据动画（需本机 Node.js >=22.19 + Chrome/Edge，Apache-2.0） |
-| `gpu-heavy` | ~8.2 GB | `full` + 独立 PyTorch 工作环境（Windows 用 CUDA，macOS 自动使用标准版 MPS/CPU）、**MatAnyone 2**（NTU S-Lab License 1.0，默认仅非商用；商用需另获作者授权或改用 BiRefNet/RVM）、**Video Depth Anything**（Apache-2.0）与 **allin1**（MIT） |
+| `ai`（推荐默认） | ~2.7 GB | `core` + **RIFE** Vulkan 补帧、**DeepFilterNet** 神经人声降噪（MIT/Apache-2.0）、PySceneDetect（无冲突独立挂载）、Demucs、faster-whisper-base、Silero VAD、YuNet、BiRefNet（MIT）、RVM（GPL-3.0）、Beat This!、CLAP、NeuFlow v2、Depth Anything V2、SigLIP 2 |
+| `full` | ~2.9 GB | `ai` + **HyperFrames** 数据动画（需本机 Node.js >=22.19 + Chrome/Edge，Apache-2.0）+ **28 套 `EL4CTEO/blender-skills`**（MIT，配合本机 Blender 5.2+） |
+| `gpu-heavy` | ~15.4 GB | `full` + 独立 PyTorch 工作环境（Windows 用 CUDA，macOS 用 MPS/CPU）、**MatAnyone 2**（NTU S-Lab License 1.0，默认仅非商用；商用需另获作者授权或改用 BiRefNet/RVM）、**Video Depth Anything**（Apache-2.0）、**allin1**（MIT）与 **ACE-Step 1.5** 本机配乐环境及 MIT 权重（~7.2 GB，亦可在 `ai`/`full` 下加 `-WithAceStep` 或 `--only acestep` 单独选装） |
 
 ### 日常诊断与剪辑指令（也可直接调用安装后的 `openedit`）：
 
@@ -94,9 +117,14 @@ $enginePython = Join-Path $engineVenv 'Scripts\python.exe'
 & $enginePython -m openedit_engine doctor
 & $enginePython -m openedit_engine backends
 & $enginePython -m openedit_engine capabilities --query blur --live
+& $enginePython -m openedit_engine gflow lint --cast-bible cast-bible.json --shots shots.json
+& $enginePython -m openedit_engine music-gen status
+& $enginePython -m openedit_engine music-gen score --plan edit-plan.json --genre guofeng_comedy --out score-plan.json
+& $enginePython -m openedit_engine music-gen generate --preset guofeng_comedy --duration 35 --master streaming_aac --out bgm-out
+& $enginePython -m openedit_engine blender status
 & $enginePython -m openedit_engine validate --plan edit-plan.json
 & $enginePython -m openedit_engine build --plan edit-plan.json --out build-out --preview-times 0.5 2.0 --export final.mp4 --export-otio timeline.otio --export-fcpxml timeline.fcpxml
-& $enginePython -m openedit_engine audit --plan edit-plan.json --build-dir build-out --export final.mp4 --contact-sheet --out audit-out
+& $enginePython -m openedit_engine audit --plan edit-plan.json --build-dir build-out --export final.mp4 --profile short_drama --contact-sheet --out audit-out
 & $enginePython -m openedit_engine checks
 & $enginePython -m openedit_engine guide editing
 & $enginePython -m openedit_engine knowledge "EffectCraft"
