@@ -1,6 +1,7 @@
 """Cross-platform Antigravity core plugin, on-demand extension, and AI pack manager."""
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import importlib.util
 import json
 import os
@@ -9,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from urllib.parse import urlparse
@@ -446,13 +448,21 @@ def install_core_plugin(
     }
 
 
-def _discover_openmotion_dir(explicit=None):
-    candidates = []
+def _discover_openmotion_dir(explicit=None, tools_root=None):
     if explicit:
-        candidates.append(Path(os.path.expandvars(str(explicit))).expanduser())
+        cand = Path(os.path.expandvars(str(explicit))).expanduser()
+        if (cand / 'mcp.ts').is_file():
+            return cand.resolve()
     env_dir = os.environ.get('OPENEDIT_OPENMOTION_DIR', '').strip()
     if env_dir:
-        candidates.append(Path(os.path.expandvars(env_dir)).expanduser())
+        cand = Path(os.path.expandvars(env_dir)).expanduser()
+        if (cand / 'mcp.ts').is_file():
+            return cand.resolve()
+    managed_root = Path(tools_root).resolve() if tools_root is not None else bootstrap_tools.default_tools_dir()
+    managed_cand = managed_root / 'openmotion-app'
+    if (managed_cand / 'mcp.ts').is_file() and (managed_cand / 'node_modules').is_dir():
+        return managed_cand.resolve()
+    candidates = []
     if os.name == 'nt':
         local_app = Path(os.environ.get('LOCALAPPDATA') or (Path.home() / 'AppData' / 'Local'))
         candidates.append(local_app / 'Programs' / 'OpenMotion' / 'openmotion-app')
@@ -462,8 +472,7 @@ def _discover_openmotion_dir(explicit=None):
             Path.home() / '.local' / 'share' / 'OpenMotion' / 'openmotion-app',
         ])
     for cand in candidates:
-        mcp_entry = cand / 'mcp.ts'
-        if mcp_entry.is_file():
+        if (cand / 'mcp.ts').is_file():
             return cand.resolve()
     return None
 
@@ -486,6 +495,109 @@ def _node_version_info():
         return node_bin, ver
     except (OSError, subprocess.SubprocessError):
         return node_bin, None
+
+
+def _parse_node_version_tuple(ver_str):
+    if not ver_str:
+        return None
+    m = re.match(r'^v?(\d+)\.(\d+)\.(\d+)', str(ver_str).strip())
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+
+
+def _resolve_npm_bin():
+    candidates = ('npm.cmd', 'npm') if os.name == 'nt' else ('npm',)
+    for name in candidates:
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _install_openmotion_app(package, pinned_version, tools_root, env):
+    node_bin, node_ver = _node_version_info()
+    npm_bin = _resolve_npm_bin()
+    parsed = _parse_node_version_tuple(node_ver)
+    if not node_bin or not npm_bin or parsed is None or parsed < (22, 18, 0):
+        raise RuntimeError(
+            f'安装 OpenMotion 需要本机已安装 Node.js >= 22.18 与 npm（当前: {node_ver or "未检测到"}），请先安装 Node.js 后重试。'
+        )
+
+    app_target = tools_root / 'openmotion-app'
+    if (app_target / 'mcp.ts').is_file() and (app_target / 'node_modules').is_dir():
+        try:
+            pkg_meta = json.loads((app_target / 'package.json').read_text(encoding='utf-8'))
+            if not pinned_version or pkg_meta.get('version') == pinned_version:
+                return app_target.resolve()
+        except (OSError, ValueError):
+            pass
+
+    tools_root.mkdir(parents=True, exist_ok=True)
+    pkg_dir = tools_root / 'openmotion-pkg'
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    pkg_json = pkg_dir / 'package.json'
+    if not pkg_json.is_file():
+        runtime_common.write_json_atomic(pkg_json, {'private': True})
+
+    pkg_spec = f'{package}@{pinned_version}' if pinned_version else package
+    install_proc = subprocess.run(
+        [npm_bin, 'install', '--no-audit', '--no-fund', '--ignore-scripts', pkg_spec],
+        cwd=str(pkg_dir),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        timeout=300,
+        check=False,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+    )
+    if install_proc.returncode != 0:
+        err_tail = (install_proc.stderr or install_proc.stdout or '').strip()[-600:]
+        raise RuntimeError(f'npm install {pkg_spec} failed (exit {install_proc.returncode}): {err_tail}')
+
+    pkg_parts = package.split('/')
+    payload_dir = pkg_dir.joinpath('node_modules', *pkg_parts, 'payload')
+    archives = sorted(payload_dir.glob('openmotion-application-*.tar.gz')) if payload_dir.is_dir() else []
+    if not archives:
+        raise RuntimeError(f'Missing OpenMotion application archive in {payload_dir}')
+    archive = archives[-1]
+
+    manifest_path = payload_dir / 'release-npm.json'
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        expected_sha = ((manifest.get('application') or {}).get('sha256') or '').lower()
+        if expected_sha:
+            actual_sha = hashlib.sha256(archive.read_bytes()).hexdigest().lower()
+            if actual_sha != expected_sha:
+                raise RuntimeError(f'OpenMotion archive SHA-256 mismatch: expected {expected_sha}, got {actual_sha}')
+
+    with tempfile.TemporaryDirectory(prefix='.stage-openmotion-', dir=tools_root) as tmp:
+        stage = Path(tmp) / 'openmotion-app'
+        stage.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(archive, 'r:gz') as tf:
+            tf.extractall(stage, filter='data')
+        if not (stage / 'mcp.ts').is_file():
+            raise RuntimeError(f'Extracted OpenMotion archive missing mcp.ts: {archive}')
+        ci_proc = subprocess.run(
+            [npm_bin, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'],
+            cwd=str(stage),
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=600,
+            check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+        )
+        if ci_proc.returncode != 0:
+            err_tail = (ci_proc.stderr or ci_proc.stdout or '').strip()[-600:]
+            raise RuntimeError(f'npm ci for OpenMotion failed (exit {ci_proc.returncode}): {err_tail}')
+        _swap_staged_dir(stage, app_target)
+
+    return app_target.resolve()
 
 
 def _probe_extension_runtime(entry, tools_root, engine_root, motion_app_dir=None):
@@ -536,15 +648,17 @@ def _probe_extension_runtime(entry, tools_root, engine_root, motion_app_dir=None
             'runtime_detail': detail,
         }
     if ext_id == 'motion':
-        app_dir = _discover_openmotion_dir(motion_app_dir)
+        app_dir = _discover_openmotion_dir(motion_app_dir, tools_root=tools_root)
         node_bin, node_ver = _node_version_info()
-        ready = bool(app_dir and node_bin)
+        parsed = _parse_node_version_tuple(node_ver)
+        node_ok = bool(node_bin and parsed and parsed >= (22, 18, 0))
+        ready = bool(app_dir and node_ok)
         if ready:
             detail = f'OpenMotion: {app_dir} (Node {node_ver or "?"})'
-        elif not node_bin:
-            detail = '需要 Node.js (>=22.18) 与 OpenMotion (openmotion-app)'
+        elif not node_ok:
+            detail = '需要 Node.js (>=22.18)；安装 Node 后点「一键安装」自动拉取 OpenMotion'
         else:
-            detail = '未检测到 OpenMotion 目录（可设 OPENEDIT_OPENMOTION_DIR 后重装挂载 MCP）'
+            detail = '未安装（点「一键安装」自动下载 OpenMotion 并配置 MCP）'
         return {
             'runtime_ready': ready,
             'runtime_path': str(app_dir) if app_dir else None,
@@ -669,14 +783,23 @@ def install_extension(
         raise FileNotFoundError(f'Missing extension template: {src_template}')
 
     runtime_result = {'status': 'skipped' if skip_runtime else 'not_needed', 'installed': False}
-    motion_dir = _discover_openmotion_dir(motion_app_dir) if ext_id == 'motion' and not skip_runtime else None
+    motion_dir = None
+    if ext_id == 'motion' and not skip_runtime:
+        motion_dir = _discover_openmotion_dir(motion_app_dir, tools_root=tools_root)
+        if motion_dir is None:
+            motion_dir = _install_openmotion_app(
+                entry['package'],
+                entry.get('pinned_version'),
+                tools_root,
+                _env_with_settings(engine_root, hf_mirror=hf_mirror),
+            )
 
     with tempfile.TemporaryDirectory(prefix=f'.stage-{ext_id}-', dir=plug_root) as tmp:
         stage = Path(tmp) / entry['plugin_dir']
         shutil.copytree(src_template, stage)
         if ext_id == 'motion' and motion_dir is not None:
             _write_motion_mcp_config(stage, motion_dir, engine_root)
-            runtime_result = {'status': 'configured', 'installed': True, 'detail': f'MCP 已绑定 {motion_dir}'}
+            runtime_result = {'status': 'configured', 'installed': True, 'detail': f'OpenMotion 已安装并绑定 MCP: {motion_dir}'}
         _write_managed_marker(stage, ext_id, entry['version'])
         _swap_staged_dir(stage, target)
 
@@ -701,12 +824,6 @@ def install_extension(
                 'status': boot['status'],
                 'installed': boot['status'] == 'passed',
                 'summary': boot['summary'],
-            }
-        elif installer == 'external_node_app' and motion_dir is None:
-            runtime_result = {
-                'status': 'warning',
-                'installed': False,
-                'detail': '插件 Skill 已安装，但未检测到 OpenMotion 目录（openmotion-app），暂未写入 mcp_config.json。',
             }
 
     return {

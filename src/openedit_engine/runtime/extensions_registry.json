@@ -59,9 +59,10 @@
       "platforms": ["win32", "darwin", "linux"],
       "estimated_mb": 85,
       "template_dir": "plugins/extensions/motion-workbench",
-      "runtime_installer": "external_node_app",
-      "package": "openmotion-app",
-      "auth_hint": "如本机已安装 OpenMotion（或设置了 OPENEDIT_OPENMOTION_DIR），安装时会自动写入跨平台 MCP 配置并绑定 FFmpeg。",
+      "runtime_installer": "npm_openmotion",
+      "package": "@openmotion/app",
+      "pinned_version": "0.6.4-test.6",
+      "auth_hint": "需要本机已安装 Node.js (>= 22.18)；点击一键安装会自动下载 OpenMotion 并配置 FFmpeg 与代理。",
       "docs_url": "https://github.com/buyaoqifiyiyi/editing-workbench"
     }
   ]

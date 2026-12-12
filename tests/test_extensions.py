@@ -1,6 +1,8 @@
+import hashlib
 import json
 from pathlib import Path
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -233,6 +235,78 @@ class ExtensionsTests(unittest.TestCase):
             self.assertEqual(prod_res['status'], 'updated')
             pip_cmd = mock_pip.call_args.args[0]
             self.assertIn('https://github.com/buyaoqifiyiyi/editing-workbench/archive/refs/heads/main.zip', pip_cmd)
+
+    def test_motion_auto_installs_from_npm_payload_tarball(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-ext-npm-motion-') as tmp:
+            root = Path(tmp)
+            plugins_dir = root / 'plugins'
+            tools_dir = root / 'tools'
+            engine_dir = root / 'engine'
+
+            # Build a realistic @openmotion/app payload tar.gz + release-npm.json
+            src_app = root / 'src_app'
+            src_app.mkdir()
+            (src_app / 'mcp.ts').write_text('// openmotion mcp\n', encoding='utf-8')
+            (src_app / 'package.json').write_text(
+                json.dumps({'name': 'codex-motion-plugin', 'version': '0.6.4-test.6'}),
+                encoding='utf-8',
+            )
+            (src_app / 'package-lock.json').write_text('{}', encoding='utf-8')
+
+            tar_buf = root / 'openmotion-application-0.6.4-test.6.tar.gz'
+            with tarfile.open(tar_buf, 'w:gz') as tf:
+                for fn in ('mcp.ts', 'package.json', 'package-lock.json'):
+                    tf.add(src_app / fn, arcname=f'./{fn}')
+            tar_sha = hashlib.sha256(tar_buf.read_bytes()).hexdigest()
+
+            def fake_subprocess_run(cmd, **kwargs):
+                cwd = Path(kwargs.get('cwd') or root)
+                if 'install' in cmd:
+                    payload_dir = cwd / 'node_modules' / '@openmotion' / 'app' / 'payload'
+                    payload_dir.mkdir(parents=True, exist_ok=True)
+                    (payload_dir / tar_buf.name).write_bytes(tar_buf.read_bytes())
+                    (payload_dir / 'release-npm.json').write_text(
+                        json.dumps({'version': '0.6.4-test.6', 'application': {'sha256': tar_sha}}),
+                        encoding='utf-8',
+                    )
+                elif 'ci' in cmd:
+                    (cwd / 'node_modules').mkdir(exist_ok=True)
+                proc = type('Proc', (), {'returncode': 0, 'stdout': '', 'stderr': ''})()
+                return proc
+
+            with patch.object(extensions, '_discover_openmotion_dir', return_value=None), \
+                    patch.object(extensions, '_node_version_info', return_value=('node', 'v22.23.4')), \
+                    patch.object(extensions, '_resolve_npm_bin', return_value='npm'), \
+                    patch('subprocess.run', side_effect=fake_subprocess_run):
+                res = extensions.install_extension(
+                    'motion',
+                    plugins_dir=plugins_dir,
+                    tools_dir=tools_dir,
+                    engine_dir=engine_dir,
+                    skip_runtime=False,
+                )
+
+            self.assertEqual(res['status'], 'installed')
+            self.assertTrue(res['runtime']['installed'])
+            installed_app = (tools_dir / 'openmotion-app').resolve()
+            self.assertTrue((installed_app / 'mcp.ts').is_file())
+            mcp_cfg = json.loads((plugins_dir / 'motion-workbench' / 'mcp_config.json').read_text(encoding='utf-8'))
+            self.assertEqual(
+                mcp_cfg['mcpServers']['motion']['args'],
+                ['--experimental-strip-types', str((installed_app / 'mcp.ts').resolve())],
+            )
+
+            with patch.object(extensions, '_discover_openmotion_dir', return_value=None), \
+                    patch.object(extensions, '_node_version_info', return_value=(None, None)), \
+                    patch.object(extensions, '_resolve_npm_bin', return_value=None):
+                with self.assertRaisesRegex(RuntimeError, 'Node.js >= 22.18'):
+                    extensions.install_extension(
+                        'motion',
+                        plugins_dir=plugins_dir,
+                        tools_dir=tools_dir / 'empty',
+                        engine_dir=engine_dir,
+                        skip_runtime=False,
+                    )
 
 
 if __name__ == '__main__':
