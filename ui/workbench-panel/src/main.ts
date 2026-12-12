@@ -34,6 +34,10 @@ type WorkbenchState = {
   core: {
     version: string;
     ready: boolean;
+    release?: {
+      status?: string;
+      latest_tag?: string;
+    };
   };
   tiers?: TierItem[];
   extensions: ExtensionItem[];
@@ -323,6 +327,11 @@ function render() {
 
   const shell = el('div', { className: 'shell' });
   const coreBadge = state?.core?.ready ? el('span', { className: 'badge ok' }, '已就绪') : el('span', { className: 'badge warn' }, '待检查');
+  const release = state?.core?.release;
+  const hasUpdate = release?.status === 'update_available';
+  const updateBadge = hasUpdate
+    ? el('span', { className: 'badge warn' }, release?.latest_tag ? `有新版 ${release.latest_tag}` : '有新版')
+    : undefined;
   const hfQuick = el('input', {
     type: 'checkbox',
     disabled: busy,
@@ -339,13 +348,14 @@ function render() {
         { className: 'brand' },
         el('h1', undefined, 'OpenEdit 视频工作台'),
         coreBadge,
+        updateBadge,
       ),
       el(
         'div',
         { className: 'actions' },
         el('label', { className: 'mirror-toggle' }, hfQuick, '国内镜像'),
         el('button', { disabled: busy, onclick: () => { settingsOpen = !settingsOpen; render(); } }, '代理'),
-        el('button', { disabled: busy, onclick: () => void startInstall('workbench', 'core', '更新工作台') }, '更新'),
+        el('button', { ...(hasUpdate ? { className: 'primary' } : {}), disabled: busy, onclick: () => void startInstall('workbench', 'core', '更新工作台') }, '更新'),
         el('button', { disabled: busy, onclick: () => void refreshState() }, busy ? '处理中...' : '刷新'),
       ),
     ),

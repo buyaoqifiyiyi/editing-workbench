@@ -234,6 +234,8 @@ class ExtensionsTests(unittest.TestCase):
                 )
             self.assertEqual(prod_res['status'], 'updated')
             pip_cmd = mock_pip.call_args.args[0]
+            self.assertIn('--force-reinstall', pip_cmd)
+            self.assertIn('--no-deps', pip_cmd)
             self.assertIn('https://github.com/buyaoqifiyiyi/editing-workbench/archive/refs/heads/main.zip', pip_cmd)
 
     def test_motion_auto_installs_from_npm_payload_tarball(self):

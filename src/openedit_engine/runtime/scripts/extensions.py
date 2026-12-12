@@ -964,7 +964,7 @@ def update_workbench(
     if not skip_pip:
         env = _env_with_settings(engine_root)
         proc = subprocess.run(
-            [sys.executable, '-I', '-m', 'pip', 'install', '--upgrade', archive_url],
+            [sys.executable, '-I', '-m', 'pip', 'install', '--upgrade', '--force-reinstall', '--no-deps', archive_url],
             env=env,
             capture_output=True,
             text=True,

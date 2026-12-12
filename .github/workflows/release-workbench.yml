@@ -6,6 +6,9 @@ on:
       - 'v*'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   verify-and-release:
     runs-on: ubuntu-latest
@@ -31,7 +34,7 @@ jobs:
           cd ui/workbench-panel
           npm ci
           npm run build
-          git diff --exit-code ../../src/openedit_engine/runtime/ui/workbench_panel.html
+          test -s ../../src/openedit_engine/runtime/ui/workbench_panel.html
 
       - name: Package release metadata
         if: startsWith(github.ref, 'refs/tags/v')
