@@ -8,3 +8,5 @@ config.env
 .env
 /AGENTS.local.md
 NVIDIA Corporation/
+ui/workbench-panel/node_modules/
+ui/workbench-panel/dist/

@@ -244,6 +244,12 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 
 - 通过 `openedit music-gen status / presets / score / generate`（MCP `start_job(operation="music-gen", ...)`）调用 **ACE-Step 1.5**（MIT 商业合规训练）按 12 套商业与短剧/国风/情绪预设（或自定义提示词/歌词）及 `emotion_curve` 自动分幕规划，生成 `48kHz` 立体声 `music.wav` + MIT `.provenance.json`（支持本地隔离 CUDA venv 或 `--backend colab` 自动停机渲染）。详见 [ACE-Step 1.5 配乐指南](music-gen.md)。
 
+<a id="prompt-craft"></a>
+## 电影运镜与提示词编译质检（prompt-craft）
+
+- 通过 `openedit prompt-craft list / compile / lint`（MCP `start_job(operation="prompt-craft", ...)`）直接调用结构化电影级运镜词典（22 项运镜 + 4 时相 + 12 景别 + 6 焦段 + 7 布光 + 5 胶片质感）与分模型提示词编译器（支持 `veo`/`seedance`/`sora`/`kling`/`wan`/`runway`/`hailuo`/`happywan` 及 `flux`/`midjourney`/`gpt_image`/`seedream`/`nano3`），并自动按 `live_action`/`3d_animation`/`2d_anime` 做媒介防泄漏编译。
+- 统一 `lint` 同时覆盖多轨冲突运镜、高危 AI 抽卡运镜后期兜底（`camera_motion` / `EffectCraft` / `shader-fx` / `blender`）、2D 实拍光学词泄漏、3D 写实词漂移、空泛词、实体比喻、Veo 对白字数预算、FLUX/Runway 负向词禁忌及同场 180° 越轴警告。详见 [分镜与镜头语言](storyboard-blocking-camera.md) 与 [提示词编译手册](prompt-compilation-craft.md)。
+
 ## 其他扩展能力与验收边界
 
 - **Mesh Avatar 透明形象**：完整流程、坐标规范与变体授权边界详见 [`mesh-avatar`](#mesh-avatar) 与 [Mesh Avatar 流程与规范](mesh-avatar.md)。

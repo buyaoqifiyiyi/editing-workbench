@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "repo": "buyaoqifiyiyi/editing-workbench",
+  "extensions": [
+    {
+      "id": "gflow",
+      "plugin_dir": "gflow-workbench",
+      "display_name": "Google Flow (gflow)",
+      "category": "ai_generation",
+      "version": "1.0.0",
+      "description": "使用 Google Flow CLI（gflow）生成 B-roll、图片（Nano Banana 3）、透明拆层与 Veo/Omni 视频。",
+      "platforms": ["win32", "darwin", "linux"],
+      "estimated_mb": 25,
+      "template_dir": "plugins/extensions/gflow-workbench",
+      "runtime_installer": "uv_tool",
+      "package": "gflow-cli",
+      "pinned_version": "0.117.0",
+      "auth_hint": "安装后在终端运行一次 `gflow auth login --browser chrome` 完成 Google 账号登录；如需代理，请在设置里填写并保持浏览器与 CLI 代理一致。",
+      "docs_url": "https://github.com/ffroliva/gflow-cli"
+    },
+    {
+      "id": "colab",
+      "plugin_dir": "colab-workbench",
+      "display_name": "Colab Cloud GPU (3D & SR)",
+      "category": "cloud_gpu",
+      "version": "1.0.0",
+      "description": "按需卸载到 Google Colab GPU 执行 Hunyuan3D 图生 3D、Blender 云端渲染与 Real-ESRGAN/SeedVR2 超分。",
+      "platforms": ["win32", "darwin", "linux"],
+      "estimated_mb": 20,
+      "template_dir": "plugins/extensions/colab-workbench",
+      "runtime_installer": "uv_tool",
+      "package": "google-colab-cli",
+      "pinned_version": "0.8.1",
+      "auth_hint": "安装后配置好代理并在终端运行一次 `colab usage` 完成 OAuth2 授权；所有云端任务结束后会自动关机防漏费。",
+      "docs_url": "https://github.com/googlecolab/google-colab-cli"
+    },
+    {
+      "id": "hyperframes",
+      "plugin_dir": "hyperframes-workbench",
+      "display_name": "HyperFrames HTML Video",
+      "category": "motion_graphics",
+      "version": "1.0.0",
+      "description": "基于 HTML/GSAP 的数据图表、UI 动效与透明叠加层渲染套件（需要 Node.js >= 22.19 与 Chrome/Edge）。",
+      "platforms": ["win32", "darwin", "linux"],
+      "estimated_mb": 112,
+      "template_dir": "plugins/extensions/hyperframes-workbench",
+      "runtime_installer": "bootstrap_only",
+      "package": "hyperframes",
+      "auth_hint": "无需账号登录；需要本机已安装 Node.js >= 22.19 与 Chrome/Edge 浏览器。",
+      "docs_url": "https://github.com/heygen-com/hyperframes"
+    },
+    {
+      "id": "motion",
+      "plugin_dir": "motion-workbench",
+      "display_name": "OpenMotion Studio",
+      "category": "motion_graphics",
+      "version": "1.0.0",
+      "description": "OpenMotion 交互式动效工程 MCP 扩展，自动复用本机探测到的 FFmpeg 与代理配置。",
+      "platforms": ["win32", "darwin", "linux"],
+      "estimated_mb": 85,
+      "template_dir": "plugins/extensions/motion-workbench",
+      "runtime_installer": "external_node_app",
+      "package": "openmotion-app",
+      "auth_hint": "如本机已安装 OpenMotion（或设置了 OPENEDIT_OPENMOTION_DIR），安装时会自动写入跨平台 MCP 配置并绑定 FFmpeg。",
+      "docs_url": "https://github.com/buyaoqifiyiyi/editing-workbench"
+    }
+  ]
+}

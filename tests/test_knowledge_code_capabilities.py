@@ -258,6 +258,30 @@ class KnowledgeCodeCapabilitiesTests(unittest.TestCase):
             self.assertIn('Math.sin(time * 3.2) * 8', motion_curves.get_ae_expression('hover_float', amp=8.0))
             self.assertIn('Math.floor(linear(', motion_curves.get_ae_expression('counter_floor', v1=250.0))
 
+            # motion_curves: tilt_drift_up|down, handheld_micro, focus_point, and opposing hand-off QC
+            for dm in ('tilt_drift_up', 'tilt_drift_down', 'handheld_micro'):
+                kfs_dm = motion_curves.compile_camera_motion({'drift_mode': dm, 'drift': 0.06}, 1.5)
+                scales_dm = [k['value'] for k in kfs_dm if k['property'] == 'uniform_scale']
+                self.assertTrue(scales_dm and all(s >= 1.0 for s in scales_dm), (dm, scales_dm))
+
+            focus_kfs = motion_curves.compile_camera_motion(
+                {'drift_mode': 'drift_push', 'drift': 0.12, 'focus_point': [0.3, 0.2]},
+                1.2,
+            )
+            px_vals = [k['value'] for k in focus_kfs if k['property'] == 'position_x']
+            py_vals = [k['value'] for k in focus_kfs if k['property'] == 'position_y']
+            self.assertTrue(px_vals and px_vals[-1] < 0.0, px_vals)
+            self.assertTrue(py_vals and py_vals[-1] < 0.0, py_vals)
+
+            clash_v1 = [
+                {'path': str(c1), 'start': 0.0, 'duration': 1.2, 'camera_motion': {'out_preset': 'whip_out_right'}},
+                {'path': str(c2), 'start': 1.2, 'duration': 1.2, 'camera_motion': {'in_preset': 'whip_in_left', 'out_preset': 'zoom_in_launch'}},
+                {'path': str(c3), 'start': 2.4, 'duration': 1.2, 'camera_motion': {'in_preset': 'zoom_snap_out'}},
+            ]
+            clash_qc = audit_project._analyze_connection_qc({'clips': clash_v1, 'overlays': []}, clash_v1)
+            self.assertEqual(len(clash_qc['motion_direction_clashes']), 2, clash_qc)
+            self.assertTrue(any('opposing camera_motion' in w for w in clash_qc['warnings']))
+
     def test_shader_fx_chain_presets_and_color_separation(self):
         with tempfile.TemporaryDirectory(prefix='oe-chain-') as tmp:
             root = Path(tmp)

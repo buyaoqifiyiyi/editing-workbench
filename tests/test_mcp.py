@@ -40,7 +40,8 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                     tools = await client.list_tools()
                     self.assertEqual({t.name for t in tools.tools},
                                      {'describe_operations', 'read_guide', 'search_knowledge',
-                                      'start_job', 'job_status', 'read_job_output', 'cancel_job', 'craft_session', 'preview_frame', 'multicam_preview', 'effectcraft_layout', 'desktop_screenshot', 'caption_review'})
+                                      'start_job', 'job_status', 'read_job_output', 'cancel_job', 'craft_session', 'preview_frame', 'multicam_preview', 'effectcraft_layout', 'desktop_screenshot', 'caption_review',
+                                      'workbench_panel', 'wb_state', 'wb_install', 'wb_uninstall', 'wb_settings'})
                     discovered = await client.call_tool('describe_operations', {})
                     self.assertFalse(discovered.is_error)
                     for op in ('doctor', 'validate', 'build', 'render-overlay', 'filmcraft-exec', 'effectcraft-exec'):
@@ -97,7 +98,8 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     {t.name for t in tools.tools},
                     {'describe_operations', 'read_guide', 'search_knowledge',
-                     'start_job', 'job_status', 'read_job_output', 'cancel_job', 'craft_session', 'preview_frame', 'multicam_preview', 'effectcraft_layout', 'desktop_screenshot', 'caption_review'},
+                     'start_job', 'job_status', 'read_job_output', 'cancel_job', 'craft_session', 'preview_frame', 'multicam_preview', 'effectcraft_layout', 'desktop_screenshot', 'caption_review',
+                     'workbench_panel', 'wb_state', 'wb_install', 'wb_uninstall', 'wb_settings'},
                 )
                 described = (await client.call_tool('describe_operations', {})).structured_content
                 self.assertIn('validate', described['operation_schemas'])
@@ -137,6 +139,49 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                         break
                     await asyncio.sleep(.1)
                 self.assertEqual((status['state'], status['returncode']), ('succeeded', 0), status)
+
+    async def test_workbench_mcp_app_resource_and_tools(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-mcp-app-') as tmp:
+            root = Path(tmp)
+            state_dir = root / 'jobs'
+            plugins_dir = root / 'plugins'
+            environment = {name: os.environ[name] for name in
+                           ('PATH', 'SYSTEMROOT', 'LOCALAPPDATA', 'USERPROFILE', 'TEMP', 'TMP') if name in os.environ}
+            environment['PYTHONPATH'] = str(Path(__file__).resolve().parents[1] / 'src')
+            environment['OPENEDIT_PLUGINS_DIR'] = str(plugins_dir)
+            parameters = StdioServerParameters(
+                command=sys.executable,
+                args=['-m', 'openedit_engine.mcp_server', '--no-release-check', '--state-dir', str(state_dir)],
+                env=environment,
+            )
+            async with Client(parameters) as client:
+                tools = {t.name: t for t in (await client.list_tools()).tools}
+                panel_tool = tools['workbench_panel']
+                self.assertEqual(panel_tool.meta['ui']['resourceUri'], 'ui://openedit/workbench.html')
+                entrypoints = panel_tool.meta['com.google.antigravity/ui']['entrypoints']
+                self.assertEqual({e['type'] for e in entrypoints}, {'aux_pane', 'global'})
+                for app_tool_name in (
+                    'wb_state',
+                    'wb_install',
+                    'wb_uninstall',
+                    'wb_settings',
+                ):
+                    self.assertEqual(tools[app_tool_name].meta['ui']['visibility'], ['app'])
+
+                resources = await client.list_resources()
+                ui_res = [r for r in resources.resources if str(r.uri) == 'ui://openedit/workbench.html']
+                self.assertEqual(len(ui_res), 1)
+                self.assertEqual(ui_res[0].mime_type, 'text/html;profile=mcp-app')
+                res_content = await client.read_resource('ui://openedit/workbench.html')
+                html = res_content.contents[0].text
+                self.assertIn('OpenEdit 视频工作台', html)
+                self.assertIn('ui/initialize', html)
+
+                panel_res = (await client.call_tool('workbench_panel', {})).structured_content
+                self.assertIn('core', panel_res)
+                self.assertEqual(Path(panel_res['core']['plugins_dir']), plugins_dir.resolve())
+                state_res = (await client.call_tool('wb_state', {})).structured_content
+                self.assertEqual({e['id'] for e in state_res['extensions']}, {'gflow', 'colab', 'hyperframes', 'motion'})
 
 
 if __name__ == '__main__':

@@ -65,4 +65,12 @@ openedit_engine = [
   "runtime/references/*.md",
   "runtime/references/styles/*.md",
   "runtime/guides/*.md",
+  "runtime/extensions_registry.json",
+  "runtime/ui/*.html",
+  "runtime/plugins/**/*.json",
+  "runtime/plugins/**/*.svg",
+  "runtime/plugins/**/*.md",
+  "runtime/plugins/**/*.yaml",
+  "runtime/plugins/**/*.mjs",
+  "runtime/plugins/**/*.html",
 ]

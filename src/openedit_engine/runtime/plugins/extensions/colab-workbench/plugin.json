@@ -1,0 +1,12 @@
+{
+  "name": "colab-workbench",
+  "displayName": "Colab Cloud GPU (3D & SR)",
+  "version": "1.0.0",
+  "description": "Google Colab GPU extension for OpenEdit Video Workbench: Hunyuan3D image-to-3D, Blender 5.2 cloud Cycles rendering, and Real-ESRGAN/SeedVR2 video super-resolution.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Check my Google Colab GPU quota and active sessions",
+    "Upscale a short video clip to 4K via openedit colab-sr",
+    "Generate a 3D GLB mesh from a product photo using openedit colab-3d"
+  ]
+}

@@ -19,7 +19,15 @@ from pydantic import StrictBool, StrictInt
 from . import __version__, api
 from .craft_sessions import CraftSessions
 from .jobs import JobManager
-from .runtime.scripts import workbench_release
+from .runtime.scripts import extensions, workbench_release
+
+WORKBENCH_APP_URI = 'ui://openedit/workbench.html'
+
+
+def _load_workbench_panel_html() -> str:
+    override = os.environ.get('OPENEDIT_WORKBENCH_PANEL_HTML', '').strip()
+    html_path = Path(override).expanduser().resolve() if override else (api.RUNTIME / 'ui' / 'workbench_panel.html')
+    return html_path.read_text(encoding='utf-8')
 
 
 def create_server(state_dir=None, *, check_releases=True):
@@ -49,7 +57,7 @@ def create_server(state_dir=None, *, check_releases=True):
         instructions=(
             'Open-source video editing and VFX engine (FilmCraft + EffectCraft + FFmpeg + offline AI). '
             'For new or full-reedit creative work, first read_guide("planning") and consult search_knowledge to design both story/content progression and visual-audio editing decisions (including peer-reference study, proactive transition/connection creation, and contrast checks) before building timelines; for scoped edits, review only affected clips and adjacent transitions. '
-            'For standalone screenwriting, genre planning, storyboarding/blocking, or AI image/video prompt writing (even without timeline rendering), proactively use read_guide or search_knowledge across reference/screenwriting-craft, reference/genre-playbooks, reference/storyboard-blocking-camera, reference/prompt-compilation-craft, and reference/ai-video-prompting-and-appeal before drafting. '
+            'For standalone screenwriting, genre planning, storyboarding/blocking, or AI image/video prompt writing (even without timeline rendering), proactively use read_guide or search_knowledge across reference/screenwriting-craft, reference/genre-playbooks, reference/storyboard-blocking-camera, reference/prompt-compilation-craft, and reference/ai-video-prompting-and-appeal before drafting, and use prompt-craft (list/compile/lint) to compile cinematic camera moves and validate prompt hygiene. '
             'start_job returns a job ID; poll job_status until terminal state and read_job_output for complete JSON. '
             'The server checks the workbench GitHub Releases in the background on connection. '
             'describe_operations reports the latest workbench_release outcome. '
@@ -297,6 +305,85 @@ def create_server(state_dir=None, *, check_releases=True):
             return await manager.cancel(job_id)
         except ValueError as exc:
             return {'state': 'unknown', 'error': str(exc), 'job_id': job_id, 'returncode': None}
+
+    @server.resource(
+        WORKBENCH_APP_URI,
+        name='OpenEdit Video Workbench Panel',
+        mime_type='text/html;profile=mcp-app',
+        meta={'ui': {'prefersBorder': False}},
+    )
+    async def workbench_panel_html() -> str:
+        return await asyncio.to_thread(_load_workbench_panel_html)
+
+    @server.tool(
+        name='workbench_panel',
+        title='视频工作台',
+        meta={
+            'ui': {'resourceUri': WORKBENCH_APP_URI},
+            'com.google.antigravity/ui': {
+                'entrypoints': [
+                    {'type': 'aux_pane', 'title': '视频工作台'},
+                    {'type': 'global', 'title': '视频工作台'},
+                ]
+            },
+        },
+        structured_output=True,
+    )
+    async def workbench_panel() -> dict[str, Any]:
+        """Open the interactive Video Workbench extension manager and environment status panel."""
+        return await asyncio.to_thread(extensions.list_state)
+
+    @server.tool(
+        meta={'ui': {'visibility': ['app']}},
+        structured_output=True,
+    )
+    async def wb_state() -> dict[str, Any]:
+        """App-only tool: refresh core workbench, on-demand extensions, AI packs, and network settings."""
+        return await asyncio.to_thread(extensions.list_state)
+
+    @server.tool(
+        meta={'ui': {'visibility': ['app']}},
+        structured_output=True,
+    )
+    async def wb_install(
+        kind: Literal['workbench', 'tier', 'extension', 'component'],
+        item_id: str,
+        skip_runtime: StrictBool = False,
+        hf_mirror: StrictBool = False,
+    ) -> dict[str, Any]:
+        """App-only tool: start an async background job to install an on-demand extension or AI pack."""
+        try:
+            tokens = ['install', '--kind', kind, '--id', item_id]
+            if skip_runtime:
+                tokens.append('--skip-runtime')
+            if hf_mirror:
+                tokens.append('--hf-mirror')
+            with anyio.CancelScope(shield=True):
+                return await manager.start('extensions', tokens, timeout_seconds=1800)
+        except (ValueError, OSError) as exc:
+            return {'state': 'rejected', 'error': str(exc), 'job_id': None, 'returncode': None}
+
+    @server.tool(
+        meta={'ui': {'visibility': ['app']}},
+        structured_output=True,
+    )
+    async def wb_uninstall(item_id: str) -> dict[str, Any]:
+        """App-only tool: uninstall a managed on-demand extension plugin."""
+        try:
+            return await asyncio.to_thread(extensions.uninstall_extension, item_id)
+        except (ValueError, OSError) as exc:
+            return {'status': 'failed', 'error': str(exc), 'id': item_id}
+
+    @server.tool(
+        meta={'ui': {'visibility': ['app']}},
+        structured_output=True,
+    )
+    async def wb_settings(proxy: str = '', hf_mirror: StrictBool = False) -> dict[str, Any]:
+        """App-only tool: save proxy and Hugging Face mirror settings to config.env."""
+        try:
+            return await asyncio.to_thread(extensions.save_settings, proxy=proxy, hf_mirror=bool(hf_mirror))
+        except (ValueError, OSError) as exc:
+            return {'status': 'failed', 'error': str(exc)}
 
     return server
 

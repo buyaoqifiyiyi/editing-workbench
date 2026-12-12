@@ -1,6 +1,6 @@
 # 运镜冲击力、无痕动势转场与音乐呼吸感实战法则
 
-> **直接代码化执行入口**：速度曲线与阶梯卡拍见 `motion_curves`；光学畸变爆发/冲击转场用 `velocity_cut`、`whip_transition`、`impact_punch` 与 `shader-fx`；鼓点与呼吸律动见 `beat-apply --groove-mode tight_loose --withhold-before-drop` 与 `editorial-ops`。证据明细归档于 [来源与证据](creative-knowledge-sources.md)。
+> **直接代码化执行入口**：速度曲线与阶梯卡拍见 `motion_curves`（含 `tilt_drift_up|down`、`handheld_micro`、`focus_point`）；运镜方向对冲自动拦截见 `audit.connection_qc.motion_direction_clashes`；光学畸变爆发/冲击转场用 `velocity_cut`、`whip_transition`、`impact_punch` 与 `shader-fx`；鼓点与呼吸律动见 `beat-apply --groove-mode tight_loose --withhold-before-drop` 与 `editorial-ops`。证据明细归档于 [来源与证据](creative-knowledge-sources.md)。
 
 ## 一、运镜冲击力、防黑边与四忌
 

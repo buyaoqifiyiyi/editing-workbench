@@ -292,6 +292,16 @@ _TRANSITION_RECIPES = frozenset({'whip_transition', 'wipe_transition', 'velocity
 _ACCENT_RECIPES = frozenset({'beat_flash', 'impact_punch'})
 _OUT_MOTION_PREFIXES = ('whip_out', 'zoom_in_launch', 'zoom_out_launch', 'tilt_launch')
 _IN_MOTION_PREFIXES = ('whip_in', 'zoom_snap', 'tilt_snap')
+_OPPOSING_MOTION_PAIRS = frozenset({
+    ('whip_out_right', 'whip_in_left'),
+    ('whip_out_left', 'whip_in_right'),
+    ('whip_out_up', 'whip_in_down'),
+    ('whip_out_down', 'whip_in_up'),
+    ('zoom_in_launch', 'zoom_snap_out'),
+    ('zoom_out_launch', 'zoom_snap_in'),
+    ('tilt_launch_cw', 'tilt_snap_ccw'),
+    ('tilt_launch_ccw', 'tilt_snap_cw'),
+})
 CONNECTION_MIN_CUTS = 6
 HARD_CUT_RATIO_ALERT = 0.8
 JARRING_CUT_JUMP = 80.0  # mean 0-255 grey difference on the cut frame (motion_qc.cut_continuity[].cut_jump)
@@ -377,10 +387,15 @@ def _analyze_connection_qc(plan, v1_clips, cut_continuity=None):
         t = round(float(clip['start']) + (float(clip['duration']) if edge == 'out' else 0.0), 3)
         if t in kinds:
             kinds[t].add('transition')
+    motion_direction_clashes = []
     for prev, cur in zip(v1_clips, v1_clips[1:]):
         t = round(float(cur['start']), 3)
-        if _motion_preset(prev, 'out') != 'none' or _motion_preset(cur, 'in').startswith(_IN_MOTION_PREFIXES):
+        prev_out = _motion_preset(prev, 'out')
+        cur_in = _motion_preset(cur, 'in')
+        if prev_out != 'none' or cur_in.startswith(_IN_MOTION_PREFIXES):
             kinds[t].add('motion_handoff')
+        if (prev_out, cur_in) in _OPPOSING_MOTION_PAIRS:
+            motion_direction_clashes.append({'time': t, 'prev_out': prev_out, 'cur_in': cur_in})
 
     elements = []
     for c in plan.get('clips', []):
@@ -440,6 +455,12 @@ def _analyze_connection_qc(plan, v1_clips, cut_continuity=None):
         times = ', '.join(f"{j['time']:.2f}s({j['cut_jump']:.0f})" for j in jarring[:6])
         warnings.append(f'{len(jarring)} hard cut(s) with a large picture jump (cut_jump >= {JARRING_CUT_JUMP:.0f}) at {times}; '
                         'design a connection there or state why the jump is intended.')
+    if motion_direction_clashes:
+        clashes = ', '.join(f"{c['time']:.2f}s({c['prev_out']}->{c['cur_in']})" for c in motion_direction_clashes[:6])
+        warnings.append(
+            f'{len(motion_direction_clashes)} opposing camera_motion hand-off(s) detected at {clashes}; '
+            'match exit and entry momentum direction across cuts.'
+        )
     return {
         'cuts': len(cuts),
         'hard_cuts': len(hard),
@@ -449,6 +470,7 @@ def _analyze_connection_qc(plan, v1_clips, cut_continuity=None):
         'persistent_frame_elements': persistent,
         'shader_transition_clips': len(shader_bridges),
         'shader_seam_mismatches': shader_seam_mismatches,
+        'motion_direction_clashes': motion_direction_clashes,
         'matting_clips': sum(1 for c in plan.get('clips', []) if c.get('matting_cache')),
         'jarring_hard_cuts': jarring,
         'jarring_cut_jump_threshold': JARRING_CUT_JUMP,

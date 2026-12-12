@@ -51,11 +51,11 @@ class EngineInterfaceTests(unittest.TestCase):
                      'separate', 'tracking', 'tracking-apply', 'auto-cut', 'matting',
                      'auto-reframe', 'rough-cut', 'audio-master', 'sfx', 'sfx-search',
                      'music-structure', 'motion-analyze', 'interpolate', 'depth',
-                     'shot-search', 'shader-fx', 'stock', 'gflow', 'colab-sr', 'colab-3d', 'mesh-avatar', 'audit', 'bootstrap',
+                     'shot-search', 'shader-fx', 'stock', 'gflow', 'prompt-craft', 'colab-sr', 'colab-3d', 'mesh-avatar', 'audit', 'bootstrap', 'extensions',
                      'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover', 'craft-tools', 'craft-cli', 'craft-session', 'effectcraft-layout', 'hyperframes-catalog', 'manim', 'blender', 'sam2', 'music-gen', 'editorial-ops', 'style-profile'):
             self.assertIn(name, schemas)
         self.assertEqual(set(schemas), set(api.operations()))
-        self.assertEqual(len(schemas), 70)
+        self.assertEqual(len(schemas), 72)
         self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'project': 'cut.ecproj'}),
                          ['--backend', 'effectcraft', '--project', 'cut.ecproj'])
         self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'bridge_port': 9278}),
@@ -212,6 +212,11 @@ class EngineInterfaceTests(unittest.TestCase):
              ['video', '--prompt', 'camera dolly', '--out', 'vid_out', '--model', 'veo-lite', '--aspect', '16:9', '--duration', '4', '--max-credits', '20', '--normalize', '--dry-run']),
             ('gflow', {'subcommand': 'bridge', 'from_video': 'a.mp4', 'to_video': 'b.mp4', 'out': 'br_out', 'prompt': 'smooth match', 'normalize': True},
              ['bridge', '--from-video', 'a.mp4', '--to-video', 'b.mp4', '--out', 'br_out', '--prompt', 'smooth match', '--normalize']),
+            ('prompt-craft', {'subcommand': 'list', 'category': 'camera'}, ['list', '--category', 'camera']),
+            ('prompt-craft', {'subcommand': 'compile', 'model': 'veo', 'medium': '2d_anime', 'camera_move': 'dolly_in', 'phase': 'preemptive', 'has_initial_frame': True},
+             ['compile', '--model', 'veo', '--medium', '2d_anime', '--camera-move', 'dolly_in', '--phase', 'preemptive', '--has-initial-frame']),
+            ('prompt-craft', {'subcommand': 'lint', 'prompt': 'slow dolly in', 'model': 'veo', 'is_video': True, 'strict_camera': True},
+             ['lint', '--prompt', 'slow dolly in', '--model', 'veo', '--is-video', '--strict-camera']),
             ('colab-sr', {'subcommand': 'status', 'live': True}, ['status', '--live']),
             ('colab-sr', {'subcommand': 'upscale', 'input': 'blurry.mp4', 'out': 'sr_out', 'backend': 'seedvr2', 'model': 'seedvr2_3b', 'resolution': 1080, 'gpu': 'L4', 'start': 1.5, 'duration': 4.0, 'normalize': True, 'dry_run': True},
              ['upscale', '--input', 'blurry.mp4', '--out', 'sr_out', '--backend', 'seedvr2', '--model', 'seedvr2_3b', '--resolution', '1080', '--gpu', 'L4', '--start', '1.5', '--duration', '4.0', '--normalize', '--dry-run']),

@@ -1,6 +1,6 @@
 # AI 影视提示词编译、生图母版与审美质检实战手册
 
-本手册聚焦**从导演分镜到各家视频/生图模型官方最优 Prompt 语法的编译纪律、布光胶片词典与审美质检**，与 [AI 视频提示词防穿帮与成片吸引力实战手册](ai-video-prompting-and-appeal.md) 互补配合。
+本手册聚焦**从导演分镜到各家视频/生图模型官方最优 Prompt 语法的编译纪律、布光胶片词典与审美质检**，与 [AI 视频提示词防穿帮与成片吸引力实战手册](ai-video-prompting-and-appeal.md) 互补配合；代码化运镜编译与规则质检入口见 `openedit prompt-craft compile / lint`。
 
 ---
 

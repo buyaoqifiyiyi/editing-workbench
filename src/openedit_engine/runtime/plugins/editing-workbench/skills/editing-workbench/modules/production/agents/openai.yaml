@@ -1,0 +1,4 @@
+interface:
+  display_name: "OpenEdit 全链路视频制片"
+  short_description: "从零/少素材启动策划、CC0找材、Flow生镜、Colab图生3D与HDRI光追，再到FC/EC/HyperFrames精剪交付"
+  default_prompt: "使用 $editing-workbench 的全链路制片模块，先读取引擎 production 与 colab-3d 指南并核对预算，再串联 AI/3D 与后期开源引擎完成创作与严格质检。"

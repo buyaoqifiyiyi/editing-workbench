@@ -48,7 +48,10 @@ DRIFT_MODES = frozenset({
     'drift_pull',
     'pan_drift_left',
     'pan_drift_right',
+    'tilt_drift_up',
+    'tilt_drift_down',
     'beat_breathe',
+    'handheld_micro',
 })
 
 ALL_SINGLE_PRESETS = (IN_PRESETS | OUT_PRESETS | DRIFT_MODES) - {'none'}
@@ -56,7 +59,7 @@ ALL_SINGLE_PRESETS = (IN_PRESETS | OUT_PRESETS | DRIFT_MODES) - {'none'}
 _ALLOWED_KEYS = frozenset({
     'preset', 'in_preset', 'out_preset', 'curve', 'intensity',
     'drift', 'drift_mode', 'settle_ratio', 'launch_ratio', 'overshoot', 'samples',
-    'auto_overscan',
+    'auto_overscan', 'focus_point',
 })
 
 _CONFLICTING_KEYFRAME_PROPS = frozenset({
@@ -231,6 +234,17 @@ def validate_camera_motion(spec, duration, label='clip', existing_keyframes=None
     if type(raw_overscan) is not bool:
         raise ValueError(f'{clabel}.auto_overscan must be a boolean')
 
+    raw_focus = spec.get('focus_point')
+    if raw_focus is None:
+        focus_point = [0.0, 0.0]
+    else:
+        if not isinstance(raw_focus, (list, tuple)) or len(raw_focus) != 2:
+            raise ValueError(f'{clabel}.focus_point must be a 2-element [x, y] list in [-0.5, 0.5]')
+        focus_point = [
+            _check_num(raw_focus[0], f'{clabel}.focus_point[0]', -0.5, 0.5),
+            _check_num(raw_focus[1], f'{clabel}.focus_point[1]', -0.5, 0.5),
+        ]
+
     if isinstance(existing_keyframes, list):
         conflicts = sorted({kf.get('property') for kf in existing_keyframes if isinstance(kf, dict)} & _CONFLICTING_KEYFRAME_PROPS)
         if conflicts:
@@ -251,6 +265,7 @@ def validate_camera_motion(spec, duration, label='clip', existing_keyframes=None
         'overshoot': overshoot,
         'samples': raw_samples,
         'auto_overscan': raw_overscan,
+        'focus_point': focus_point,
     }
 
 
@@ -309,7 +324,7 @@ def compile_camera_motion(spec, duration, *, base_transform=None):
             times.add(round(t_launch + u * span_out, 6))
     # Ensure middle breathing samples so drift stays smooth between settle and launch.
     if t_launch - t_settle > 0.05:
-        mid_n = 3 if drift_m != 'none' else 1
+        mid_n = max(3, min(12, round((t_launch - t_settle) * 4))) if drift_m == 'handheld_micro' else (3 if drift_m != 'none' else 1)
         for i in range(1, mid_n + 1):
             times.add(round(t_settle + (t_launch - t_settle) * (i / (mid_n + 1)), 6))
 
@@ -388,8 +403,22 @@ def compile_camera_motion(spec, duration, *, base_transform=None):
             dx -= 0.45 * drift * frac
         elif drift_m == 'pan_drift_right':
             dx += 0.45 * drift * frac
+        elif drift_m == 'tilt_drift_up':
+            dy += 0.45 * drift * frac
+        elif drift_m == 'tilt_drift_down':
+            dy -= 0.45 * drift * frac
         elif drift_m == 'beat_breathe':
             ds += 0.55 * drift * frac + 0.45 * drift * math.sin(math.pi * frac)
+        elif drift_m == 'handheld_micro':
+            dx += 0.14 * drift * math.sin(2.0 * math.pi * 0.75 * t + 0.3)
+            dy += 0.12 * drift * math.cos(2.0 * math.pi * 0.55 * t + 1.1)
+            drot += 1.4 * drift * math.sin(2.0 * math.pi * 0.42 * t)
+            ds += 0.25 * drift * frac
+
+        fx, fy = cfg['focus_point']
+        if fx != 0.0 or fy != 0.0:
+            dx -= fx * ds
+            dy -= fy * ds
 
         samples.append((t, base_x + dx, base_y + dy, base_scale + ds, base_rot + drot))
 

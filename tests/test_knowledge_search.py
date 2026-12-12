@@ -122,9 +122,9 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             'ai-matting', 'auto-reframe', 'rough-cut', 'audio-master', 'music-structure',
             'sfx-design', 'sfx-search', 'motion-flow', 'interpolate', 'depth-parallax',
             'shot-search', 'shader-fx', 'ducking', 'offline-denoise', 'beat-editing',
-            'offline-tracking', 'project-audit', 'mesh-avatar', 'gflow-media', 'colab-sr', 'colab-3d', 'blender-3d', 'manim-animation', 'sam2-segmentation', 'music-gen',
+            'offline-tracking', 'project-audit', 'mesh-avatar', 'gflow-media', 'prompt-craft', 'colab-sr', 'colab-3d', 'blender-3d', 'manim-animation', 'sam2-segmentation', 'music-gen',
         )
-        self.assertEqual(len(expected_anchors), 35)
+        self.assertEqual(len(expected_anchors), 36)
         for anchor_id in expected_anchors:
             self.assertIn(f'<a id="{anchor_id}"></a>', text)
         for q in (
@@ -153,6 +153,11 @@ class KnowledgeInterfaceTests(unittest.TestCase):
         self.assertTrue({'capabilities', 'reference/gflow'}.intersection(gf_guides), gf_guides)
         gf_hints = [h['anchor'] for r in gf for h in r.get('capability_hints', [])]
         self.assertIn('gflow-media', gf_hints)
+        pc = api.search_knowledge('电影运镜 提示词编译 prompt-craft', 5)['results']
+        pc_guides = {r['guide'] for r in pc}
+        self.assertTrue({'capabilities', 'reference/storyboard-blocking-camera', 'reference/prompt-compilation-craft'}.intersection(pc_guides), pc_guides)
+        pc_hints = [h['anchor'] for r in pc for h in r.get('capability_hints', [])]
+        self.assertIn('prompt-craft', pc_hints)
         cs = api.search_knowledge('Colab 视频超分 SeedVR2', 5)['results']
         cs_guides = {r['guide'] for r in cs}
         self.assertTrue({'capabilities', 'reference/colab-sr'}.intersection(cs_guides), cs_guides)

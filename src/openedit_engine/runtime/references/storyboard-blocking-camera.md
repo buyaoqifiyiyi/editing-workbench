@@ -1,6 +1,6 @@
 # 电影分镜、场面调度与跨媒介镜头语言实战手册
 
-本手册打通**视觉结构 → 经典电影调度与焦段心理 → 空间几何与动作预演 → 竖屏与日本/迪士尼动画分镜管线**，衔接 [全片型剧本写作](screenwriting-craft.md) 与 [AI 提示词编译手册](prompt-compilation-craft.md)。
+本手册打通**视觉结构 → 经典电影调度与焦段心理 → 空间几何与动作预演 → 竖屏与日本/迪士尼动画分镜管线**，衔接 [全片型剧本写作](screenwriting-craft.md) 与 [AI 提示词编译手册](prompt-compilation-craft.md)；结构化运镜词典与分模型编译见 `openedit prompt-craft list / compile / lint`。
 
 ---
 

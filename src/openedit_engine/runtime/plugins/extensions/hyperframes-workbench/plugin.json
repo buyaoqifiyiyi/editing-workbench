@@ -1,0 +1,12 @@
+{
+  "name": "hyperframes-workbench",
+  "displayName": "HyperFrames HTML Video",
+  "version": "1.0.0",
+  "description": "HyperFrames + GSAP HTML-to-video extension for OpenEdit Video Workbench: data charts, kinetic typography, UI motion cards, and ProRes 4444 alpha overlays.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Search the HyperFrames registry for a KPI bar chart or kinetic title block",
+    "Render a transparent ProRes 4444 HyperFrames overlay via openedit",
+    "Verify Node.js, Chrome/Edge, and HyperFrames readiness"
+  ]
+}

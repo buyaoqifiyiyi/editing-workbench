@@ -15,7 +15,9 @@ param(
     [switch]$WithAceStep,
     [switch]$DryRun,
     [switch]$SyncSkill,
+    [switch]$InstallPlugin,
     [switch]$InstallCopy,
+    [string]$PluginsDir = (Join-Path $env:USERPROFILE '.gemini\config\plugins'),
     [string]$VenvDir = (Join-Path $env:LOCALAPPDATA 'OpenEditEngine\venv'),
     [string]$ToolsDir = (Join-Path $env:LOCALAPPDATA 'OpenEditTools'),
     [string]$EngineDir = (Join-Path $env:LOCALAPPDATA 'OpenEditEngine')
@@ -186,5 +188,15 @@ if ($SyncSkill) {
             }
             Write-Host "[OpenEdit Setup] Synced Skill template to $dstSkill"
         }
+    }
+}
+
+if ($InstallPlugin) {
+    if ($DryRun) {
+        Write-Host "[DryRun] Would install Antigravity core plugin to $PluginsDir\editing-workbench"
+    } else {
+        $plugReport = & $venvPy -I -m openedit_engine extensions install-core-plugin --plugins-dir $PluginsDir --python $venvPy --tools-dir $ToolsDir --engine-dir $EngineDir
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $plugReport | Write-Output
     }
 }

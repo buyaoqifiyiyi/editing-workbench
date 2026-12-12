@@ -7,7 +7,9 @@ HF_MIRROR=0
 WITH_ACESTEP=0
 DRY_RUN=0
 SYNC_SKILL=0
+INSTALL_PLUGIN=0
 INSTALL_COPY=0
+PLUGINS_DIR="${HOME}/.gemini/config/plugins"
 VENV_DIR="${HOME}/OpenEditEngine/venv"
 TOOLS_DIR="${HOME}/OpenEditTools"
 ENGINE_DIR="${HOME}/OpenEditEngine"
@@ -20,6 +22,8 @@ Usage: ./scripts/setup.sh [options]
   --with-acestep                  Also install isolated ACE-Step 1.5 (MIT) local music venv & checkpoints
   --dry-run                       Print plan and detect existing tools without downloading
   --sync-skill                    Copy editing-workbench Skill template to ~/.agents/skills (and ~/.gemini/config/skills if present)
+  --install-plugin                Install Antigravity core plugin into ~/.gemini/config/plugins/editing-workbench
+  --plugins-dir PATH              Override Antigravity plugins directory (default: ~/.gemini/config/plugins)
   --install-copy                  Install package as copy instead of editable (-e)
   --venv-dir PATH                 Override Python venv directory (default: ~/OpenEditEngine/venv)
   --tools-dir PATH                Override OpenEditTools directory (default: ~/OpenEditTools)
@@ -41,6 +45,11 @@ while [ "$#" -gt 0 ]; do
       DRY_RUN=1; shift ;;
     --sync-skill)
       SYNC_SKILL=1; shift ;;
+    --install-plugin)
+      INSTALL_PLUGIN=1; shift ;;
+    --plugins-dir)
+      [ "$#" -ge 2 ] || { echo "Missing value for --plugins-dir" >&2; exit 2; }
+      PLUGINS_DIR="$2"; shift 2 ;;
     --install-copy)
       INSTALL_COPY=1; shift ;;
     --venv-dir)
@@ -240,6 +249,18 @@ if [ "$SYNC_SKILL" -eq 1 ]; then
       echo "[OpenEdit Setup] Synced Skill template to $DST_SKILL"
     fi
   done
+fi
+
+if [ "$INSTALL_PLUGIN" -eq 1 ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "[DryRun] Would install Antigravity core plugin to ${PLUGINS_DIR}/editing-workbench"
+  else
+    "$VENV_PY" -I -m openedit_engine extensions install-core-plugin \
+      --plugins-dir "$PLUGINS_DIR" \
+      --python "$VENV_PY" \
+      --tools-dir "$TOOLS_DIR" \
+      --engine-dir "$ENGINE_DIR"
+  fi
 fi
 
 echo "[OpenEdit Setup] MCP binary: ${VENV_DIR}/bin/openedit-mcp"

@@ -1,0 +1,12 @@
+{
+  "name": "motion-workbench",
+  "displayName": "OpenMotion Studio",
+  "version": "1.0.0",
+  "description": "OpenMotion interactive motion design MCP extension for OpenEdit Video Workbench, reusing detected FFmpeg and network proxy settings.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "List available OpenMotion templates and inspect project setup",
+    "Create a new OpenMotion project from a template and import assets",
+    "Open an interactive OpenMotion preview and export a rendered clip"
+  ]
+}
