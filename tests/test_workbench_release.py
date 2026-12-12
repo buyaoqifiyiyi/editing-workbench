@@ -59,6 +59,21 @@ class AutoUpdateTest(unittest.TestCase):
             with patch.object(time, 'time', return_value=record['finished_at'] + 3601):
                 self.assertFalse(updater.fresh(record))
 
+    def test_configured_proxy_reads_config_env_unless_env_overrides(self):
+        with tempfile.TemporaryDirectory() as folder:
+            engine_dir = Path(folder) / 'OpenEditEngine'
+            engine_dir.mkdir()
+            (engine_dir / 'config.env').write_text(
+                '# proxy\nHTTPS_PROXY=http://127.0.0.1:7897\n',
+                encoding='utf-8',
+            )
+            clean_env = {k: v for k, v in os.environ.items() if k.lower() not in ('https_proxy', 'http_proxy')}
+            clean_env['LOCALAPPDATA'] = folder
+            with patch.dict(os.environ, clean_env, clear=True):
+                self.assertEqual(updater._configured_proxy(), 'http://127.0.0.1:7897')
+            with patch.dict(os.environ, {**clean_env, 'HTTPS_PROXY': 'http://127.0.0.1:9999'}, clear=True):
+                self.assertEqual(updater._configured_proxy(), '')
+
 
 class AutoUpdateStdioTest(unittest.IsolatedAsyncioTestCase):
     async def test_default_connection_records_failure_and_session_remains_usable(self):

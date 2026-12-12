@@ -929,6 +929,135 @@ def _is_editable_repo_checkout():
     return (repo_root / 'pyproject.toml').is_file() and (repo_root / '.git').exists()
 
 
+def _clear_release_cache():
+    try:
+        workbench_release.status_path().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _install_core_plugin_fresh(plugins_dir, tools_dir, engine_root, env):
+    cmd = [
+        sys.executable,
+        '-I',
+        '-m',
+        'openedit_engine',
+        'extensions',
+        'install-core-plugin',
+        '--engine-dir',
+        str(engine_root),
+    ]
+    if plugins_dir is not None:
+        cmd.extend(['--plugins-dir', str(_resolve_plugins_dir(plugins_dir))])
+    if tools_dir is not None:
+        cmd.extend(['--tools-dir', str(_resolve_tools_dir(tools_dir))])
+    proc = subprocess.run(
+        cmd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        timeout=60,
+        check=False,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+    )
+    if proc.returncode == 0:
+        try:
+            parsed = json.loads((proc.stdout or '').strip())
+            if isinstance(parsed, dict) and parsed.get('status') == 'installed':
+                return parsed
+        except ValueError:
+            pass
+    return install_core_plugin(
+        plugins_dir=plugins_dir,
+        python_exe=sys.executable,
+        tools_dir=tools_dir,
+        engine_dir=engine_root,
+    )
+
+
+def _try_update_editable_git_checkout(repo_root, repo, ref_text, env):
+    git_bin = shutil.which('git')
+    if not git_bin:
+        return None
+    flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+
+    def _run_git(*args, timeout=60):
+        return subprocess.run(
+            [git_bin, '-C', str(repo_root), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=timeout,
+            check=False,
+            creationflags=flags,
+        )
+
+    status_proc = _run_git('status', '--porcelain', '--untracked-files=no', timeout=30)
+    if status_proc.returncode != 0:
+        return None
+    if (status_proc.stdout or '').strip():
+        return {
+            'mode': 'synced_dev',
+            'reason': 'dirty_worktree',
+            'message': f'检测到本地源码目录 ({repo_root}) 有未提交改动，已仅同步本地插件配置（未覆盖源码）。',
+        }
+
+    remote_url = f'https://github.com/{repo}.git'
+    fetch_proc = _run_git('fetch', remote_url, ref_text, timeout=180)
+    if fetch_proc.returncode != 0:
+        err_tail = (fetch_proc.stderr or fetch_proc.stdout or '').strip()[-600:]
+        raise RuntimeError(f'git fetch {remote_url} {ref_text} failed (exit {fetch_proc.returncode}): {err_tail}')
+
+    ahead_proc = _run_git('rev-list', '--count', 'FETCH_HEAD..HEAD', timeout=30)
+    if ahead_proc.returncode == 0 and int((ahead_proc.stdout or '0').strip() or '0') > 0:
+        return {
+            'mode': 'synced_dev',
+            'reason': 'local_commits_ahead',
+            'message': f'检测到本地源码目录 ({repo_root}) 有未推送提交，已仅同步本地插件配置。',
+        }
+
+    branch_proc = _run_git('symbolic-ref', '-q', 'HEAD', timeout=30)
+    if branch_proc.returncode == 0:
+        upd_proc = _run_git('merge', '--ff-only', 'FETCH_HEAD', timeout=60)
+        if upd_proc.returncode != 0:
+            err_tail = (upd_proc.stderr or upd_proc.stdout or '').strip()[-600:]
+            raise RuntimeError(f'git merge --ff-only FETCH_HEAD failed (exit {upd_proc.returncode}): {err_tail}')
+    else:
+        upd_proc = _run_git('checkout', '--detach', 'FETCH_HEAD', timeout=60)
+        if upd_proc.returncode != 0:
+            err_tail = (upd_proc.stderr or upd_proc.stdout or '').strip()[-600:]
+            raise RuntimeError(f'git checkout --detach FETCH_HEAD failed (exit {upd_proc.returncode}): {err_tail}')
+
+    pip_proc = subprocess.run(
+        [sys.executable, '-I', '-m', 'pip', 'install', '--no-deps', '--no-build-isolation', '-e', str(repo_root)],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        timeout=180,
+        check=False,
+        creationflags=flags,
+    )
+    if pip_proc.returncode != 0:
+        subprocess.run(
+            [sys.executable, '-I', '-m', 'pip', 'install', '--no-deps', '-e', str(repo_root)],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=180,
+            check=False,
+            creationflags=flags,
+        )
+    return {'mode': 'updated', 'source': f'{remote_url}#{ref_text}'}
+
+
 def update_workbench(
     plugins_dir=None,
     tools_dir=None,
@@ -943,26 +1072,41 @@ def update_workbench(
     if not _SAFE_REF_RE.fullmatch(ref_text) or '..' in ref_text or ref_text.startswith('/'):
         raise ValueError(f'Invalid git ref: {ref!r}')
     engine_root = _resolve_engine_dir(engine_dir)
+    env = _env_with_settings(engine_root)
 
     if _is_editable_repo_checkout() and not skip_pip:
-        plugin_res = install_core_plugin(
-            plugins_dir=plugins_dir,
-            python_exe=sys.executable,
-            tools_dir=tools_dir,
-            engine_dir=engine_root,
-        )
-        return {
-            'status': 'synced_dev',
-            'source': 'local_editable',
-            'repo': repo,
-            'ref': ref_text,
-            'message': '当前为本机源码开发模式，已同步本地最新插件配置（未覆盖源码目录）。',
-            'plugin': plugin_res,
-        }
+        repo_root = Path(__file__).resolve().parents[4]
+        git_outcome = _try_update_editable_git_checkout(repo_root, repo, ref_text, env)
+        if git_outcome and git_outcome['mode'] == 'synced_dev':
+            plugin_res = install_core_plugin(
+                plugins_dir=plugins_dir,
+                python_exe=sys.executable,
+                tools_dir=tools_dir,
+                engine_dir=engine_root,
+            )
+            return {
+                'status': 'synced_dev',
+                'source': 'local_editable',
+                'reason': git_outcome['reason'],
+                'repo': repo,
+                'ref': ref_text,
+                'message': git_outcome['message'],
+                'plugin': plugin_res,
+            }
+        if git_outcome and git_outcome['mode'] == 'updated':
+            _clear_release_cache()
+            plugin_res = _install_core_plugin_fresh(plugins_dir, tools_dir, engine_root, env)
+            return {
+                'status': 'updated',
+                'source': git_outcome['source'],
+                'repo': repo,
+                'ref': ref_text,
+                'message': f'已从仓库 {repo} ({ref_text}) 拉取最新代码并刷新插件，请重启 Antigravity 生效。',
+                'plugin': plugin_res,
+            }
 
     archive_url = WORKBENCH_ARCHIVE_URL_TEMPLATE.format(repo=repo, ref=ref_text)
     if not skip_pip:
-        env = _env_with_settings(engine_root)
         proc = subprocess.run(
             [sys.executable, '-I', '-m', 'pip', 'install', '--upgrade', '--force-reinstall', '--no-deps', archive_url],
             env=env,
@@ -977,13 +1121,15 @@ def update_workbench(
         if proc.returncode != 0:
             err_tail = (proc.stderr or proc.stdout or '').strip()[-600:]
             raise RuntimeError(f'pip install --upgrade {archive_url} failed (exit {proc.returncode}): {err_tail}')
-
-    plugin_res = install_core_plugin(
-        plugins_dir=plugins_dir,
-        python_exe=sys.executable,
-        tools_dir=tools_dir,
-        engine_dir=engine_root,
-    )
+        _clear_release_cache()
+        plugin_res = _install_core_plugin_fresh(plugins_dir, tools_dir, engine_root, env)
+    else:
+        plugin_res = install_core_plugin(
+            plugins_dir=plugins_dir,
+            python_exe=sys.executable,
+            tools_dir=tools_dir,
+            engine_dir=engine_root,
+        )
     return {
         'status': 'updated',
         'source': archive_url,
@@ -1032,7 +1178,18 @@ def list_state(plugins_dir=None, tools_dir=None, engine_dir=None, *, include_rel
         })
     backend_map = {item['id']: item for item in backends_summary}
     core_ready = all(backend_map[k]['installed'] for k in ('filmcraft', 'effectcraft', 'ffmpeg') if k in backend_map)
-    release_info = workbench_release.status() if include_release else {'status': 'skipped'}
+    if include_release:
+        release_info = workbench_release.status()
+        if not workbench_release.fresh(release_info):
+            proc = workbench_release.launch()
+            if proc is not None:
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    pass
+            release_info = workbench_release.status()
+    else:
+        release_info = {'status': 'skipped'}
 
     extensions_out = []
     for entry in load_registry()['extensions']:

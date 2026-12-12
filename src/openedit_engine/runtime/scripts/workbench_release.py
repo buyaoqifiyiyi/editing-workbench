@@ -15,10 +15,36 @@ REPO = 'buyaoqifiyiyi/editing-workbench'
 RELEASES = f'https://github.com/{REPO}/releases'
 
 
+def _configured_proxy():
+    for key in ('HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'):
+        if os.environ.get(key, '').strip():
+            return ''
+    cfg_path = status_path().parent / 'config.env'
+    try:
+        lines = cfg_path.read_text(encoding='utf-8-sig').splitlines()
+    except OSError:
+        return ''
+    values = {}
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        key, sep, val = stripped.partition('=')
+        if sep:
+            values[key.strip()] = val.strip().strip('"\'').strip()
+    proxy = values.get('HTTPS_PROXY') or values.get('HTTP_PROXY') or ''
+    return proxy if proxy.lower().startswith(('http://', 'https://')) else ''
+
+
 def github(endpoint):
     req = urllib.request.Request(f'https://api.github.com/repos/{REPO}{endpoint}',
                                  headers={'User-Agent': 'openedit-workbench-release-check'})
-    with urllib.request.urlopen(req, timeout=12) as response:
+    proxy = _configured_proxy()
+    if proxy:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({'http': proxy, 'https': proxy}))
+        with opener.open(req, timeout=10) as response:
+            return json.load(response)
+    with urllib.request.urlopen(req, timeout=10) as response:
         return json.load(response)
 
 
@@ -57,7 +83,13 @@ def status():
 
 def fresh(record):
     finished = record.get('finished_at')
-    interval = 86400 if record.get('status') in ('no_stable_release', 'update_available', 'up_to_date') else 3600
+    status_val = record.get('status')
+    if status_val == 'no_stable_release':
+        interval = 300
+    elif status_val in ('update_available', 'up_to_date'):
+        interval = 1800
+    else:
+        interval = 3600
     return (record.get('installed_version') == __version__ and isinstance(finished, (int, float))
             and 0 <= time.time() - finished < interval)
 

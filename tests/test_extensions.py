@@ -214,15 +214,48 @@ class ExtensionsTests(unittest.TestCase):
             tools_dir = root / 'tools'
             engine_dir = root / 'engine'
 
-            dev_res = extensions.update_workbench(
-                plugins_dir=plugins_dir,
-                tools_dir=tools_dir,
-                engine_dir=engine_dir,
-            )
+            with patch.object(extensions, '_is_editable_repo_checkout', return_value=True), \
+                    patch('shutil.which', return_value='git'), \
+                    patch('subprocess.run') as mock_dirty_git:
+                mock_dirty_git.return_value.returncode = 0
+                mock_dirty_git.return_value.stdout = ' M src/openedit_engine/__init__.py\n'
+                mock_dirty_git.return_value.stderr = ''
+                dev_res = extensions.update_workbench(
+                    plugins_dir=plugins_dir,
+                    tools_dir=tools_dir,
+                    engine_dir=engine_dir,
+                )
             self.assertEqual(dev_res['status'], 'synced_dev')
+            self.assertEqual(dev_res['reason'], 'dirty_worktree')
             self.assertTrue((plugins_dir / 'editing-workbench' / 'plugin.json').is_file())
 
+            clean_cmds = []
+
+            def fake_clean_git_run(cmd, **_kwargs):
+                clean_cmds.append(cmd)
+                stdout = ''
+                if 'rev-list' in cmd:
+                    stdout = '0\n'
+                elif 'install-core-plugin' in cmd:
+                    stdout = json.dumps({'status': 'installed', 'id': 'core', 'version': '1.3.3'})
+                return type('Proc', (), {'returncode': 0, 'stdout': stdout, 'stderr': ''})()
+
+            with patch.object(extensions, '_is_editable_repo_checkout', return_value=True), \
+                    patch.object(extensions, '_clear_release_cache'), \
+                    patch('shutil.which', return_value='git'), \
+                    patch('subprocess.run', side_effect=fake_clean_git_run):
+                git_res = extensions.update_workbench(
+                    plugins_dir=plugins_dir,
+                    tools_dir=tools_dir,
+                    engine_dir=engine_dir,
+                )
+            self.assertEqual(git_res['status'], 'updated')
+            self.assertEqual(git_res['source'], 'https://github.com/buyaoqifiyiyi/editing-workbench.git#main')
+            self.assertTrue(any('merge' in cmd and '--ff-only' in cmd for cmd in clean_cmds))
+            self.assertTrue(any('install-core-plugin' in cmd for cmd in clean_cmds))
+
             with patch.object(extensions, '_is_editable_repo_checkout', return_value=False), \
+                    patch.object(extensions, '_clear_release_cache'), \
                     patch('subprocess.run') as mock_pip:
                 mock_pip.return_value.returncode = 0
                 mock_pip.return_value.stdout = ''
@@ -233,10 +266,11 @@ class ExtensionsTests(unittest.TestCase):
                     engine_dir=engine_dir,
                 )
             self.assertEqual(prod_res['status'], 'updated')
-            pip_cmd = mock_pip.call_args.args[0]
+            pip_cmd = mock_pip.call_args_list[0].args[0]
             self.assertIn('--force-reinstall', pip_cmd)
             self.assertIn('--no-deps', pip_cmd)
             self.assertIn('https://github.com/buyaoqifiyiyi/editing-workbench/archive/refs/heads/main.zip', pip_cmd)
+            self.assertIn('install-core-plugin', mock_pip.call_args_list[1].args[0])
 
     def test_motion_auto_installs_from_npm_payload_tarball(self):
         with tempfile.TemporaryDirectory(prefix='openedit-ext-npm-motion-') as tmp:

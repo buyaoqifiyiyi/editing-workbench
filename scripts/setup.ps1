@@ -108,7 +108,7 @@ import bootstrap_tools
 def install_engine():
     pip = [sys.executable, '-I', '-m', 'pip', 'install']
     subprocess.run([*pip, '--upgrade', 'pip'], cwd=src.parent)
-    editable = ['-e'] if mode == 'editable' else []
+    editable = ['-e'] if mode == 'editable' else ['--upgrade']
     subprocess.run([*pip, *editable, extras], cwd=src.parent, check=True)
 
 before_switch = None
