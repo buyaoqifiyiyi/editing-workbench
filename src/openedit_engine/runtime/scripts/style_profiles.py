@@ -120,6 +120,7 @@ STYLE_PROFILES = {
         'audit_policy': {
             'allow_light_ui_blowout': True,
             'strip_trailing_periods': True,
+            'forbid_caption_stroke_swallow': True,
             'max_hard_cut_ratio': 0.65,
             'max_concurrent_text': 2,
             'wall_of_sound_limit_s': 45.0,
@@ -143,6 +144,8 @@ STYLE_PROFILES = {
             'allow_light_ui_blowout': False,
             'require_delayed_bgm_open': False,
             'strip_trailing_periods': False,
+            'forbid_web_ui_chrome': True,
+            'forbid_caption_stroke_swallow': True,
         },
     },
     'short_drama': {
@@ -165,6 +168,8 @@ STYLE_PROFILES = {
             'allow_light_ui_blowout': False,
             'require_delayed_bgm_open': False,
             'require_emotion_curve': True,
+            'forbid_web_ui_chrome': True,
+            'forbid_caption_stroke_swallow': True,
         },
     },
     'corporate_promo': {
@@ -175,7 +180,7 @@ STYLE_PROFILES = {
         'theme': 'cinema_clean',
         'grading_preset': None,
         'preferred_transitions': ['Cross Dissolve'],
-        'preferred_recipes': ['lower_third', 'chapter_opener', 'kpi_counter_banner', 'milestone_progress', 'editorial_card'],
+        'preferred_recipes': ['lower_third', 'chapter_opener', 'kinetic_text', 'line_draw'],
         'forbidden_recipes': ['beat_flash', 'neon_strobe', 'impact_punch', 'fancy_callout', 'velocity_cut'],
         'audit_policy': {
             'require_aspect': 'horizontal',
@@ -185,6 +190,8 @@ STYLE_PROFILES = {
             'strip_trailing_periods': True,
             'allow_light_ui_blowout': True,
             'require_delayed_bgm_open': False,
+            'forbid_web_ui_chrome': True,
+            'forbid_caption_stroke_swallow': True,
         },
     },
     'product_promo': {
@@ -222,6 +229,27 @@ STYLE_PROFILES = {
             'strip_trailing_periods': True,
             'max_concurrent_text': 2,
             'max_info_clip_s': 2.5,
+            'require_delayed_bgm_open': False,
+        },
+    },
+    'cinema_trailer': {
+        'label': '院线电影预告片与冷青金红悬疑大片',
+        'source_doc': 'genre-playbooks.md',
+        'canvas': {'width': 1920, 'height': 1080, 'fps': 24.0},
+        'loudness_preset': 'streaming',
+        'theme': 'cinema_clean',
+        'grading_preset': None,
+        'preferred_transitions': ['whip_pan', 'anamorphic_whip', 'velocity_cut', 'crystal_prism_dissolve', 'burn', 'flash_white'],
+        'preferred_recipes': ['cinematic_bars', 'subject_interleave_stage', 'text_video_knockout', 'progressive_split_reveal', 'velocity_cut', 'impact_punch'],
+        'forbidden_recipes': ['kpi_bar_chart', 'candlestick_chart', 'kpi_counter_banner', 'milestone_progress', 'ui_flow_stage', 'reaction_circle_pip'],
+        'audit_policy': {
+            'require_aspect': 'horizontal',
+            'forbid_web_ui_chrome': True,
+            'forbid_caption_stroke_swallow': True,
+            'forbid_dialogue_cutoff': True,
+            'max_concurrent_text': 2,
+            'strip_trailing_periods': True,
+            'allow_light_ui_blowout': False,
             'require_delayed_bgm_open': False,
         },
     },
@@ -369,6 +397,47 @@ def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual
         msg = f'Profile {profile_name} recommends stripping trailing Chinese full-stop periods (found {caption_qc["trailing_period_count"]}).'
         violations.append({'rule': 'trailing_periods', 'count': caption_qc['trailing_period_count']})
         warnings.append(msg)
+
+    if policy.get('forbid_caption_stroke_swallow') and caption_qc and caption_qc.get('stroke_swallow_risks'):
+        risks = caption_qc['stroke_swallow_risks']
+        msg = (
+            f'Profile {profile_name} caught {len(risks)} graphic caption stroke-swallow risk(s) '
+            '(thick stroke on regular/small font eats white fill); use bold=True with thin stroke or shadow-only.'
+        )
+        violations.append({'rule': 'caption_stroke_swallow', 'count': len(risks), 'items': risks})
+        warnings.append(msg)
+
+    if policy.get('forbid_web_ui_chrome'):
+        typo_qc = (editorial_qc or {}).get('typography_qc')
+        if typo_qc is None:
+            import audit_project
+            typo_qc = audit_project.analyze_overlay_typography_hygiene(plan)
+        chrome_hits = list(typo_qc.get('web_ui_chrome_issues') or [])
+        dashboard_recipes = {'kpi_counter_banner', 'milestone_progress', 'ui_flow_stage', 'magic_bento_beam'}
+        for ov_idx, ov in enumerate(plan.get('overlays') or []):
+            if isinstance(ov, dict) and not ov.get('allow_web_ui_chrome') and ov.get('recipe') in dashboard_recipes:
+                chrome_hits.append({'overlay': ov.get('name') or f'overlay_{ov_idx}', 'index': ov_idx, 'kind': f'dashboard_recipe:{ov.get("recipe")}'})
+        if chrome_hits:
+            msg = (
+                f'Profile {profile_name} forbids AI web-UI dashboard chrome ({len(chrome_hits)} hit(s)); '
+                'use borderless NotoSerifSC-VF 700-800 print typography and 1px hairlines in natural negative space.'
+            )
+            violations.append({'rule': 'web_ui_typography_cliche', 'items': chrome_hits})
+            warnings.append(msg)
+
+    if policy.get('forbid_dialogue_cutoff'):
+        dlg_qc = (editorial_qc or {}).get('dialogue_boundary_qc')
+        if dlg_qc is None:
+            import audit_project
+            dlg_qc = audit_project.analyze_dialogue_boundary_qc(plan)
+        if dlg_qc.get('cutoff_risks'):
+            risks = dlg_qc['cutoff_risks']
+            msg = (
+                f'Profile {profile_name} caught {len(risks)} dialogue boundary cutoff risk(s) '
+                '(abrupt head/tail RMS without natural pause valley or fade).'
+            )
+            violations.append({'rule': 'dialogue_mid_syllable_cutoff', 'count': len(risks), 'items': risks})
+            warnings.append(msg)
 
     min_hold = policy.get('min_climax_hold_s')
     if min_hold is not None:

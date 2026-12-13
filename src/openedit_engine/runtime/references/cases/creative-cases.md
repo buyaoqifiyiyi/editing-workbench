@@ -19,8 +19,11 @@
 
 ---
 
-## 三、华语犯罪悬疑院线长预告（《烈日灼心》90s 纯剪辑实战基线）
+## 三、华语犯罪悬疑院线长预告（《烈日灼心》90s 原生 4K 纯剪辑实战基线）
 
-- **结构与选材铁律**：4 幕 120 BPM 强节拍推进（`1088×454` 无字原片直裁 `2.40:1`，72 处出场镜次零重复）；第 78s 用 `1.25s` 真真空黑场静音（`-160 dBFS`）承接压轴金句与低音号角砸落。
-- **院线排版与抠像教训**：删光 `// 01`、假英文、`pill` 描边盒与彩色高亮字幕，改用竖排主创、雕塑重黑宋 `NotoSerifSC-VF 900`、行楷 `STXINGKA` 与 `#EAE6DC` 素白台词；人物抠像必须保留 OpenCV 膨胀修补的干净原环境底景+浅景深暗调，并让头肩实质遮挡中景巨字、配三速视差推进，禁止死黑底。
-- **引擎同步升级**：修复 `shader_fx` 中 `diagonal_slice_shear`/`suction_shake` 的 `_mirror_uv` `[0,1]` 上下倒置 Bug；`hyperframes_backend` 自动将不透明 `RGB` 预览升格 `RGBA`；`colab_sr` 传入 `stdin=DEVNULL` 并镜像代理变量防挂起；`subject_interleave_stage` 新增 `headline_image` 与 `parallax_depth`；`audit_project` 新增 `duplicate_source_files` 统计及闪切/分屏误报过滤。
+- **结构与选材铁律**：4 幕 120 BPM 强节拍推进（`1088×454` 无字原片直裁 `2.40:1`，74 镜独立 4K 场景零重复）；前 5s 设冷开场字中画钩子；第 78s 用 `1.25–1.52s` 真真空黑场静音承接压轴金句与低音号角砸落。
+- **院线排版、3D 视差与穿透字定量基线**：
+  - 删光 `// 01`、假英文、`pill` 描边盒与高潮压暗遮罩，改用 `NotoSerifSC-VF 900`、`STXINGKA`、`STFANGSO` 与 `#EAE6DC` 黑边字幕；冷青暗部×烈日金红高反差实测有效画面 `Mean Luma 66.4/255`（摆脱 `<35` 偏暗闷片）。
+  - 双主演 4K 抠像（BiRefNet）须做 `1–2px` Alpha 内缩 + `15px` 向内暗边去溢（清零发际白边）并保膨胀修补环境底景，大字仅做 `15%–25%` 边缘轻度咬合防遮死；`text_video_knockout` 填视频须走曲线拉反差（`mean 120–145`、`>=250 < 1%`）。
+- **对白与拟音**：23 条拟音先过 `htdemucs` 剥离串入人声，14 句对白按静音气口复切（头尾 `<0.012 RMS` 防卡断音节），已固化为 `analyze_dialogue_boundary_qc` 与 `cinema_trailer` 自动门禁。
+- **引擎同步升级**：`effectcraft_backend` 补传 `applyFill` 修复 `text_video_knockout` 空心描边变实心白块 Bug；`overlay_recipes._cap_motiontile_for_canvas` 自动将 `>1080p` 画布的 `motiontile` 平铺缓冲封顶在 `14.95M` 像素内防 4K OOM；此前另已修 `_mirror_uv` 倒置、`RGBA` 升格、`colab_sr` 代理防挂起与 `duplicate_source_files` 统计。

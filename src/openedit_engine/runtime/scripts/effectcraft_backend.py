@@ -373,12 +373,14 @@ def _add_declarative_layer(client, comp_name, layer, width, height, default_font
         stroke_color = layer.get('stroke_color', '#0B1220')
         stroke_width = float(layer.get('stroke_width', 3 if layer.get('stroke', True) else 0))
         apply_stroke = bool(layer.get('stroke', stroke_width > 0) and stroke_width > 0)
+        apply_fill = bool(layer['apply_fill']) if 'apply_fill' in layer else (float(layer.get('fillOpacity', 100.0)) > 0.0)
         text_params = {
             'text': text_val,
             'font': font_family,
             'size': size,
             'fill': fill[:7] if isinstance(fill, str) else '#FFFFFF',
             'stroke': stroke_color[:7] if isinstance(stroke_color, str) else '#0B1220',
+            'applyFill': apply_fill,
             'applyStroke': apply_stroke,
             'strokeWidth': stroke_width,
             'strokeOverFill': bool(layer.get('stroke_over_fill', False)),

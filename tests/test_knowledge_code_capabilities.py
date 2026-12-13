@@ -61,7 +61,7 @@ class KnowledgeCodeCapabilitiesTests(unittest.TestCase):
             set(profiles),
             {
                 'anime_mix', 'lyrical_mv', 'vlog', 'explainer_vertical', 'explainer_horizontal',
-                'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary',
+                'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary', 'cinema_trailer',
             },
         )
         cfg = style_profiles.get_profile('lyrical_mv')
@@ -249,6 +249,100 @@ class KnowledgeCodeCapabilitiesTests(unittest.TestCase):
             ))
             self.assertIn('low_hard_cut_ratio', {v['rule'] for v in rep_corp['editorial_qc']['profile_qc']['violations']})
 
+            # corporate_promo: web-UI typography cliche, caption stroke swallow, and mid-clip (~45%) sampling
+            ui_slop_html = (
+                '<style>.lbadge{left:72px;top:54px;border-radius:14px;background:rgba(20,14,14,0.62);border:1px solid #fff;}'
+                '.rcard{right:72px;top:54px;}.pill{border-radius:999px;background:#C82027;}</style>'
+                '<div class="lbadge"><div class="num">03</div><div>直营门店</div></div>'
+                '<div class="rcard"><div>SUPPLY CHAIN STRENGTH</div><span class="pill">零加盟费</span></div>'
+            )
+            borderless_html = (
+                '<style>.blk{right:88px;top:60px;}.seal{border:1.5px solid #F3D59B;background:rgba(130,12,18,0.34);}'
+                '.hrule{height:1px;background:rgba(38,23,22,0.3);}</style>'
+                '<div class="blk"><div class="seal">陳</div><div class="hrule"></div><div>零加盟费</div></div>'
+            )
+            slop_plan = {
+                'schema_version': 2,
+                'name': 'corp-ui-slop',
+                'canvas': {'width': 1920, 'height': 1080, 'fps': 30},
+                'clips': [
+                    {'path': str(c1), 'start': 0.0, 'duration': 4.0},
+                    {'path': str(c2), 'start': 4.0, 'duration': 4.0},
+                    {'path': str(c3), 'start': 8.0, 'duration': 4.0},
+                    {'path': str(c4), 'start': 12.0, 'duration': 4.0},
+                ],
+                'overlays': [{'name': 'ui_card', 'start': 0.5, 'duration': 3.0, 'backend': 'hyperframes', 'html': ui_slop_html}],
+                'captions': [{'kind': 'graphic', 'text': '描边吞白芯测试', 'start': 0.5, 'duration': 2.0, 'size': 38, 'stroke_width': 3.0}],
+            }
+            slop_cap_qc = audit_project._analyze_caption_qc(slop_plan)
+            self.assertEqual(len(slop_cap_qc['stroke_swallow_risks']), 1)
+            self.assertFalse(slop_cap_qc['pass_qc'])
+            slop_pqc = style_profiles.evaluate_plan_against_profile(slop_plan, 'corporate_promo', caption_qc=slop_cap_qc)
+            slop_rules = {v['rule'] for v in slop_pqc['violations']}
+            self.assertIn('web_ui_typography_cliche', slop_rules)
+            self.assertIn('caption_stroke_swallow', slop_rules)
+
+            clean_plan = {
+                'schema_version': 2,
+                'name': 'corp-clean',
+                'canvas': {'width': 1920, 'height': 1080, 'fps': 30},
+                'clips': slop_plan['clips'],
+                'overlays': [{'name': 'clean_type', 'start': 0.5, 'duration': 3.0, 'backend': 'hyperframes', 'html': borderless_html}],
+                'captions': [{'kind': 'graphic', 'text': '清晰粗体字幕', 'start': 0.5, 'duration': 2.0, 'font': 'Microsoft YaHei', 'bold': True, 'size': 42, 'stroke_width': 1.2}],
+            }
+            clean_cap_qc = audit_project._analyze_caption_qc(clean_plan)
+            self.assertEqual(clean_cap_qc['stroke_swallow_risks'], [])
+            clean_pqc = style_profiles.evaluate_plan_against_profile(clean_plan, 'corporate_promo', caption_qc=clean_cap_qc)
+            self.assertTrue(clean_pqc['pass_profile_qc'], clean_pqc)
+
+            mid_samples = audit_project._sample_export_times(slop_plan['clips'], 16.0, 12)
+            self.assertGreater(mid_samples[0], 1.0)
+            self.assertAlmostEqual(mid_samples[0], 1.8, delta=0.1)
+
+            # cinema_trailer: dialogue mid-syllable cutoff gate & 4K MotionTile OOM cap
+            import wave
+            assert overlay_recipes._cap_motiontile_for_canvas(360, 200, 1920, 1080) == (360, 200)
+            cap_220 = overlay_recipes._cap_motiontile_for_canvas(220, 220, 3840, 1600)
+            cap_whip = overlay_recipes._cap_motiontile_for_canvas(360, 200, 3840, 1600)
+            self.assertLessEqual((3840 * cap_220[0] / 100.0) * (1600 * cap_220[1] / 100.0), 14_950_000)
+            self.assertLessEqual((3840 * cap_whip[0] / 100.0) * (1600 * cap_whip[1] / 100.0), 14_950_000)
+
+            bad_wav = root / 'bad_dialogue.wav'
+            good_wav = root / 'good_dialogue.wav'
+            sr_w = 16000
+            t_grid = np.arange(sr_w, dtype=np.float32) / sr_w
+            tone = (0.35 * np.sin(2.0 * np.pi * 440.0 * t_grid))
+            sil = np.zeros(int(0.15 * sr_w), dtype=np.float32)
+            good_wave = np.concatenate([sil, tone[int(0.15 * sr_w):int(0.85 * sr_w)], sil])
+            for wp, arr in ((bad_wav, tone), (good_wav, good_wave)):
+                pcm16 = (np.clip(arr, -1.0, 1.0) * 32767.0).astype('<i2')
+                with wave.open(str(wp), 'wb') as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(sr_w)
+                    wf.writeframes(pcm16.tobytes())
+
+            bad_dlg_plan = {
+                'schema_version': 2,
+                'name': 'trailer-bad-dlg',
+                'canvas': {'width': 1920, 'height': 1080, 'fps': 24},
+                'clips': slop_plan['clips'],
+                'audio': [{'path': str(bad_wav), 'start': 0.5, 'duration': 0.9, 'track': 'dialogue'}],
+            }
+            bad_dlg_qc = audit_project.analyze_dialogue_boundary_qc(bad_dlg_plan)
+            self.assertFalse(bad_dlg_qc['pass_dialogue_boundary_qc'])
+            tr_bad = style_profiles.evaluate_plan_against_profile(bad_dlg_plan, 'cinema_trailer', editorial_qc={'dialogue_boundary_qc': bad_dlg_qc})
+            self.assertIn('dialogue_mid_syllable_cutoff', {v['rule'] for v in tr_bad['violations']})
+
+            good_dlg_plan = {
+                **bad_dlg_plan,
+                'audio': [{'path': str(good_wav), 'start': 0.5, 'duration': 1.0, 'track': 'dialogue'}],
+            }
+            good_dlg_qc = audit_project.analyze_dialogue_boundary_qc(good_dlg_plan)
+            self.assertTrue(good_dlg_qc['pass_dialogue_boundary_qc'], good_dlg_qc)
+            tr_good = style_profiles.evaluate_plan_against_profile(good_dlg_plan, 'cinema_trailer', editorial_qc={'dialogue_boundary_qc': good_dlg_qc})
+            self.assertNotIn('dialogue_mid_syllable_cutoff', {v['rule'] for v in tr_good['violations']})
+
             prod_qc = style_profiles.evaluate_plan_against_profile(corp_plan, 'product_promo')
             self.assertIn('flat_rhythm_contrast', {v['rule'] for v in prod_qc['violations']})
 
@@ -352,6 +446,10 @@ class KnowledgeCodeCapabilitiesTests(unittest.TestCase):
                     self.assertGreater(int((rgba[..., 3] > 20).sum()), 300, rname)
                     if rname in ('subject_interleave_stage', 'text_video_knockout'):
                         self.assertEqual(int(rgba[0, 0, 3]), 0, f'{rname} top-left corner should stay transparent')
+                    if rname == 'text_video_knockout':
+                        # c2 fill is #DC2626; applyFill=False on knockout_outline must reveal red video rather than solid white
+                        red_mask = (rgba[..., 3] > 200) & (rgba[..., 0] > 160) & (rgba[..., 1] < 90)
+                        self.assertGreater(int(red_mask.sum()), 300, 'knockout_outline must stay hollow (applyFill=False)')
 
     def test_api_schema_and_slimmed_doc_contracts(self):
         schemas = operation_schemas()
@@ -359,7 +457,8 @@ class KnowledgeCodeCapabilitiesTests(unittest.TestCase):
         self.assertEqual(set(schemas['style-profile']['subcommands']), {'list', 'show', 'scaffold'})
         self.assertIn('chain', schemas['shader-fx']['subcommands'])
         self.assertIn('profile', schemas['audit']['params'])
-        self.assertEqual(len(schemas['audit']['params']['profile']['choices']), 10)
+        self.assertEqual(len(schemas['audit']['params']['profile']['choices']), 11)
+        self.assertIn('cinema_trailer', schemas['audit']['params']['profile']['choices'])
 
         for name in (
             'reference/layered-reveal', 'reference/subject-graphic-interleave',

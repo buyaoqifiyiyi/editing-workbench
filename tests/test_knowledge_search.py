@@ -174,6 +174,10 @@ class KnowledgeInterfaceTests(unittest.TestCase):
         cp = api.search_knowledge('企业宣传片全流程制作', 5)['results']
         cp_guides = {r['guide'] for r in cp}
         self.assertIn('reference/corporate-promo', cp_guides)
+        cp_typo = api.search_knowledge('企业宣传片 无框排版 防AI味 描边吞白芯', 5)['results']
+        self.assertIn('reference/corporate-promo', {r['guide'] for r in cp_typo})
+        tr_hits = api.search_knowledge('院线电影预告 冷钩子 字中画 断音', 5)['results']
+        self.assertTrue({'reference/genre-playbooks', 'reference/cases/creative-cases'}.intersection({r['guide'] for r in tr_hits}), tr_hits)
         pp = api.search_knowledge('产品宣传片 3C硬件广告', 5)['results']
         pp_guides = {r['guide'] for r in pp}
         self.assertIn('reference/product-promo', pp_guides)

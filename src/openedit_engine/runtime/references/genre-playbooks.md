@@ -64,6 +64,7 @@
 | **纪录 / 访谈** | 双栏 AV + 纸上剪辑；档案与重演分离，AI 禁冒充史料 | [纪录片与访谈](styles/documentary.md) |
 | **科普 / 口播** | 8–15s 模式刷新 + 证据型 B-roll；禁简化失真与遮挡安全区 | [讲解与解说](styles/explainer.md)、[拼贴 B-roll](collage-broll.md) |
 | **竖屏微短剧** | 前 3s 锤 + 前 30s 入主冲突；避让顶部 `12–15%` 与底部 `22–26%` | [短剧全流程](short-drama.md) |
+| **院线电影预告** | 0–5s 冷钩子 + 零重复镜头 + 气口完整对白 + 4K 抠像轻咬合；走 `style-profile cinema_trailer` | [漫剪与预告案例](cases/creative-cases.md) |
 | **2D 动漫 / 混剪** | 2D 禁实拍光学/胶片词；抒情/影视禁硬边框 UI 盒 | [漫剪与节奏](styles/anime-mix.md)、[运镜与节奏](camera-transitions-rhythm.md) |
 | **Vlog / 旅行** | 空间移动线索 + 真实同期声与情绪呼吸 | [Vlog 与个人记录](styles/vlog.md) |
 

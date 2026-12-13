@@ -1379,7 +1379,7 @@ OPERATION_SCHEMAS = {
         'preset': _str_param('--preset', choices=('streaming', 'streaming_aac', 'podcast', 'broadcast')),
         'profile': _str_param('--profile', choices=(
             'anime_mix', 'lyrical_mv', 'vlog', 'explainer_vertical', 'explainer_horizontal',
-            'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary',
+            'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary', 'cinema_trailer',
         ), description='Optional genre style profile for discipline and forbidden-recipe QC'),
         'contact_sheet': _bool_param('--contact-sheet', 'Generate qc_contact_sheet.jpg from cut points and uniform frames'),
         'visual_qc': _bool_param('--visual-qc', 'Sample export frames for highlight blowout and near-black QC'),
@@ -1448,13 +1448,13 @@ OPERATION_SCHEMAS = {
             'show': {
                 'profile': _str_param('--profile', required=True, choices=(
                     'anime_mix', 'lyrical_mv', 'vlog', 'explainer_vertical', 'explainer_horizontal',
-                    'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary',
+                    'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary', 'cinema_trailer',
                 )),
             },
             'scaffold': {
                 'profile': _str_param('--profile', required=True, choices=(
                     'anime_mix', 'lyrical_mv', 'vlog', 'explainer_vertical', 'explainer_horizontal',
-                    'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary',
+                    'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary', 'cinema_trailer',
                 )),
                 'clips': _list_param('--clips', 'string', required=True),
                 'out': _str_param('--out', required=True),

@@ -1562,8 +1562,18 @@ def _expand_wipe_transition(p, w, h, dur):
     ]
 
 
+def _cap_motiontile_for_canvas(tile_w, tile_h, comp_w, comp_h, max_pixels=14_950_000):
+    """Scale MotionTile percentages down on >1080p canvases to prevent EffectCraft OOM stalls."""
+    cur_pixels = (float(comp_w) * float(tile_w) / 100.0) * (float(comp_h) * float(tile_h) / 100.0)
+    if cur_pixels <= max_pixels or cur_pixels <= 0.0:
+        return int(tile_w), int(tile_h)
+    ratio = math.sqrt(float(max_pixels) / cur_pixels)
+    return max(120, int(math.floor(tile_w * ratio))), max(116, int(math.floor(tile_h * ratio)))
+
+
 def _expand_whip_transition(p, w, h, dur):
     cx, cy = round(w * 0.5, 2), round(h * 0.5, 2)
+    mt_w, mt_h = _cap_motiontile_for_canvas(360, 200, w, h)
     t_cut = round(max(0.04, min(dur - 0.04, dur * p['cut_ratio'])), 4)
     direction = p['direction']
     blur_angle = 90.0 if direction in ('left', 'right') else 0.0
@@ -1593,7 +1603,7 @@ def _expand_whip_transition(p, w, h, dur):
         'scale': [100.0, 100.0],
         'motion_blur': True,
         'effects': [
-            {'name': 'ec.stylize.motiontile', 'values': {'tileCenter': [cx, cy], 'outputWidth': 360, 'outputHeight': 200, 'mirrorEdges': True}},
+            {'name': 'ec.stylize.motiontile', 'values': {'tileCenter': [cx, cy], 'outputWidth': mt_w, 'outputHeight': mt_h, 'mirrorEdges': True}},
             {'name': 'ec.blur.directional', 'values': {'direction': blur_angle, 'length': 0.0}},
             {'name': 'ec.distort.opticscompensation', 'values': {'reverseLensDistortion': True, 'fieldOfView': 0.0}},
             {'name': 'ec.vr.chromaticaberrations', 'values': {'frameLayout': 0, 'aberrationRed': 0.0, 'aberrationGreen': 0.0, 'aberrationBlue': 0.0, 'falloff': 45.0, 'falloffInvert': False}},
@@ -1627,7 +1637,7 @@ def _expand_whip_transition(p, w, h, dur):
     t_over = round(t_cut + tail * 0.22, 4)
     t_settle = round(t_cut + tail * 0.42, 4)
     effects_b = [
-        {'name': 'ec.stylize.motiontile', 'values': {'tileCenter': [cx, cy], 'outputWidth': 360, 'outputHeight': 200, 'mirrorEdges': True}},
+        {'name': 'ec.stylize.motiontile', 'values': {'tileCenter': [cx, cy], 'outputWidth': mt_w, 'outputHeight': mt_h, 'mirrorEdges': True}},
         {'name': 'ec.blur.directional', 'values': {'direction': blur_angle, 'length': blur_len}},
         {'name': 'ec.distort.opticscompensation', 'values': {'reverseLensDistortion': True, 'fieldOfView': fov}},
         {'name': 'ec.vr.chromaticaberrations', 'values': {'frameLayout': 0, 'aberrationRed': chroma, 'aberrationGreen': 0.0, 'aberrationBlue': -chroma, 'falloff': 45.0, 'falloffInvert': False}},
@@ -1902,9 +1912,10 @@ def _expand_impact_punch(p, w, h, dur):
     chroma = round(p['chromatic'], 2)
     glow_peak = round(p['glow'], 3)
     tail = max(0.06, dur - peak_t)
+    mt_w, mt_h = _cap_motiontile_for_canvas(220, 220, w, h)
 
     effects = [
-        {'name': 'ec.stylize.motiontile', 'values': {'outputWidth': 220, 'outputHeight': 220, 'mirrorEdges': True}},
+        {'name': 'ec.stylize.motiontile', 'values': {'outputWidth': mt_w, 'outputHeight': mt_h, 'mirrorEdges': True}},
         {'name': 'ec.distort.opticscompensation', 'values': {'reverseLensDistortion': True, 'fieldOfView': fov if peak_t <= 0.04 else 0.0}},
         {'name': 'ec.blur.ccradialfast', 'values': {'center': [0.5, 0.5], 'amount': rblur if peak_t <= 0.04 else 0.0, 'zoom': 0}},
         {'name': 'ec.vr.chromaticaberrations', 'values': {'frameLayout': 0, 'aberrationRed': chroma if peak_t <= 0.04 else 0.0, 'aberrationGreen': 0.0, 'aberrationBlue': -chroma if peak_t <= 0.04 else 0.0, 'falloff': 48.0, 'falloffInvert': False}},

@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import wave
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -485,7 +486,15 @@ def _analyze_connection_qc(plan, v1_clips, cut_continuity=None):
 
 def _sample_export_times(v1_clips, total_dur, sheet_frames):
     dur = max(0.05, float(total_dur))
-    raw_times = [min(max(0.0, float(c['start']) + min(0.05, float(c['duration']) * 0.25)), max(0.0, dur - 0.04)) for c in v1_clips]
+
+    def _clip_mid_sample(clip):
+        st = float(clip['start'])
+        cd = max(0.0, float(clip['duration']))
+        # Sample ~45% into each clip so AI i2v motion deformation & active overlays show instead of static start holds.
+        offset = min(max(0.05, cd * 0.45), max(0.05, cd - 0.08)) if cd >= 0.2 else cd * 0.5
+        return min(max(0.0, round(st + offset, 3)), max(0.0, dur - 0.04))
+
+    raw_times = [_clip_mid_sample(c) for c in v1_clips]
     if len(raw_times) < sheet_frames:
         need = sheet_frames - len(raw_times)
         step = dur / float(need + 1)
@@ -1240,11 +1249,13 @@ def _export_inspect_frames(export_path, out_dir, times_with_reasons, max_frames,
 
 
 def _analyze_caption_qc(plan):
-    """Audit graphic caption frame-rounding collisions, trailing Chinese periods, and pace outliers."""
+    """Audit graphic caption collisions, trailing periods, pace outliers, and stroke-swallow / ignored font_path."""
     fps = float((plan.get('canvas') or {}).get('fps') or 30.0)
     captions = plan.get('captions') or []
     by_track = defaultdict(list)
     trailing_period_indices = []
+    ignored_font_path_indices = []
+    stroke_swallow_risks = []
     pace_items = []
 
     for idx, cap in enumerate(captions):
@@ -1258,6 +1269,26 @@ def _analyze_caption_qc(plan):
         if cap.get('kind') != 'subtitle':
             track = str(cap.get('track') or 'captions')
             by_track[track].append((start, idx, duration))
+            if 'font_path' in cap and not cap.get('font'):
+                ignored_font_path_indices.append(idx)
+            if bool(cap.get('border', cap.get('stroke', True))) and 'stroke_width' in cap:
+                size = float(cap.get('size') or 56.0)
+                sw = float(cap.get('stroke_width') or 0.0)
+                bold = bool(cap.get('bold')) or ('bold' in str(cap.get('font_style') or '').lower())
+                if bold:
+                    max_rec = max(2.4, round(size * 0.09, 2))
+                elif size <= 44.0:
+                    max_rec = max(1.5, round(size * 0.055, 2))
+                else:
+                    max_rec = max(3.8, round(size * 0.082, 2))
+                if sw > max_rec:
+                    stroke_swallow_risks.append({
+                        'index': idx,
+                        'size': size,
+                        'stroke_width': sw,
+                        'bold': bold,
+                        'max_recommended_stroke': max_rec,
+                    })
         if duration >= 0.3 and text.strip():
             units = len(re.findall(r'[\u4e00-\u9fff]|[A-Za-z0-9]+', text))
             if units > 0:
@@ -1305,20 +1336,212 @@ def _analyze_caption_qc(plan):
             f'{len(pace_outliers)} caption(s) exceed speaking pace threshold (median {median_cps} u/s); '
             'check VO segment for rushed delivery or cramped duration.'
         )
+    if ignored_font_path_indices:
+        advisories.append(
+            f'{len(ignored_font_path_indices)} graphic caption(s) set font_path without font=; '
+            'FilmCraft graphics.newText reads font= (e.g. "Microsoft YaHei") + bold=True.'
+        )
+    if stroke_swallow_risks:
+        first_sw = stroke_swallow_risks[0]
+        advisories.append(
+            f'{len(stroke_swallow_risks)} graphic caption(s) use stroke_width={first_sw["stroke_width"]}px '
+            f'on size={first_sw["size"]}px (bold={first_sw["bold"]}), exceeding {first_sw["max_recommended_stroke"]}px '
+            'and risking hollow/blackened white glyph fills over dark clothing.'
+        )
 
     return {
         'total_captions': len(captions),
         'frame_collisions': frame_collisions,
         'trailing_period_count': len(trailing_period_indices),
         'trailing_period_indices': trailing_period_indices,
+        'ignored_font_path_indices': ignored_font_path_indices,
+        'stroke_swallow_risks': stroke_swallow_risks,
         'median_cps': median_cps,
         'pace_outliers': pace_outliers,
         'advisories': advisories,
-        'pass_qc': len(frame_collisions) == 0,
+        'pass_qc': len(frame_collisions) == 0 and len(stroke_swallow_risks) == 0,
+    }
+
+
+def analyze_overlay_typography_hygiene(plan):
+    """Detect AI web-UI dashboard chrome in HyperFrames/HTML overlays (rounded boxes, pills, numeric/English eyebrows)."""
+    issues = []
+    checked = 0
+    for idx, ov in enumerate(plan.get('overlays') or []):
+        if not isinstance(ov, dict) or ov.get('allow_web_ui_chrome'):
+            continue
+        html = ov.get('html')
+        if not isinstance(html, str) or not html.strip():
+            continue
+        if '<' not in html and html.lower().endswith('.html') and Path(html).is_file():
+            try:
+                html = Path(html).read_text(encoding='utf-8')
+            except OSError:
+                continue
+        if '<' not in html:
+            continue
+        checked += 1
+        ov_name = str(ov.get('name') or f'overlay_{idx}')
+        style_text = '\n'.join(re.findall(r'<style[^>]*>([\s\S]*?)</style>', html, re.I))
+        body_no_assets = re.sub(r'<(?:style|script)[^>]*>[\s\S]*?</(?:style|script)>', '\n', html, flags=re.I)
+
+        rule_blocks = re.findall(r'\{([^{}]+)\}', style_text)
+        inline_styles = re.findall(r'style\s*=\s*["\']([^"\']+)["\']', body_no_assets, re.I)
+        has_rounded_box = any(
+            re.search(r'border-radius\s*:\s*(?:[6-9]|\d{2,})(?:\.\d+)?px', blk, re.I)
+            and re.search(r'background(?:-color)?\s*:\s*(?:rgba?\(|#[0-9a-f]{3,8})', blk, re.I)
+            and re.search(r'border\s*:\s*\d+(?:\.\d+)?px\s+solid\b', blk, re.I)
+            for blk in rule_blocks + inline_styles
+        )
+        if has_rounded_box:
+            issues.append({'overlay': ov_name, 'index': idx, 'kind': 'rounded_border_box'})
+
+        pill_classes = re.findall(
+            r'\.([A-Za-z0-9_-]+)\s*\{[^{}]*border-radius\s*:\s*(?:[6-9]|\d{2,})(?:\.\d+)?px[^{}]*background',
+            style_text, re.I | re.S,
+        )
+        pill_classes += re.findall(
+            r'\.([A-Za-z0-9_-]+)\s*\{[^{}]*background[^{}]*border-radius\s*:\s*(?:[6-9]|\d{2,})(?:\.\d+)?px',
+            style_text, re.I | re.S,
+        )
+        has_pill_cluster = bool(re.search(r'border-radius\s*:\s*999px', style_text + '\n' + body_no_assets, re.I))
+        if not has_pill_cluster:
+            for cls in dict.fromkeys(pill_classes):
+                hits = re.findall(rf'class\s*=\s*["\'][^"\']*\b{re.escape(cls)}\b[^"\']*["\']', body_no_assets)
+                if len(hits) >= 3:
+                    has_pill_cluster = True
+                    break
+        if has_pill_cluster:
+            issues.append({'overlay': ov_name, 'index': idx, 'kind': 'pill_cluster'})
+
+        has_top_left = any(
+            re.search(r'\bleft\s*:\s*(?:[1-9]\d{1,2})px', blk, re.I)
+            and re.search(r'\btop\s*:\s*(?:\d{1,3})px', blk, re.I)
+            and not re.search(r'\bwidth\s*:\s*1920px', blk, re.I)
+            for blk in rule_blocks + inline_styles
+        )
+        has_top_right = any(
+            re.search(r'\bright\s*:\s*(?:[1-9]\d{1,2})px', blk, re.I)
+            and re.search(r'\btop\s*:\s*(?:\d{1,3})px', blk, re.I)
+            and not re.search(r'\bwidth\s*:\s*1920px', blk, re.I)
+            for blk in rule_blocks + inline_styles
+        )
+        if has_top_left and has_top_right:
+            issues.append({'overlay': ov_name, 'index': idx, 'kind': 'dual_corner_boxes'})
+
+        text_lines = [ln.strip() for ln in re.sub(r'<[^>]+>', '\n', body_no_assets).splitlines() if ln.strip()]
+        joined_text = '\n'.join(text_lines)
+        if re.search(r'[\u4e00-\u9fff]', joined_text):
+            has_num_eyebrow = any(re.match(r'^(?://\s*)?0[1-9]$', ln) for ln in text_lines)
+            has_en_eyebrow = (not ov.get('allow_english_eyebrow')) and bool(
+                re.search(r'\b[A-Z]{3,}(?:\s+[A-Z]{3,}){1,5}\b', joined_text)
+            )
+            if has_num_eyebrow or has_en_eyebrow:
+                issues.append({'overlay': ov_name, 'index': idx, 'kind': 'cliche_eyebrow'})
+
+    warnings = []
+    if issues:
+        kinds = ', '.join(sorted({it['kind'] for it in issues}))
+        warnings.append(
+            f'Detected {len(issues)} AI web-UI overlay chrome pattern(s) ({kinds}); '
+            'replace rounded bordered cards/pills/numeric-or-English eyebrows with borderless print typography and 1px hairlines.'
+        )
+    return {
+        'checked_overlays': checked,
+        'web_ui_chrome_issues': issues,
+        'pass_typography_qc': len(issues) == 0,
+        'warnings': warnings,
     }
 
 
 _SCALE_RANK = {'ECU': 0, 'CU': 1, 'MCU': 2, 'MS': 3, 'FS': 4, 'WS': 5, 'EWS': 6}
+
+
+def analyze_dialogue_boundary_qc(plan):
+    """Detect mid-syllable head/tail cutoffs on local WAV dialogue/voiceover cues without fades."""
+    issues = []
+    checked = 0
+    for idx, item in enumerate(plan.get('audio') or []):
+        if not isinstance(item, dict):
+            continue
+        track = str(item.get('track') or '').lower()
+        role = str(item.get('role') or '').lower()
+        if not (any(k in track for k in ('dialogue', 'voice', 'vocal')) or role == 'dialogue'):
+            continue
+        dur = float(item.get('duration') or 0.0)
+        if dur < 0.35 or dur > 20.0:
+            continue
+        raw_path = item.get('path')
+        if not raw_path:
+            continue
+        wav_path = Path(raw_path)
+        if not wav_path.is_file() or wav_path.suffix.lower() != '.wav':
+            continue
+        try:
+            with wave.open(str(wav_path), 'rb') as wf:
+                sr = wf.getframerate()
+                nch = wf.getnchannels()
+                sw = wf.getsampwidth()
+                nframes = wf.getnframes()
+                if sr <= 0 or nch <= 0 or sw not in (1, 2, 4) or nframes <= 0:
+                    continue
+                src_in = max(0.0, float(item.get('source_in') or 0.0))
+                start_f = min(int(round(src_in * sr)), nframes)
+                want_f = min(int(round(dur * sr)), max(0, nframes - start_f))
+                if want_f < int(0.15 * sr):
+                    continue
+                wf.setpos(start_f)
+                raw = wf.readframes(want_f)
+        except (wave.Error, OSError, EOFError):
+            continue
+
+        if sw == 1:
+            samples = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+        elif sw == 2:
+            samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        else:
+            samples = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
+        if nch > 1:
+            samples = samples.reshape(-1, nch).mean(axis=1)
+        if samples.size < int(0.15 * sr):
+            continue
+
+        checked += 1
+        clip_rms = float(np.sqrt(np.mean(samples * samples)))
+        if clip_rms < 0.015:
+            continue
+        head_n = max(1, min(samples.size, int(0.035 * sr)))
+        tail_n = max(1, min(samples.size, int(0.045 * sr)))
+        head_rms = float(np.sqrt(np.mean(samples[:head_n] * samples[:head_n])))
+        tail_rms = float(np.sqrt(np.mean(samples[-tail_n:] * samples[-tail_n:])))
+        fade_in = float(item.get('fade_in') or 0.0)
+        fade_out = float(item.get('fade_out') or 0.0)
+        thresh = max(0.025, clip_rms * 0.50)
+        head_bad = fade_in < 0.06 and head_rms > thresh
+        tail_bad = fade_out < 0.06 and tail_rms > thresh
+        if head_bad or tail_bad:
+            issues.append({
+                'audio_index': idx,
+                'path': wav_path.name,
+                'head_bad': head_bad,
+                'tail_bad': tail_bad,
+                'head_rms': round(head_rms, 4),
+                'tail_rms': round(tail_rms, 4),
+                'clip_rms': round(clip_rms, 4),
+            })
+
+    warnings = []
+    if issues:
+        warnings.append(
+            f'{len(issues)} dialogue/voiceover cue(s) show abrupt mid-syllable head/tail RMS energy without fades; '
+            're-slice in natural pause valleys (<0.012 RMS) or add >=0.06s fades.'
+        )
+    return {
+        'checked_cues': checked,
+        'cutoff_risks': issues,
+        'pass_dialogue_boundary_qc': len(issues) == 0,
+        'warnings': warnings,
+    }
 
 
 def _analyze_editorial_qc(plan, v1_clips, probes, visual_qc, pacing_qc, connection_qc, audio_qc, frame_metrics, rhythm_alignment=None):
@@ -1541,6 +1764,11 @@ def _analyze_editorial_qc(plan, v1_clips, probes, visual_qc, pacing_qc, connecti
             'redraw low-res photos at 2.7K (nano3) or upscale natively (e.g. `gflow video upscale --scale 1080p`) before cutting.'
         )
 
+    typo_qc = analyze_overlay_typography_hygiene(plan)
+    warnings.extend(typo_qc['warnings'])
+    dlg_qc = analyze_dialogue_boundary_qc(plan)
+    warnings.extend(dlg_qc['warnings'])
+
     return {
         'fps_drift_risks': fps_drift_risks,
         'opening_hook_hygiene': {'heavy_transitions_first_30s': heavy_open, 'desynced_overlay_pairs': desynced_pairs},
@@ -1560,6 +1788,8 @@ def _analyze_editorial_qc(plan, v1_clips, probes, visual_qc, pacing_qc, connecti
             'still_photo_interleave': still_interleave,
             'low_res_upscale_clips': low_res_clips,
         },
+        'typography_qc': typo_qc,
+        'dialogue_boundary_qc': dlg_qc,
         'warnings': warnings,
     }
 
@@ -1696,6 +1926,13 @@ def _build_triage(strict_decode, overlaps, ai_residue_qc, audio_qc, visual_qc, c
             'kind': 'graphic_caption_frame_collision',
             'count': len(caption_qc['frame_collisions']),
             'action': 'snap graphic captions to frame grid with >=1 frame gap between adjacent items on the same track',
+        })
+    if caption_qc and caption_qc.get('stroke_swallow_risks'):
+        post_fix_items.append({
+            'severity': 'major',
+            'kind': 'graphic_caption_stroke_swallow',
+            'count': len(caption_qc['stroke_swallow_risks']),
+            'action': 'use bold=True with thin stroke_width (<=1.2px) or border=False + shadow=True so stroke never swallows white fill',
         })
 
     if regen_items:
