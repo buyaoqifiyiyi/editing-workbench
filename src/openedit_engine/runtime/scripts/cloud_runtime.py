@@ -2061,6 +2061,37 @@ class _RemoteBatchFatalError(RuntimeError):
     """Non-retryable remote batch failure (non-zero process exit or unexpected worker death)."""
 
 
+def _run_colab_with_retry(
+    colab_cli,
+    args,
+    *,
+    env,
+    timeout=120,
+    attempts=3,
+    allow_exit_codes=(0,),
+    label='colab',
+):
+    """Retry transient proxy/network errors when talking to Colab runtime gateway."""
+    last_exc = None
+    max_tries = max(1, int(attempts))
+    for attempt in range(max_tries):
+        try:
+            return colab_sr._run_colab(
+                colab_cli,
+                args,
+                env=env,
+                timeout=timeout,
+                allow_exit_codes=allow_exit_codes,
+            )
+        except (ValueError, subprocess.TimeoutExpired, OSError) as exc:
+            last_exc = exc
+            if attempt + 1 >= max_tries:
+                raise
+            _log_progress(f'{label} blip ({attempt + 1}/{max_tries}): {exc}')
+            time.sleep(min(8.0, 2.0 * (attempt + 1)))
+    raise last_exc
+
+
 def _exec_detached_and_stream(
     colab_cli,
     session_name,
@@ -2068,7 +2099,7 @@ def _exec_detached_and_stream(
     *,
     env,
     timeout,
-    poll_interval=8.0,
+    poll_interval=None,
     max_poll_errors=15,
     batch_id='default',
 ):
@@ -2080,15 +2111,29 @@ def _exec_detached_and_stream(
     remote_log_abs = f'/tmp/oe_batch_{run_tag}.log'
     remote_done_abs = f'/tmp/oe_batch_{run_tag}.done'
     remote_pid_abs = f'/tmp/oe_batch_{run_tag}.pid'
-    colab_sr._run_colab(
+    _run_colab_with_retry(
         colab_cli,
         ['upload', '-s', session_name, str(remote_script_path), remote_task_rel],
         env=env,
         timeout=120,
+        attempts=3,
+        label='colab upload task',
     )
     launch_code = (
         "from pathlib import Path\n"
-        "import subprocess, sys\n"
+        "import os, subprocess, sys\n"
+        f"pid_p = Path({remote_pid_abs!r})\n"
+        f"done_p = Path({remote_done_abs!r})\n"
+        "if pid_p.is_file() and not done_p.is_file():\n"
+        "    try:\n"
+        "        old_pid = int(pid_p.read_text(encoding='utf-8').strip())\n"
+        "        os.kill(old_pid, 0)\n"
+        f"        cmdline_p = Path(f'/proc/{{old_pid}}/cmdline')\n"
+        f"        if not cmdline_p.is_file() or {remote_wrapper_abs!r} in cmdline_p.read_bytes().decode('utf-8', 'ignore'):\n"
+        "            print(f'OE_LAUNCHED:{old_pid}', flush=True)\n"
+        "            sys.exit(0)\n"
+        "    except Exception:\n"
+        "        pass\n"
         "wrapper = (\n"
         "    'import subprocess, sys\\n'\n"
         "    'from pathlib import Path\\n'\n"
@@ -2099,7 +2144,7 @@ def _exec_detached_and_stream(
         ")\n"
         f"Path({remote_wrapper_abs!r}).write_text(wrapper, encoding='utf-8')\n"
         f"Path({remote_log_abs!r}).write_bytes(b'')\n"
-        f"Path({remote_done_abs!r}).unlink(missing_ok=True)\n"
+        "done_p.unlink(missing_ok=True)\n"
         "proc = subprocess.Popen(\n"
         f"    [sys.executable, '-u', {remote_wrapper_abs!r}],\n"
         "    start_new_session=True,\n"
@@ -2107,27 +2152,35 @@ def _exec_detached_and_stream(
         "    stdout=subprocess.DEVNULL,\n"
         "    stderr=subprocess.DEVNULL,\n"
         ")\n"
-        f"Path({remote_pid_abs!r}).write_text(str(proc.pid), encoding='utf-8')\n"
+        "pid_p.write_text(str(proc.pid), encoding='utf-8')\n"
         "print(f'OE_LAUNCHED:{proc.pid}', flush=True)\n"
     )
     with tempfile.TemporaryDirectory(prefix='oe-cloud-poll-') as tmp:
         tmp_dir = Path(tmp)
         launch_py = tmp_dir / 'launch.py'
         launch_py.write_text(launch_code, encoding='utf-8')
-        colab_sr._run_colab(
+        _run_colab_with_retry(
             colab_cli,
             ['exec', '-s', session_name, '--timeout', '60', '-f', str(launch_py)],
             env=env,
             timeout=90,
+            attempts=2,
+            label='colab launch',
         )
 
         cursor = 0
         consec_err = 0
         tail_buf = []
-        deadline = time.monotonic() + float(timeout)
+        t_start = time.monotonic()
+        deadline = t_start + float(timeout)
         poll_py = tmp_dir / 'poll.py'
         while time.monotonic() < deadline:
-            time.sleep(float(poll_interval))
+            if poll_interval is not None:
+                sleep_sec = float(poll_interval)
+            else:
+                elapsed = time.monotonic() - t_start
+                sleep_sec = 2.0 if elapsed < 30.0 else (4.0 if elapsed < 120.0 else 8.0)
+            time.sleep(sleep_sec)
             poll_code = (
                 "import json, os\n"
                 "from pathlib import Path\n"
@@ -2321,6 +2374,7 @@ def run_cloud_batch(
                 'commercial_safe': t['commercial_safe'],
                 'input': t['input'],
                 'input_from_task': t['input_from_task'],
+                'keep_intermediate': bool(t.get('keep_intermediate', False)),
                 'extra_inputs': t.get('extra_inputs') or {},
             }
             for t in normalized
@@ -2488,7 +2542,14 @@ def run_cloud_batch(
             auth_json = tmp_dir / 'oe_drive_auth.json'
             auth_json.write_text(json.dumps(oauth_payload, ensure_ascii=False), encoding='utf-8')
             _log_progress('uploading Drive OAuth credentials (official Drive REST API, zero rclone on Colab)...')
-            colab_sr._run_colab(colab_cli, ['upload', '-s', session_name, str(auth_json), 'content/oe_drive_auth.json'], env=env, timeout=120)
+            _run_colab_with_retry(
+                colab_cli,
+                ['upload', '-s', session_name, str(auth_json), 'content/oe_drive_auth.json'],
+                env=env,
+                timeout=120,
+                attempts=3,
+                label='colab upload auth',
+            )
             batch_py = tmp_dir / 'batch_task.py'
             batch_py.write_text(remote_script, encoding='utf-8')
             _log_progress(f'starting detached batch worker ({len(normalized)} task(s), timeout={timeout}s)...')
@@ -2510,7 +2571,15 @@ def run_cloud_batch(
         else:
             _log_progress(f'stopping Colab session {session_name}...')
             try:
-                colab_sr._run_colab(colab_cli, ['stop', '-s', session_name], env=env, timeout=60, allow_exit_codes=(0, 1, 2))
+                _run_colab_with_retry(
+                    colab_cli,
+                    ['stop', '-s', session_name],
+                    env=env,
+                    timeout=60,
+                    attempts=3,
+                    allow_exit_codes=(0, 1, 2),
+                    label='colab stop',
+                )
             finally:
                 colab_sr._run_colab(colab_cli, ['sessions'], env=env, timeout=30, allow_exit_codes=(0, 1))
 
@@ -2518,6 +2587,7 @@ def run_cloud_batch(
     rclone_pull = subprocess.run(
         [
             str(rclone_cli), 'copy', f'{remote_name}:OpenEditCloud/{remote_scratch}/out', str(out_path),
+            '--transfers', '4', '--multi-thread-streams', '4', '--multi-thread-cutoff', '16M', '--size-only',
             '--retries', '8', '--low-level-retries', '15', '--retries-sleep', '2s',
             '--contimeout', '20s', '--timeout', '60s',
         ],

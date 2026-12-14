@@ -946,6 +946,292 @@ class CloudRuntimeTests(unittest.TestCase):
             ast.parse(script_src)
             self.assertIn('def _fetch_striped_input(', script_src)
 
+    def _exec_remote_helpers_prefix(self):
+        from types import SimpleNamespace
+        helpers = cloud_tasks._REMOTE_HELPERS
+        cut = helpers.index('\ndef _encode_pngs_to_prores_alpha(')
+        prefix = helpers[:cut].replace("_drive = _DriveV3('/content/oe_drive_auth.json')", '_drive = None')
+        fake_torch = SimpleNamespace(
+            cuda=SimpleNamespace(
+                is_available=lambda: True,
+                get_device_name=lambda _idx=0: 'Tesla T4',
+                get_device_properties=lambda _idx=0: SimpleNamespace(total_memory=16 * (1024 ** 3)),
+            ),
+            __version__='2.5.1+cu124',
+        )
+        ns = {
+            '__builtins__': __builtins__,
+            'MODELS_CACHE_MODE': 'auto',
+            'REMOTE_SCRATCH': 'scratch/test',
+        }
+        with patch.dict(sys.modules, {'torch': fake_torch}):
+            exec(prefix, ns)
+        return ns
+
+    def test_p0_p1_p2_helpers_range_uv_hf_transfer_and_nvenc(self):
+        import io, os
+        from types import SimpleNamespace
+
+        ns = self._exec_remote_helpers_prefix()
+        DriveV3 = ns['_DriveV3']
+
+        # Instantiate _DriveV3 without network calls by stubbing _refresh
+        with tempfile.TemporaryDirectory(prefix='oe-p0-test-') as tmp:
+            root = Path(tmp)
+            auth = root / 'auth.json'
+            auth.write_text(json.dumps({
+                'client_id': 'cid', 'client_secret': 'csec', 'refresh_token': 'rtok',
+            }), encoding='utf-8')
+            with patch.object(DriveV3, '_refresh', lambda self, prev_token=None: setattr(self, 'access_token', 'tok') or setattr(self, 'expires_at', 999999999.0)):
+                drv = DriveV3(str(auth))
+            self.assertFalse(auth.exists())
+
+            # Parallel HTTP 206 Range download over a 65 MB synthetic payload
+            payload = (b'OPENEDIT01234567' * ((65 * 1024 * 1024) // 16))
+            total_sz = len(payload)
+            seen_ranges = []
+
+            class _FakeResp:
+                def __init__(self, status_code, body=b'', json_data=None):
+                    self.status_code = status_code
+                    self.ok = 200 <= status_code < 300
+                    self._body = body
+                    self._json = json_data
+                    self.text = ''
+                    self.headers = {}
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def iter_content(self, chunk_size=1048576):
+                    bio = io.BytesIO(self._body)
+                    while True:
+                        blk = bio.read(chunk_size)
+                        if not blk:
+                            break
+                        yield blk
+
+                def json(self):
+                    return self._json
+
+            def _fake_get(url, headers=None, params=None, stream=False, timeout=None):
+                rng = (headers or {}).get('Range')
+                if rng and rng.startswith('bytes='):
+                    s, e = rng[6:].split('-')
+                    seen_ranges.append((int(s), int(e)))
+                    return _FakeResp(206, payload[int(s):int(e) + 1])
+                return _FakeResp(200, payload)
+
+            dst_range = root / 'model.safetensors'
+            with patch.object(drv.session, 'get', side_effect=_fake_get):
+                drv._download_item_to('fid-1', 'model.safetensors', total_sz, dst_range, range_workers=4)
+            self.assertGreaterEqual(len(seen_ranges), 2)
+            self.assertEqual(dst_range.stat().st_size, total_sz)
+            self.assertEqual(dst_range.read_bytes()[:64], payload[:64])
+            self.assertEqual(dst_range.read_bytes()[-64:], payload[-64:])
+
+            # Fallback to single stream when server ignores Range (returns 200)
+            dst_fallback = root / 'fallback.safetensors'
+            with patch.object(drv.session, 'get', side_effect=lambda *a, **kw: _FakeResp(200, payload)):
+                drv._download_item_to('fid-2', 'fallback.safetensors', total_sz, dst_fallback, range_workers=4)
+            self.assertEqual(dst_fallback.stat().st_size, total_sz)
+
+            # upload_dir respects skip_exts for P3 intermediate video skip
+            up_dir = root / 'up'
+            up_dir.mkdir()
+            (up_dir / 'upscaled.mp4').write_bytes(b'video')
+            (up_dir / 'preview_mid.png').write_bytes(b'png')
+            (up_dir / 'cloud_report.json').write_text('{}', encoding='utf-8')
+            uploaded_names = []
+            with patch.object(drv, 'ensure_folder', return_value='fld-1'), \
+                 patch.object(drv, 'upload_file', side_effect=lambda lp, *_a, **_kw: uploaded_names.append(Path(lp).name)):
+                drv.upload_dir(up_dir, 'scratch/x/out/sr1', skip_exts={'.mp4', '.mov'})
+            self.assertEqual(sorted(uploaded_names), ['cloud_report.json', 'preview_mid.png'])
+
+        # P0: _enable_hf_transfer never sets env var when hf_transfer cannot be imported
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('HF_HUB_ENABLE_HF_TRANSFER', None)
+            os.environ.pop('OPENEDIT_DISABLE_HF_TRANSFER', None)
+            with patch.object(ns['importlib'].util, 'find_spec', return_value=None), \
+                 patch.object(ns['subprocess'], 'run', return_value=SimpleNamespace(returncode=1, stdout='', stderr='no net')):
+                self.assertFalse(ns['_enable_hf_transfer']())
+            self.assertNotIn('HF_HUB_ENABLE_HF_TRANSFER', os.environ)
+            with patch.object(ns['importlib'].util, 'find_spec', return_value=object()):
+                self.assertTrue(ns['_enable_hf_transfer']())
+            self.assertEqual(os.environ.get('HF_HUB_ENABLE_HF_TRANSFER'), '1')
+            os.environ.pop('HF_HUB_ENABLE_HF_TRANSFER', None)
+
+        # P1: _pip_install prefers `uv pip install --system` and falls back to `pip install`
+        ns['_UV_BIN'] = '/usr/local/bin/uv'
+        calls = []
+        def _fake_pip_subproc(cmd, **_kw):
+            calls.append(cmd)
+            if 'uv' in cmd[0]:
+                return SimpleNamespace(returncode=1, stdout='', stderr='uv error')
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        with patch.object(ns['Path'], 'is_file', return_value=True), \
+             patch.object(ns['subprocess'], 'run', side_effect=_fake_pip_subproc):
+            ns['_pip_install']('transformers', 'spandrel')
+        self.assertIn('--system', calls[0])
+        self.assertIn('transformers>=4.56.0,<4.58.0', calls[0])
+        self.assertEqual(calls[1][1:3], ['-m', 'pip'])
+
+        # P2: _h264_encode_args chooses NVENC <=4096 when probe succeeds, and libx264 >4096 or without NVENC
+        ns['_NVENC_AVAILABLE'] = None
+        with patch.object(ns['subprocess'], 'run', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')):
+            self.assertTrue(ns['_has_h264_nvenc']())
+        self.assertEqual(ns['_h264_encode_args'](crf=16, width=1920, height=1080)[1], 'h264_nvenc')
+        self.assertEqual(ns['_h264_encode_args'](crf=16, width=4320, height=2160)[1], 'libx264')
+        ns['_NVENC_AVAILABLE'] = False
+        self.assertEqual(ns['_h264_encode_args'](crf=16, width=1920, height=1080)[1], 'libx264')
+
+    def test_p3_chained_intermediate_skip_adaptive_polling_and_rclone_multithread(self):
+        from types import SimpleNamespace
+
+        # 1. Schema preserves keep_intermediate, compiled script skips & salvages intermediate video
+        sr_spec = cloud_tasks.validate_task_spec({'id': 'sr1', 'task': 'sr-upscale', 'input': 'clip.mp4'})
+        rf_spec = cloud_tasks.validate_task_spec({'id': 'rf1', 'task': 'rife-vfi', 'input_from_task': 'sr1'})
+        tr_spec = cloud_tasks.validate_task_spec({'id': 'tr1', 'task': 'transcribe', 'input': 'clip.mp4'})
+        self.assertFalse(sr_spec['keep_intermediate'])
+        sr_keep = cloud_tasks.validate_task_spec({'id': 'srk', 'task': 'sr-upscale', 'input': 'clip.mp4', 'keep_intermediate': True})
+        self.assertTrue(sr_keep['keep_intermediate'])
+
+        script = cloud_tasks.build_batch_remote_script('gdrive', 'scratch/p3', [sr_spec, rf_spec, tr_spec])
+        ast.parse(script)
+        self.assertIn('_consumed_upstream', script)
+        self.assertIn('skip_exts=_INTERMEDIATE_VIDEO_EXTS', script)
+        self.assertIn('salvage-uploading', script)
+        self.assertIn("wx_env.pop('HF_HUB_ENABLE_HF_TRANSFER', None)", script)
+        self.assertIn('site_packages.tar', script)
+        self.assertIn('wx_models.tar', script)
+        self.assertIn("with torch.autocast('cuda', dtype=torch.float16):", script)
+        self.assertIn('_start_async_raw_pipe', script)
+        # No hardcoded bare libx264 inside task handlers anymore (only inside _h264_encode_args helper)
+        self.assertEqual(script.count("'-c:v', 'libx264'"), 1)
+
+        # 2. Adaptive polling intervals (2s -> 4s -> 8s) when poll_interval=None
+        with tempfile.TemporaryDirectory(prefix='oe-poll-adapt-') as tmp:
+            sp = Path(tmp) / 'batch.py'
+            sp.write_text('print(1)\n', encoding='utf-8')
+            sleeps = []
+            ticks = iter([0.0, 5.0, 5.0, 45.0, 45.0, 130.0, 130.0])  # t_start, (cond, elapsed) x3
+
+            def _fake_colab(_cli, args, **_kw):
+                if args[0] == 'upload':
+                    return SimpleNamespace(returncode=0, stdout='', stderr='')
+                ef = Path(args[args.index('-f') + 1])
+                if ef.name == 'launch.py':
+                    return SimpleNamespace(returncode=0, stdout='OE_LAUNCHED:1\n', stderr='')
+                done = len(sleeps) >= 3
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout='OE_POLL:' + json.dumps({'next': 0, 'chunk': '', 'done': done, 'rc': 0, 'alive': True}) + '\n',
+                    stderr='',
+                )
+
+            with patch.object(cloud_runtime.colab_sr, '_run_colab', side_effect=_fake_colab), \
+                 patch.object(cloud_runtime.time, 'monotonic', side_effect=lambda: next(ticks, 150.0)), \
+                 patch.object(cloud_runtime.time, 'sleep', side_effect=lambda s: sleeps.append(s)):
+                cloud_runtime._exec_detached_and_stream(
+                    Path('colab.exe'), 'oe-work', sp, env={}, timeout=600, batch_id='adapt',
+                )
+            self.assertEqual(sleeps, [2.0, 4.0, 8.0])
+
+        # 3. rclone output pull uses --transfers 4 --multi-thread-streams 4 --multi-thread-cutoff 16M --size-only
+        with tempfile.TemporaryDirectory(prefix='oe-pull-mt-') as tmp:
+            root = Path(tmp)
+            eng = root / 'engine'
+            eng.mkdir()
+            extensions.save_settings(engine_dir=eng, compute_mode='cloud_thin', cloud_profile='l4-24g')
+            clip = root / 'clip.mp4'
+            clip.write_bytes(b'clip-bytes')
+            rclone_cmds = []
+            layer1 = {
+                'ready': True, 'colab_cli': 'colab.exe', 'rclone_cli': 'rclone.exe',
+                'rclone_remote': {'remote_name': 'gdrive', 'config_path': str(root / 'rclone.conf')},
+                'drive_workspace': {'path': None},
+            }
+            fake_oauth = {'client_id': 'cid', 'client_secret': 'csec', 'refresh_token': 'rtok'}
+
+            def _rec_sub(cmd, **_kw):
+                rclone_cmds.append(cmd)
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            with patch.object(cloud_runtime, 'probe_layer1', return_value=layer1), \
+                 patch.object(cloud_runtime, '_extract_drive_oauth_payload', return_value=fake_oauth), \
+                 patch.object(cloud_runtime, '_allocate_gpu_session', return_value='L4'), \
+                 patch.object(cloud_runtime, '_stage_to_drive', return_value='gdrive:OpenEditCloud/inputs/x/clip.mp4'), \
+                 patch.object(cloud_runtime, '_exec_detached_and_stream', return_value={'cursor': 0, 'rc': 0}), \
+                 patch.object(cloud_runtime.colab_sr, '_run_colab', return_value=SimpleNamespace(returncode=0, stdout='Usage rate: 0.0/hr\nActive assignments: 0\n', stderr='')), \
+                 patch.object(cloud_runtime.subprocess, 'run', side_effect=_rec_sub):
+                cloud_runtime.run_cloud_batch(
+                    [{'id': 'r1', 'task': 'rife-vfi', 'input': str(clip)}],
+                    out_dir=root / 'out',
+                    engine_dir=eng,
+                    ephemeral=True,
+                )
+            pull_cmd = [c for c in rclone_cmds if len(c) > 2 and c[1] == 'copy' and '/out' in c[2]][0]
+            self.assertIn('--multi-thread-streams', pull_cmd)
+            self.assertIn('--multi-thread-cutoff', pull_cmd)
+            self.assertIn('--transfers', pull_cmd)
+            self.assertIn('--size-only', pull_cmd)
+
+    def test_colab_upload_launch_and_stop_retry_on_proxy_blip(self):
+        from types import SimpleNamespace
+        import subprocess as _subproc
+
+        attempts = {'count': 0}
+
+        def _flaky_colab(_cli, _args, **_kw):
+            attempts['count'] += 1
+            if attempts['count'] == 1:
+                raise ValueError('ProxyError: RemoteDisconnected')
+            if attempts['count'] == 2:
+                raise _subproc.TimeoutExpired('colab.exe', 90)
+            return SimpleNamespace(returncode=0, stdout='ok', stderr='')
+
+        with patch.object(cloud_runtime.colab_sr, '_run_colab', side_effect=_flaky_colab), \
+             patch.object(cloud_runtime.time, 'sleep'):
+            res = cloud_runtime._run_colab_with_retry(
+                Path('colab.exe'), ['upload', '-s', 's1'], env={}, timeout=60, attempts=3, label='test',
+            )
+        self.assertEqual(res.stdout, 'ok')
+        self.assertEqual(attempts['count'], 3)
+
+        # Verify _exec_detached_and_stream emits idempotent PID guard in launch.py
+        with tempfile.TemporaryDirectory(prefix='oe-launch-idem-') as tmp:
+            sp = Path(tmp) / 'task.py'
+            sp.write_text('print(1)\n', encoding='utf-8')
+            launch_srcs = []
+
+            def _rec_colab(_cli, args, **_kw):
+                if args[0] == 'upload':
+                    return SimpleNamespace(returncode=0, stdout='', stderr='')
+                ef = Path(args[args.index('-f') + 1])
+                src = ef.read_text(encoding='utf-8')
+                ast.parse(src)
+                if ef.name == 'launch.py':
+                    launch_srcs.append(src)
+                    return SimpleNamespace(returncode=0, stdout='OE_LAUNCHED:42\n', stderr='')
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout='OE_POLL:' + json.dumps({'next': 0, 'chunk': '', 'done': True, 'rc': 0, 'alive': True}) + '\n',
+                    stderr='',
+                )
+
+            with patch.object(cloud_runtime.colab_sr, '_run_colab', side_effect=_rec_colab), \
+                 patch.object(cloud_runtime.time, 'sleep'):
+                cloud_runtime._exec_detached_and_stream(
+                    Path('colab.exe'), 'oe-work', sp, env={}, timeout=60, poll_interval=0.01, batch_id='idem',
+                )
+            self.assertEqual(len(launch_srcs), 1)
+            self.assertIn('os.kill(old_pid, 0)', launch_srcs[0])
+            self.assertIn('if pid_p.is_file() and not done_p.is_file():', launch_srcs[0])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -309,12 +309,14 @@ def validate_task_spec(raw_spec, *, idx=0, commercial_only=True, require_inputs=
         'input': str(input_path) if input_path else None,
         'input_filename': raw_spec.get('input_filename'),
         'input_from_task': str(input_from_task).strip() if input_from_task else None,
+        'keep_intermediate': bool(raw_spec.get('keep_intermediate') or params.get('keep_intermediate', False)),
         'extra_inputs': extra_inputs,
         'params': params,
     }
 
 
-_REMOTE_HELPERS = r"""import gc, inspect, json, math, os, shutil, subprocess, sys, tarfile, time, requests
+_REMOTE_HELPERS = r"""import gc, importlib.util, inspect, json, math, os, queue, shutil, subprocess, sys, tarfile, threading, time, requests
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 os.environ['HF_HUB_DISABLE_XET'] = '1'
@@ -331,6 +333,10 @@ gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU'
 vram_gb = round((torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)), 2) if torch.cuda.is_available() else 0.0
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 print(f'[openedit-cloud] device={device} gpu={gpu_name} vram_gb={vram_gb} torch={torch.__version__}', flush=True)
+
+
+class _RangeUnsupportedError(Exception):
+    pass
 
 
 class _DriveV3:
@@ -354,42 +360,56 @@ class _DriveV3:
         self.access_token = None
         self.expires_at = 0.0
         self.session = requests.Session()
+        _adapter = requests.adapters.HTTPAdapter(pool_connections=16, pool_maxsize=16)
+        self.session.mount('https://', _adapter)
+        self.session.mount('http://', _adapter)
+        self._auth_lock = threading.Lock()
+        self._folder_lock = threading.Lock()
         self._folder_cache = {}
         self._refresh()
 
-    def _refresh(self):
-        last_exc = None
-        for attempt in range(4):
-            try:
-                resp = self.session.post(
-                    'https://oauth2.googleapis.com/token',
-                    data={
-                        'client_id': self.client_id,
-                        'client_secret': self.client_secret,
-                        'refresh_token': self.refresh_token,
-                        'grant_type': 'refresh_token',
-                    },
-                    timeout=(15, 30),
-                )
-                if resp.ok:
-                    tok = resp.json()
-                    self.access_token = tok['access_token']
-                    self.expires_at = time.monotonic() + float(tok.get('expires_in') or 3500)
-                    return
-                if resp.status_code not in self._RETRY_STATUSES or attempt == 3:
-                    raise RuntimeError(f'Google OAuth refresh failed ({resp.status_code}): {resp.text[:400]}')
-                last_exc = RuntimeError(f'OAuth HTTP {resp.status_code}')
-            except requests.RequestException as exc:
-                last_exc = exc
-                if attempt == 3:
-                    raise RuntimeError(f'Google OAuth refresh network error: {exc}') from exc
-            time.sleep(min(12.0, 2.0 ** attempt))
-        raise RuntimeError(f'Google OAuth refresh failed: {last_exc}')
+    def _refresh(self, prev_token=None):
+        with self._auth_lock:
+            if (
+                prev_token is not None
+                and self.access_token
+                and self.access_token != prev_token
+                and (self.expires_at - time.monotonic()) >= 120
+            ):
+                return
+            last_exc = None
+            for attempt in range(4):
+                try:
+                    resp = self.session.post(
+                        'https://oauth2.googleapis.com/token',
+                        data={
+                            'client_id': self.client_id,
+                            'client_secret': self.client_secret,
+                            'refresh_token': self.refresh_token,
+                            'grant_type': 'refresh_token',
+                        },
+                        timeout=(15, 30),
+                    )
+                    if resp.ok:
+                        tok = resp.json()
+                        self.access_token = tok['access_token']
+                        self.expires_at = time.monotonic() + float(tok.get('expires_in') or 3500)
+                        return
+                    if resp.status_code not in self._RETRY_STATUSES or attempt == 3:
+                        raise RuntimeError(f'Google OAuth refresh failed ({resp.status_code}): {resp.text[:400]}')
+                    last_exc = RuntimeError(f'OAuth HTTP {resp.status_code}')
+                except requests.RequestException as exc:
+                    last_exc = exc
+                    if attempt == 3:
+                        raise RuntimeError(f'Google OAuth refresh network error: {exc}') from exc
+                time.sleep(min(12.0, 2.0 ** attempt))
+            raise RuntimeError(f'Google OAuth refresh failed: {last_exc}')
 
     def _headers(self, extra=None):
         if not self.access_token or (self.expires_at - time.monotonic()) < 120:
             self._refresh()
-        hdrs = {'Authorization': f'Bearer {self.access_token}'}
+        tok = self.access_token
+        hdrs = {'Authorization': f'Bearer {tok}'}
         if extra:
             hdrs.update(extra)
         return hdrs
@@ -399,12 +419,13 @@ class _DriveV3:
         last_err = None
         for attempt in range(attempts):
             try:
+                cur_tok = self.access_token
                 resp = self.session.request(
                     method, url, headers=self._headers(extra_headers), timeout=timeout, **kwargs,
                 )
                 if resp.status_code == 401 and not refreshed:
                     refreshed = True
-                    self._refresh()
+                    self._refresh(prev_token=cur_tok)
                     continue
                 if resp.ok or resp.status_code not in self._RETRY_STATUSES or attempt == attempts - 1:
                     return resp
@@ -444,48 +465,50 @@ class _DriveV3:
 
     def resolve_folder(self, rel_path):
         segs = ['OpenEditCloud', *[s for s in str(rel_path).replace('\\', '/').split('/') if s]]
-        cur_id = 'root'
-        acc = []
-        for seg in segs:
-            acc.append(seg)
-            key = '/'.join(acc)
-            if key in self._folder_cache:
-                cur_id = self._folder_cache[key]
-                continue
-            hit = self.find_child(cur_id, seg, self._FOLDER_MIME)
-            if not hit:
-                return None
-            cur_id = hit['id']
-            self._folder_cache[key] = cur_id
-        return cur_id
+        with self._folder_lock:
+            cur_id = 'root'
+            acc = []
+            for seg in segs:
+                acc.append(seg)
+                key = '/'.join(acc)
+                if key in self._folder_cache:
+                    cur_id = self._folder_cache[key]
+                    continue
+                hit = self.find_child(cur_id, seg, self._FOLDER_MIME)
+                if not hit:
+                    return None
+                cur_id = hit['id']
+                self._folder_cache[key] = cur_id
+            return cur_id
 
     def ensure_folder(self, rel_path):
         segs = ['OpenEditCloud', *[s for s in str(rel_path).replace('\\', '/').split('/') if s]]
-        cur_id = 'root'
-        acc = []
-        for seg in segs:
-            acc.append(seg)
-            key = '/'.join(acc)
-            if key in self._folder_cache:
-                cur_id = self._folder_cache[key]
-                continue
-            hit = self.find_child(cur_id, seg, self._FOLDER_MIME)
-            if hit:
-                cur_id = hit['id']
-            else:
-                created = self._request_with_retry(
-                    'POST',
-                    'https://www.googleapis.com/drive/v3/files',
-                    extra_headers={'Content-Type': 'application/json; charset=UTF-8'},
-                    params={'supportsAllDrives': 'true', 'fields': 'id,name'},
-                    json={'name': seg, 'mimeType': self._FOLDER_MIME, 'parents': [cur_id]},
-                    timeout=(20, 30),
-                )
-                if not created.ok:
-                    raise RuntimeError(f'Drive folder create failed ({created.status_code}): {created.text[:400]}')
-                cur_id = created.json()['id']
-            self._folder_cache[key] = cur_id
-        return cur_id
+        with self._folder_lock:
+            cur_id = 'root'
+            acc = []
+            for seg in segs:
+                acc.append(seg)
+                key = '/'.join(acc)
+                if key in self._folder_cache:
+                    cur_id = self._folder_cache[key]
+                    continue
+                hit = self.find_child(cur_id, seg, self._FOLDER_MIME)
+                if hit:
+                    cur_id = hit['id']
+                else:
+                    created = self._request_with_retry(
+                        'POST',
+                        'https://www.googleapis.com/drive/v3/files',
+                        extra_headers={'Content-Type': 'application/json; charset=UTF-8'},
+                        params={'supportsAllDrives': 'true', 'fields': 'id,name'},
+                        json={'name': seg, 'mimeType': self._FOLDER_MIME, 'parents': [cur_id]},
+                        timeout=(20, 30),
+                    )
+                    if not created.ok:
+                        raise RuntimeError(f'Drive folder create failed ({created.status_code}): {created.text[:400]}')
+                    cur_id = created.json()['id']
+                self._folder_cache[key] = cur_id
+            return cur_id
 
     def _list_children(self, folder_id):
         out = []
@@ -511,13 +534,14 @@ class _DriveV3:
                 break
         return out
 
-    def _download_item_to(self, file_id, name, total_sz, dst):
+    def _download_item_single(self, file_id, name, total_sz, dst):
         part = dst.with_name(f'.{dst.name}.part')
         dst.parent.mkdir(parents=True, exist_ok=True)
         for attempt in range(4):
             try:
                 done_bytes = 0
                 next_log = 64 * 1024 * 1024
+                cur_tok = self.access_token
                 with self.session.get(
                     f'https://www.googleapis.com/drive/v3/files/{file_id}',
                     headers=self._headers(),
@@ -526,7 +550,7 @@ class _DriveV3:
                     timeout=(30, 300),
                 ) as resp:
                     if resp.status_code == 401 and attempt == 0:
-                        self._refresh()
+                        self._refresh(prev_token=cur_tok)
                         continue
                     if not resp.ok:
                         if resp.status_code in self._RETRY_STATUSES and attempt < 3:
@@ -556,6 +580,106 @@ class _DriveV3:
                 time.sleep(min(15.0, 2.0 ** attempt))
         return dst
 
+    def _download_item_to(self, file_id, name, total_sz, dst, *, range_workers=4):
+        if not (total_sz >= 64 * 1024 * 1024 and int(range_workers) > 1):
+            return self._download_item_single(file_id, name, total_sz, dst)
+        n_parts = min(int(range_workers), max(2, int(total_sz // (32 * 1024 * 1024))))
+        part = dst.with_name(f'.{dst.name}.part')
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with open(part, 'wb') as fh:
+            fh.truncate(total_sz)
+        span = total_sz // n_parts
+        ranges = []
+        for idx in range(n_parts):
+            r_start = idx * span
+            r_end = (total_sz - 1) if idx == n_parts - 1 else ((idx + 1) * span - 1)
+            ranges.append((r_start, r_end))
+        prog_lock = threading.Lock()
+        done = [0]
+        next_log = [256 * 1024 * 1024]
+        t0 = time.monotonic()
+
+        def _fetch_range(r_start, r_end):
+            expected = r_end - r_start + 1
+            for attempt in range(4):
+                got = 0
+                try:
+                    cur_tok = self.access_token
+                    with self.session.get(
+                        f'https://www.googleapis.com/drive/v3/files/{file_id}',
+                        headers=self._headers({'Range': f'bytes={r_start}-{r_end}'}),
+                        params={'alt': 'media', 'supportsAllDrives': 'true'},
+                        stream=True,
+                        timeout=(30, 300),
+                    ) as resp:
+                        if resp.status_code == 401 and attempt == 0:
+                            self._refresh(prev_token=cur_tok)
+                            continue
+                        if resp.status_code == 200:
+                            raise _RangeUnsupportedError()
+                        if resp.status_code != 206:
+                            if resp.status_code in self._RETRY_STATUSES and attempt < 3:
+                                time.sleep(min(15.0, 2.0 ** attempt))
+                                continue
+                            raise RuntimeError(f'Drive range download failed for {name} ({resp.status_code}): {resp.text[:400]}')
+                        with open(part, 'r+b') as fh:
+                            fh.seek(r_start)
+                            for chunk in resp.iter_content(chunk_size=2 * 1024 * 1024):
+                                if not chunk:
+                                    continue
+                                remain = expected - got
+                                if remain <= 0:
+                                    break
+                                if len(chunk) > remain:
+                                    chunk = chunk[:remain]
+                                fh.write(chunk)
+                                got += len(chunk)
+                                with prog_lock:
+                                    done[0] += len(chunk)
+                                    if total_sz >= 128 * 1024 * 1024 and done[0] >= next_log[0]:
+                                        print(
+                                            f'[openedit-cloud] drive range download {name}: '
+                                            f'{done[0] / (1024*1024):.1f}/{total_sz / (1024*1024):.1f} MB ({n_parts}x)',
+                                            flush=True,
+                                        )
+                                        next_log[0] += 256 * 1024 * 1024
+                    if got == expected:
+                        return got
+                    if attempt == 3:
+                        raise RuntimeError(f'Drive range incomplete for {name} ({r_start}-{r_end}): {got}/{expected}')
+                    with prog_lock:
+                        done[0] = max(0, done[0] - got)
+                    time.sleep(min(15.0, 2.0 ** attempt))
+                except _RangeUnsupportedError:
+                    raise
+                except requests.RequestException as exc:
+                    if got:
+                        with prog_lock:
+                            done[0] = max(0, done[0] - got)
+                    if attempt == 3:
+                        raise RuntimeError(f'Drive range download failed for {name}: {exc}') from exc
+                    time.sleep(min(15.0, 2.0 ** attempt))
+            return 0
+
+        try:
+            with ThreadPoolExecutor(max_workers=n_parts) as pool:
+                futs = [pool.submit(_fetch_range, s, e) for s, e in ranges]
+                for f in futs:
+                    f.result()
+            if not part.is_file() or part.stat().st_size != total_sz:
+                raise RuntimeError(f'Drive range size mismatch for {name}: {part.stat().st_size if part.is_file() else -1}/{total_sz}')
+            os.replace(part, dst)
+            dt = max(0.01, time.monotonic() - t0)
+            mbps = (total_sz / (1024 * 1024)) / dt
+            print(f'[openedit-cloud] drive range download {name}: {total_sz / (1024*1024):.1f} MB in {dt:.1f}s ({mbps:.1f} MB/s, {n_parts}x)', flush=True)
+            return dst
+        except _RangeUnsupportedError:
+            part.unlink(missing_ok=True)
+            return self._download_item_single(file_id, name, total_sz, dst)
+        except Exception:
+            part.unlink(missing_ok=True)
+            raise
+
     def download_dir(self, remote_rel_path, local_dir, *, skip_if_same_size=False):
         folder_id = self.resolve_folder(remote_rel_path)
         if not folder_id:
@@ -575,20 +699,45 @@ class _DriveV3:
         total_sz = int(hit.get('size') or 0)
         if skip_if_same_size and dst.is_file() and total_sz > 0 and dst.stat().st_size == total_sz:
             return True
-        self._download_item_to(hit['id'], fname, total_sz, dst)
+        self._download_item_to(hit['id'], fname, total_sz, dst, range_workers=6)
         return True
 
-    def _download_folder_id(self, folder_id, local_dir, *, skip_if_same_size=False):
+    def _collect_folder_files(self, folder_id, local_dir, *, skip_if_same_size=False):
         local_dir.mkdir(parents=True, exist_ok=True)
+        files = []
         for item in self._list_children(folder_id):
             if item.get('mimeType') == self._FOLDER_MIME:
-                self._download_folder_id(item['id'], local_dir / item['name'], skip_if_same_size=skip_if_same_size)
+                files.extend(self._collect_folder_files(item['id'], local_dir / item['name'], skip_if_same_size=skip_if_same_size))
             elif not str(item.get('mimeType') or '').startswith('application/vnd.google-apps.'):
                 dst = local_dir / item['name']
                 total_sz = int(item.get('size') or 0)
                 if skip_if_same_size and dst.is_file() and total_sz > 0 and dst.stat().st_size == total_sz:
                     continue
-                self._download_item_to(item['id'], item['name'], total_sz, dst)
+                files.append((item['id'], item['name'], total_sz, dst))
+        return files
+
+    def _download_folder_id(self, folder_id, local_dir, *, skip_if_same_size=False):
+        files = self._collect_folder_files(folder_id, Path(local_dir), skip_if_same_size=skip_if_same_size)
+        if not files:
+            return
+        small = [f for f in files if f[2] < 64 * 1024 * 1024]
+        large = [f for f in files if f[2] >= 64 * 1024 * 1024]
+        if small:
+            with ThreadPoolExecutor(max_workers=min(6, len(small))) as pool:
+                futs = [pool.submit(self._download_item_to, fid, nm, sz, dst, range_workers=1) for fid, nm, sz, dst in small]
+                for f in futs:
+                    f.result()
+        if large:
+            if len(large) == 1:
+                file_workers, r_workers = 1, 6
+            elif len(large) == 2:
+                file_workers, r_workers = 2, 4
+            else:
+                file_workers, r_workers = 4, 2
+            with ThreadPoolExecutor(max_workers=file_workers) as pool:
+                futs = [pool.submit(self._download_item_to, fid, nm, sz, dst, range_workers=r_workers) for fid, nm, sz, dst in large]
+                for f in futs:
+                    f.result()
 
     def _query_resumable_offset(self, upload_url, total_size):
         resp = self.session.put(
@@ -728,16 +877,36 @@ class _DriveV3:
                     next_log += 64 * 1024 * 1024
         return {'name': p.name}
 
-    def upload_dir(self, local_dir, remote_dir_rel, *, skip_if_same_size=False):
+    def upload_dir(self, local_dir, remote_dir_rel, *, skip_if_same_size=False, max_workers=4, skip_exts=None):
         root_p = Path(local_dir)
-        self.ensure_folder(remote_dir_rel)
-        for entry in sorted(root_p.iterdir()):
-            if entry.name.startswith(('_tmp', '_sam2_', '_dep_', '_siglip_', '_acestep_', '_demucs_', '_asr_', '_vace_', '_sr_', '_trellis_', '_blender_', '.cache', '.locks', '.huggingface')) or entry.name.endswith(('.part', '.lock')):
-                continue
-            if entry.is_dir():
-                self.upload_dir(entry, f'{remote_dir_rel}/{entry.name}', skip_if_same_size=skip_if_same_size)
-            elif entry.is_file():
-                self.upload_file(entry, remote_dir_rel, skip_if_same_size=skip_if_same_size)
+        skip_suffixes = {s.lower() for s in (skip_exts or ())}
+        jobs = []
+        folders = set()
+
+        def _walk(cur_dir, cur_rel):
+            self.ensure_folder(cur_rel)
+            folders.add(cur_rel)
+            for entry in sorted(cur_dir.iterdir()):
+                if entry.name.startswith(('_tmp', '_sam2_', '_dep_', '_siglip_', '_acestep_', '_demucs_', '_asr_', '_vace_', '_sr_', '_trellis_', '_blender_', '.cache', '.locks', '.huggingface')) or entry.name.endswith(('.part', '.lock')):
+                    continue
+                if entry.is_dir():
+                    _walk(entry, f'{cur_rel}/{entry.name}')
+                elif entry.is_file():
+                    if skip_suffixes and entry.suffix.lower() in skip_suffixes:
+                        continue
+                    jobs.append((entry, cur_rel))
+
+        _walk(root_p, remote_dir_rel)
+        if not jobs:
+            return
+        if len(jobs) == 1 or int(max_workers) <= 1:
+            for entry, target_rel in jobs:
+                self.upload_file(entry, target_rel, skip_if_same_size=skip_if_same_size)
+            return
+        with ThreadPoolExecutor(max_workers=min(int(max_workers), len(jobs))) as pool:
+            futs = [pool.submit(self.upload_file, entry, target_rel, skip_if_same_size=skip_if_same_size) for entry, target_rel in jobs]
+            for f in futs:
+                f.result()
 
 
 _drive = _DriveV3('/content/oe_drive_auth.json')
@@ -835,11 +1004,23 @@ class _ModelCache:
         if self.mode in ('auto', 'refresh'):
             try:
                 print(f'[openedit-cloud] lazy-caching {cache_key} ({total_bytes / (1024**3):.2f} GB, {len(files)} files) to Drive...', flush=True)
+                upload_jobs = []
+                unique_dirs = set()
                 for entry in files:
                     rel_p = Path(entry['path'])
                     parent_posix = rel_p.parent.as_posix()
                     remote_sub = f'models/{cache_key}' if parent_posix in ('', '.') else f'models/{cache_key}/{parent_posix}'
-                    self.drive.upload_file(local_dir / rel_p, remote_sub, skip_if_same_size=True)
+                    unique_dirs.add(remote_sub)
+                    upload_jobs.append((local_dir / rel_p, remote_sub))
+                for d in sorted(unique_dirs):
+                    self.drive.ensure_folder(d)
+                if len(upload_jobs) == 1:
+                    self.drive.upload_file(upload_jobs[0][0], upload_jobs[0][1], skip_if_same_size=True)
+                else:
+                    with ThreadPoolExecutor(max_workers=min(4, len(upload_jobs))) as pool:
+                        futs = [pool.submit(self.drive.upload_file, lp, rs, skip_if_same_size=True) for lp, rs in upload_jobs]
+                        for f in futs:
+                            f.result()
                 self.drive.upload_file(ready_p, f'models/{cache_key}', skip_if_same_size=False)
                 status = 'hf_downloaded_and_cached'
             except Exception as exc:
@@ -879,6 +1060,7 @@ class _ModelCache:
         if hit is not None:
             print(f'[openedit-cloud] model cache hit ({cache_key}: {hit["cache_status"]})', flush=True)
             return dst, hit
+        _enable_hf_transfer()
         dst.mkdir(parents=True, exist_ok=True)
         download_fn(dst)
         info = self.publish_dir(cache_key, dst, source_repo=source_repo, only_suffixes=only_suffixes)
@@ -909,16 +1091,167 @@ class _ModelCache:
 
 _model_cache = _ModelCache(_drive, mode=MODELS_CACHE_MODE)
 
+_UV_BIN = None
+_NVENC_AVAILABLE = None
+_BATCH_MODEL_CACHE = {}
+
+def _clear_batch_model_cache():
+    _BATCH_MODEL_CACHE.clear()
+
+def _ensure_uv():
+    global _UV_BIN
+    if _UV_BIN and Path(_UV_BIN).is_file():
+        return _UV_BIN
+    cand = shutil.which('uv') or str(Path(sys.executable).parent / 'uv')
+    if cand and Path(cand).is_file():
+        _UV_BIN = cand
+        return _UV_BIN
+    proc = subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'uv'], capture_output=True, text=True)
+    if proc.returncode == 0:
+        cand = shutil.which('uv') or str(Path(sys.executable).parent / 'uv')
+        if cand and Path(cand).is_file():
+            _UV_BIN = cand
+            return _UV_BIN
+    return None
+
 def _pip_install(*pkgs):
-    norm_pkgs = ['transformers>=4.56.0,<4.58.0' if p == 'transformers' else p for p in pkgs]
-    print(f'[openedit-cloud] pip install: {" ".join(norm_pkgs)}', flush=True)
-    proc = subprocess.run(
-        [sys.executable, '-m', 'pip', 'install', '-q', '--upgrade-strategy', 'only-if-needed', *norm_pkgs],
-        capture_output=True, text=True,
-    )
+    norm_pkgs = ['transformers>=4.56.0,<4.58.0' if p == 'transformers' else str(p) for p in pkgs]
+    uv_exe = _ensure_uv()
+    if uv_exe:
+        uv_args = ['--reinstall' if p == '--force-reinstall' else p for p in norm_pkgs]
+        print(f'[openedit-cloud] uv pip install: {" ".join(norm_pkgs)}', flush=True)
+        proc = subprocess.run(
+            [uv_exe, 'pip', 'install', '--system', '--quiet', *uv_args],
+            capture_output=True, text=True,
+        )
+        if proc.returncode == 0:
+            return
+        uv_tail = ((proc.stderr or '') + '\n' + (proc.stdout or '')).strip()[-400:]
+        print(f'[openedit-cloud] uv pip install fallback to pip: {uv_tail}', flush=True)
+    else:
+        print(f'[openedit-cloud] pip install fallback: {" ".join(norm_pkgs)}', flush=True)
+    pip_cmd = [sys.executable, '-m', 'pip', 'install', '-q']
+    if '--no-deps' not in norm_pkgs:
+        pip_cmd.extend(['--upgrade-strategy', 'only-if-needed'])
+    pip_cmd.extend(norm_pkgs)
+    proc = subprocess.run(pip_cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         tail = ((proc.stderr or '') + '\n' + (proc.stdout or '')).strip()[-1200:]
         raise RuntimeError(f'pip install failed for {norm_pkgs} (exit {proc.returncode}): {tail}')
+
+def _enable_hf_transfer():
+    if os.environ.get('OPENEDIT_DISABLE_HF_TRANSFER') == '1':
+        return False
+    if importlib.util.find_spec('hf_transfer') is None:
+        try:
+            _pip_install('hf_transfer')
+        except Exception:
+            return False
+    if importlib.util.find_spec('hf_transfer') is not None:
+        os.environ['HF_HUB_ENABLE_HF_TRANSFER'] = '1'
+        return True
+    return False
+
+def _has_h264_nvenc():
+    global _NVENC_AVAILABLE
+    if _NVENC_AVAILABLE is not None:
+        return _NVENC_AVAILABLE
+    if not torch.cuda.is_available():
+        _NVENC_AVAILABLE = False
+        return False
+    try:
+        proc = subprocess.run(
+            [
+                'ffmpeg', '-hide_banner', '-loglevel', 'error',
+                '-f', 'lavfi', '-i', 'color=c=black:s=256x256:d=0.1',
+                '-frames:v', '1', '-c:v', 'h264_nvenc', '-preset', 'p5',
+                '-rc', 'vbr', '-cq', '16', '-b:v', '0', '-pix_fmt', 'yuv420p',
+                '-f', 'null', '-',
+            ],
+            capture_output=True, text=True, timeout=15,
+        )
+        _NVENC_AVAILABLE = (proc.returncode == 0)
+    except Exception:
+        _NVENC_AVAILABLE = False
+    print(f'[openedit-cloud] video encoder: {"h264_nvenc (GPU)" if _NVENC_AVAILABLE else "libx264 (CPU)"}', flush=True)
+    return _NVENC_AVAILABLE
+
+def _h264_encode_args(*, crf=16, preset='medium', width=0, height=0):
+    if _has_h264_nvenc() and max(int(width or 0), int(height or 0)) <= 4096:
+        return ['-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', str(int(crf)), '-b:v', '0', '-pix_fmt', 'yuv420p']
+    return ['-c:v', 'libx264', '-preset', str(preset), '-crf', str(int(crf)), '-pix_fmt', 'yuv420p']
+
+def _start_async_raw_pipe(dec, enc, frame_bytes, *, read_qsize=8, write_qsize=12):
+    read_q = queue.Queue(maxsize=read_qsize)
+    write_q = queue.Queue(maxsize=write_qsize)
+    errs = []
+
+    def _reader():
+        try:
+            while True:
+                buf = dec.stdout.read(frame_bytes)
+                if not buf or len(buf) < frame_bytes:
+                    break
+                read_q.put(buf)
+        except Exception as exc:
+            errs.append(exc)
+        finally:
+            try:
+                dec.stdout.close()
+            except Exception:
+                pass
+            while True:
+                try:
+                    read_q.put(None, timeout=0.5)
+                    break
+                except queue.Full:
+                    if errs:
+                        break
+
+    def _writer():
+        try:
+            while True:
+                payload = write_q.get()
+                if payload is None:
+                    break
+                enc.stdin.write(payload)
+        except Exception as exc:
+            errs.append(exc)
+        finally:
+            try:
+                enc.stdin.close()
+            except Exception:
+                pass
+
+    rt = threading.Thread(target=_reader, daemon=True)
+    wt = threading.Thread(target=_writer, daemon=True)
+    rt.start()
+    wt.start()
+    return read_q, write_q, errs, rt, wt
+
+def _finish_async_raw_pipe(read_q, write_q, errs, rt, wt, *, failed=False):
+    if failed:
+        try:
+            while not read_q.empty():
+                read_q.get_nowait()
+        except Exception:
+            pass
+    while True:
+        try:
+            write_q.put(None, timeout=0.5)
+            break
+        except queue.Full:
+            if not wt.is_alive():
+                break
+            if failed:
+                try:
+                    write_q.get_nowait()
+                except Exception:
+                    pass
+    rt.join(timeout=30)
+    wt.join(timeout=30)
+    if errs and not failed:
+        raise errs[0]
 
 def _reset_peak():
     if torch.cuda.is_available():
@@ -1007,7 +1340,7 @@ def _encode_pngs_to_mp4(img_dir, fps, out_mp4):
     subprocess.run([
         'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
         '-framerate', str(fps), '-i', str(Path(img_dir) / '%05d.png'),
-        '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p',
+        *_h264_encode_args(crf=18, preset='fast'),
         str(out_mp4),
     ], check=True)
 
@@ -1287,7 +1620,7 @@ def _run_music_gen_xl(item, _in_file, out_dir):
     try:
         from diffusers.models import AutoencoderOobleck  # noqa: F401
     except ImportError:
-        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--force-reinstall', '--no-deps', 'diffusers==0.37.0'], check=True)
+        _pip_install('--force-reinstall', '--no-deps', 'diffusers==0.37.0')
         for _mk in list(sys.modules):
             if _mk == 'diffusers' or _mk.startswith('diffusers.'):
                 sys.modules.pop(_mk, None)
@@ -1471,10 +1804,9 @@ def _run_transcribe(item, in_file, out_dir):
 
     if (word_align or diarize) and backend_pref != 'transformers':
         try:
-            uv_exe = shutil.which('uv')
+            uv_exe = _ensure_uv()
             if not uv_exe:
-                _pip_install('uv')
-                uv_exe = shutil.which('uv') or str(Path(sys.executable).parent / 'uv')
+                raise RuntimeError('uv executable unavailable for WhisperX venv')
             wx_venv = Path('/content/oe_venvs/whisperx')
             wx_py = wx_venv / 'bin' / 'python'
             wx_marker = wx_venv / '.wx_ready_v2'
@@ -1483,11 +1815,91 @@ def _run_transcribe(item, in_file, out_dir):
             if not wx_py.is_file():
                 wx_venv.parent.mkdir(parents=True, exist_ok=True)
                 subprocess.run([uv_exe, 'venv', '--python', '3.11', '--seed', str(wx_venv)], check=True)
+            site_pkgs = next(wx_venv.glob('lib/python3.*/site-packages'), None)
+            if not wx_marker.is_file() and site_pkgs is not None and MODELS_CACHE_MODE in ('auto', 'drive_only'):
+                tmp_env_tar = Path('/tmp/oe_wx_site_packages.tar')
+                try:
+                    if _drive.download_file('models/env_whisperx_py311_v2/site_packages.tar', tmp_env_tar, skip_if_same_size=False):
+                        print('[openedit-cloud] restoring WhisperX venv from Drive cache...', flush=True)
+                        with tarfile.open(tmp_env_tar, 'r') as _tf:
+                            _tf.extractall(site_pkgs)
+                        tmp_env_tar.unlink(missing_ok=True)
+                        chk_nv_libs = [str(p) for p in wx_venv.glob('lib/python*/site-packages/nvidia/*/lib') if p.is_dir()]
+                        chk_ld_cur = os.environ.get('LD_LIBRARY_PATH', '')
+                        chk_ld = ':'.join([*chk_nv_libs, *([chk_ld_cur] if chk_ld_cur else [])])
+                        chk_env = {**os.environ, 'MPLBACKEND': 'Agg'}
+                        chk_env.pop('HF_HUB_ENABLE_HF_TRANSFER', None)
+                        if chk_ld:
+                            chk_env['LD_LIBRARY_PATH'] = chk_ld
+                        chk = subprocess.run(
+                            [str(wx_py), '-c', 'import whisperx, torch, soundfile'],
+                            env=chk_env,
+                            capture_output=True, text=True,
+                        )
+                        if chk.returncode == 0:
+                            wx_marker.touch()
+                            print('[openedit-cloud] restored WhisperX venv from Drive cache', flush=True)
+                        else:
+                            print('[openedit-cloud] cached WhisperX venv check failed; rebuilding cleanly...', flush=True)
+                            shutil.rmtree(site_pkgs, ignore_errors=True)
+                            site_pkgs.mkdir(parents=True, exist_ok=True)
+                except Exception as _env_exc:
+                    tmp_env_tar.unlink(missing_ok=True)
+                    print(f'[openedit-cloud] WhisperX venv cache restore warning: {_env_exc}', flush=True)
             if not wx_marker.is_file():
                 print('[openedit-cloud] setting up isolated WhisperX venv...', flush=True)
                 subprocess.run([uv_exe, 'pip', 'install', '--python', str(wx_py), '-q', 'whisperx', 'torchvision', 'soundfile'], check=True)
                 wx_marker.touch()
+                site_pkgs = site_pkgs or next(wx_venv.glob('lib/python3.*/site-packages'), None)
+                if site_pkgs is not None and MODELS_CACHE_MODE in ('auto', 'refresh'):
+                    tmp_env_tar = Path('/tmp/oe_wx_site_packages.tar')
+                    try:
+                        def _wx_venv_filter(ti):
+                            nm = ti.name.replace('\\', '/')
+                            if '/__pycache__' in nm or nm.endswith('.pyc'):
+                                return None
+                            return ti
+                        print('[openedit-cloud] caching WhisperX venv to Drive...', flush=True)
+                        with tarfile.open(tmp_env_tar, 'w') as _tf:
+                            _tf.add(site_pkgs, arcname='.', filter=_wx_venv_filter)
+                        _drive.upload_file(tmp_env_tar, 'models/env_whisperx_py311_v2', skip_if_same_size=False)
+                    except Exception as _up_env_exc:
+                        print(f'[openedit-cloud] WhisperX venv cache upload warning: {_up_env_exc}', flush=True)
+                    finally:
+                        tmp_env_tar.unlink(missing_ok=True)
 
+            wx_models_dir = _model_cache.local_root / 'whisperx_models_v1'
+            wx_models_marker = wx_models_dir / '.extracted_v1'
+            tmp_mdl_tar = Path('/tmp/oe_wx_models.tar')
+            wx_models_restored = wx_models_marker.is_file()
+            if not wx_models_restored and MODELS_CACHE_MODE in ('auto', 'drive_only'):
+                try:
+                    if _drive.download_file('models/whisperx_models_v1/wx_models.tar', tmp_mdl_tar, skip_if_same_size=False):
+                        wx_models_dir.mkdir(parents=True, exist_ok=True)
+                        with tarfile.open(tmp_mdl_tar, 'r') as _tf:
+                            _tf.extractall(wx_models_dir)
+                        tmp_mdl_tar.unlink(missing_ok=True)
+                        wx_models_marker.touch()
+                        wx_models_restored = True
+                        print('[openedit-cloud] restored WhisperX models from Drive cache', flush=True)
+                except Exception as _mdl_exc:
+                    tmp_mdl_tar.unlink(missing_ok=True)
+                    print(f'[openedit-cloud] WhisperX models restore warning: {_mdl_exc}', flush=True)
+            for _sub_d in ('hf', 'torch', 'xdg'):
+                (wx_models_dir / _sub_d).mkdir(parents=True, exist_ok=True)
+
+            def _dir_real_bytes(root_p):
+                tot = 0
+                if root_p.is_dir():
+                    for _p in root_p.rglob('*'):
+                        if not _p.is_symlink() and _p.is_file():
+                            try:
+                                tot += _p.stat().st_size
+                            except OSError:
+                                pass
+                return tot
+
+            before_bytes = _dir_real_bytes(wx_models_dir)
             wx_out = out_dir / '_wx_result.json'
             wx_script = out_dir / '_wx_worker.py'
             wx_script.write_text('''import json, os, sys
@@ -1555,9 +1967,30 @@ with open(sys.argv[2], "w", encoding="utf-8") as fh:
             cur_ld = os.environ.get('LD_LIBRARY_PATH', '')
             joined_ld = ':'.join([*wx_nv_libs, *([cur_ld] if cur_ld else [])])
             wx_env = {**os.environ, 'TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD': '1', 'MPLBACKEND': 'Agg'}
+            wx_env.pop('HF_HUB_ENABLE_HF_TRANSFER', None)
+            wx_env['HF_HOME'] = str(wx_models_dir / 'hf')
+            wx_env['TORCH_HOME'] = str(wx_models_dir / 'torch')
+            wx_env['XDG_CACHE_HOME'] = str(wx_models_dir / 'xdg')
             if joined_ld:
                 wx_env['LD_LIBRARY_PATH'] = joined_ld
             subprocess.run([str(wx_py), str(wx_script), str(wx_cfg), str(wx_out)], env=wx_env, check=True)
+            after_bytes = _dir_real_bytes(wx_models_dir)
+            if MODELS_CACHE_MODE in ('auto', 'refresh') and (not wx_models_restored or (after_bytes - before_bytes) > 10 * 1024 * 1024):
+                try:
+                    def _wx_mdl_filter(ti):
+                        nm = ti.name.replace('\\', '/')
+                        if '/.locks' in nm or nm.endswith('/.locks') or nm.endswith('.extracted_v1'):
+                            return None
+                        return ti
+                    print('[openedit-cloud] caching WhisperX models to Drive...', flush=True)
+                    with tarfile.open(tmp_mdl_tar, 'w') as _tf:
+                        _tf.add(wx_models_dir, arcname='.', filter=_wx_mdl_filter)
+                    _drive.upload_file(tmp_mdl_tar, 'models/whisperx_models_v1', skip_if_same_size=False)
+                    wx_models_marker.touch()
+                except Exception as _up_mdl_exc:
+                    print(f'[openedit-cloud] WhisperX models cache upload warning: {_up_mdl_exc}', flush=True)
+                finally:
+                    tmp_mdl_tar.unlink(missing_ok=True)
             wx_data = json.loads(wx_out.read_text(encoding='utf-8'))
             segments = wx_data.get('segments') or []
             detected_lang = wx_data.get('language') or detected_lang
@@ -1635,7 +2068,7 @@ def _run_separate(item, in_file, out_dir):
     except Exception as _di_exc:
         print(f'[separate] demucs-infer fallback to demucs --no-deps: {_di_exc}', flush=True)
         _pip_install('dora-search', 'einops', 'julius', 'openunmix', 'pyyaml', 'tqdm', 'soundfile')
-        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--no-deps', 'demucs'], check=True)
+        _pip_install('--no-deps', 'demucs')
         from demucs.pretrained import get_model
         from demucs.apply import apply_model
     import soundfile as _sf
@@ -2042,7 +2475,7 @@ def _run_vace(item, in_file, out_dir):
     subprocess.run([
         'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
         '-framerate', str(fps), '-i', str(tmp_png / '%05d.png'),
-        '-c:v', 'libx264', '-preset', 'medium', '-crf', '16', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+        *_h264_encode_args(crf=16, preset='medium', width=width, height=height), '-movflags', '+faststart',
         str(out_mp4),
     ], check=True)
     mid_idx = max(0, len(res_frames) // 2)
@@ -2086,7 +2519,14 @@ def _ensure_h264_and_remux(src_media, video_file, final_video):
             shutil.move(str(video_file), str(final_video))
         return False
     tmp_v = Path(final_video).with_name('.h264_' + Path(final_video).name)
-    v_args = ['-c:v', 'copy'] if codec == 'h264' else ['-c:v', 'libx264', '-preset', 'medium', '-crf', '16', '-pix_fmt', 'yuv420p']
+    if codec == 'h264':
+        v_args = ['-c:v', 'copy']
+    else:
+        try:
+            vw, vh, _ = _probe_fps_and_dims(video_file)
+        except Exception:
+            vw, vh = 0, 0
+        v_args = _h264_encode_args(crf=16, preset='medium', width=vw, height=vh)
     cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(video_file)]
     if has_audio:
         cmd.extend(['-i', str(src_media), '-map', '0:v:0', '-map', '1:a:0', *v_args, '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', str(tmp_v)])
@@ -2131,38 +2571,63 @@ def _run_sr_upscale(item, in_file, out_dir):
 
         wname, wurl, nat_scale = _ESRG_SPECS[model_key]
         req_scale = float(params.get('scale') or nat_scale)
-        tile = int(params.get('tile') or 512)
+        if params.get('tile') is not None:
+            tile = max(256, int(params['tile']))
+        elif vram_gb >= 32.0:
+            tile = 1920
+        elif vram_gb >= 20.0:
+            tile = 1280
+        elif vram_gb >= 12.0:
+            tile = 768
+        else:
+            tile = 512
         import urllib.request
         w_dir, cache_meta = _model_cache.ensure_dir(
             f'realesrgan_{model_key}',
             lambda d: urllib.request.urlretrieve(wurl, str(d / wname)),
             source_repo='xinntao/Real-ESRGAN',
         )
-        mdl = ModelLoader().load_from_file(str(w_dir / wname)).model.to(device).eval()
-        if device == 'cuda':
-            mdl = mdl.half()
+        m_cache_key = f'esrgan:{model_key}'
+        cached_entry = _BATCH_MODEL_CACHE.get(m_cache_key)
+        if cached_entry is not None:
+            mdl = cached_entry
+        else:
+            mdl = ModelLoader().load_from_file(str(w_dir / wname)).model.to(device).eval()
+            if device == 'cuda':
+                mdl = mdl.half()
+            if item.get('_keep_model_warm'):
+                _BATCH_MODEL_CACHE[m_cache_key] = mdl
 
         def _up_arr(arr, target_hw=None):
+            nonlocal tile
             h, w, _ = arr.shape
             t = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0).to(device=device, dtype=(torch.float16 if device == 'cuda' else torch.float32)) / 255.0
-            if max(h, w) <= tile:
-                with torch.no_grad():
-                    out_t = mdl(t)
-            else:
-                ov = 32
-                out_t = torch.zeros((1, 3, h * nat_scale, w * nat_scale), device=device, dtype=t.dtype)
-                for y in range(0, h, tile):
-                    for x in range(0, w, tile):
-                        x0, y0 = max(x - ov, 0), max(y - ov, 0)
-                        x1, y1 = min(x + tile + ov, w), min(y + tile + ov, h)
+            while True:
+                try:
+                    if max(h, w) <= tile:
                         with torch.no_grad():
-                            po = mdl(t[:, :, y0:y1, x0:x1])
-                        ox0, oy0 = (x - x0) * nat_scale, (y - y0) * nat_scale
-                        ox1, oy1 = ox0 + (min(x + tile, w) - x) * nat_scale, oy0 + (min(y + tile, h) - y) * nat_scale
-                        out_t[:, :, y * nat_scale:min(y + tile, h) * nat_scale, x * nat_scale:min(x + tile, w) * nat_scale] = po[:, :, oy0:oy1, ox0:ox1]
-            out_t = out_t.float()
+                            out_t = mdl(t)
+                    else:
+                        ov = 32
+                        out_t = torch.zeros((1, 3, h * nat_scale, w * nat_scale), device=device, dtype=t.dtype)
+                        for y in range(0, h, tile):
+                            for x in range(0, w, tile):
+                                x0, y0 = max(x - ov, 0), max(y - ov, 0)
+                                x1, y1 = min(x + tile + ov, w), min(y + tile + ov, h)
+                                with torch.no_grad():
+                                    po = mdl(t[:, :, y0:y1, x0:x1])
+                                ox0, oy0 = (x - x0) * nat_scale, (y - y0) * nat_scale
+                                ox1, oy1 = ox0 + (min(x + tile, w) - x) * nat_scale, oy0 + (min(y + tile, h) - y) * nat_scale
+                                out_t[:, :, y * nat_scale:min(y + tile, h) * nat_scale, x * nat_scale:min(x + tile, w) * nat_scale] = po[:, :, oy0:oy1, ox0:ox1]
+                    break
+                except torch.cuda.OutOfMemoryError:
+                    if tile <= 256:
+                        raise
+                    torch.cuda.empty_cache()
+                    tile = max(256, tile // 2)
+                    print(f'[openedit-cloud] Real-ESRGAN OOM fallback tile={tile}', flush=True)
             if target_hw and (out_t.shape[2], out_t.shape[3]) != target_hw:
-                out_t = F.interpolate(out_t, size=target_hw, mode='bicubic', align_corners=False, antialias=True)
+                out_t = F.interpolate(out_t.float(), size=target_hw, mode='bicubic', align_corners=False, antialias=True)
             return out_t.squeeze(0).clamp(0, 1).mul(255.0).add(0.5).to(torch.uint8).permute(1, 2, 0).contiguous().cpu().numpy()
 
         if is_img:
@@ -2186,30 +2651,40 @@ def _run_sr_upscale(item, in_file, out_dir):
             enc = subprocess.Popen([
                 'ffmpeg', '-y', '-hide_banner', '-loglevel', 'error',
                 '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{out_w}x{out_h}', '-r', str(fps), '-i', '-',
-                '-c:v', 'libx264', '-crf', '14', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(out_mp4),
+                *_h264_encode_args(crf=14, preset='medium', width=out_w, height=out_h), '-movflags', '+faststart', str(out_mp4),
             ], stdin=subprocess.PIPE)
             fbytes = w * h * 3
             frames_done = 0
             mid_saved = False
-            while True:
-                buf = dec.stdout.read(fbytes)
-                if not buf or len(buf) < fbytes:
-                    break
-                up = _up_arr(np.frombuffer(buf, dtype=np.uint8).reshape((h, w, 3)), thw)
-                enc.stdin.write(up.tobytes())
-                frames_done += 1
-                if not mid_saved and frames_done >= 2:
-                    Image.fromarray(up).save(out_dir / 'preview_mid.png')
-                    mid_saved = True
-            enc.stdin.close()
-            dec.wait()
-            if dec.returncode != 0 or enc.wait() != 0:
+            read_q, write_q, pipe_errs, rt, wt = _start_async_raw_pipe(dec, enc, fbytes)
+            pipe_failed = False
+            try:
+                while True:
+                    if pipe_errs:
+                        raise pipe_errs[0]
+                    buf = read_q.get()
+                    if buf is None:
+                        break
+                    up = _up_arr(np.frombuffer(buf, dtype=np.uint8).reshape((h, w, 3)), thw)
+                    write_q.put(up.tobytes())
+                    frames_done += 1
+                    if not mid_saved and frames_done >= 2:
+                        Image.fromarray(up).save(out_dir / 'preview_mid.png')
+                        mid_saved = True
+            except Exception:
+                pipe_failed = True
+                raise
+            finally:
+                _finish_async_raw_pipe(read_q, write_q, pipe_errs, rt, wt, failed=pipe_failed)
+            if dec.wait() != 0 or enc.wait() != 0:
                 raise RuntimeError('FFmpeg pipe failed during Real-ESRGAN upscale')
             _remux_audio_if_present(in_file, out_mp4, out_mp4)
             outs = ['upscaled.mp4', 'sr_meta.json']
             if (out_dir / 'preview_mid.png').is_file():
                 outs.append('preview_mid.png')
-        del mdl
+        if not item.get('_keep_model_warm'):
+            _BATCH_MODEL_CACHE.pop(m_cache_key, None)
+            del mdl
         (out_dir / 'sr_meta.json').write_text(json.dumps({'model': model_key, 'width': out_w, 'height': out_h, 'frames': frames_done, 'cache': cache_meta}, ensure_ascii=False, indent=2), encoding='utf-8')
         return {'model_id': model_key, 'width': out_w, 'height': out_h, 'cache': cache_meta, 'outputs': outs}
 
@@ -2231,20 +2706,32 @@ def _run_sr_upscale(item, in_file, out_dir):
     if not marker.is_file():
         req = repo_dir / 'requirements.txt'
         if req.is_file():
-            subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--upgrade-strategy', 'only-if-needed', '-r', str(req)], check=True)
+            _pip_install('-r', str(req))
         _pip_install('einops', 'rotary_embedding_torch', 'safetensors', 'huggingface_hub', 'omegaconf')
         marker.touch()
 
     model_dir = _model_cache.local_root / cache_key
     model_dir.mkdir(parents=True, exist_ok=True)
     hit = _model_cache.restore_if_present(cache_key, model_dir)
+    if hit is None:
+        _enable_hf_transfer()
 
     help_proc = subprocess.run([sys.executable, str(repo_dir / 'inference_cli.py'), '--help'], capture_output=True, text=True, cwd=str(repo_dir))
     help_txt = (help_proc.stdout or '') + (help_proc.stderr or '')
 
     resolution = int(params.get('resolution') or 1080)
-    batch_size = 1 if is_img else max(5, int(params.get('batch_size') or 5))
-    if not is_img:
+    if is_img:
+        batch_size = 1
+    else:
+        if params.get('batch_size') is not None:
+            raw_bs = int(params['batch_size'])
+        elif vram_gb >= 36.0:
+            raw_bs = 9 if '7b' in cache_key else 17
+        elif vram_gb >= 20.0:
+            raw_bs = 5 if '7b' in cache_key else 9
+        else:
+            raw_bs = 5
+        batch_size = max(5, raw_bs)
         batch_size = ((batch_size - 1) // 4) * 4 + 1 if batch_size > 1 else 5
     raw_out = out_dir / '_seedvr2_raw'
     shutil.rmtree(raw_out, ignore_errors=True)
@@ -2852,14 +3339,19 @@ def _run_rife_vfi(item, in_file, out_dir):
         sys.path.insert(0, str(repo_dir))
     if str(model_dir) not in sys.path:
         sys.path.insert(0, str(model_dir))
-    try:
-        from train_log.RIFE_HDv3 import Model as RifeModel
-    except Exception:
-        from model.RIFE_HDv3 import Model as RifeModel
-    rife_model = RifeModel()
-    rife_model.load_model(str(model_dir), -1)
-    rife_model.eval()
-    rife_model.device()
+    m_cache_key = f'rife:{cache_key}'
+    rife_model = _BATCH_MODEL_CACHE.get(m_cache_key)
+    if rife_model is None:
+        try:
+            from train_log.RIFE_HDv3 import Model as RifeModel
+        except Exception:
+            from model.RIFE_HDv3 import Model as RifeModel
+        rife_model = RifeModel()
+        rife_model.load_model(str(model_dir), -1)
+        rife_model.eval()
+        rife_model.device()
+        if item.get('_keep_model_warm'):
+            _BATCH_MODEL_CACHE[m_cache_key] = rife_model
 
     w, h, src_fps = _probe_fps_and_dims(in_file)
     if w <= 0 or h <= 0:
@@ -2882,52 +3374,72 @@ def _run_rife_vfi(item, in_file, out_dir):
         'ffmpeg', '-y', '-hide_banner', '-loglevel', 'error',
         '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{h}', '-r', str(out_fps), '-i', '-',
         *(['-vf', f'{vf_chain[:-1]}'] if vf_chain else []),
-        '-c:v', 'libx264', '-preset', 'medium', '-crf', '16', '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+        *_h264_encode_args(crf=16, preset='medium', width=w, height=h), '-movflags', '+faststart',
         str(silent_mp4),
     ]
     enc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE)
+    use_fp16 = bool(params.get('fp16', True)) and (device == 'cuda')
 
     def _to_tensor(raw_buf):
         arr = np.frombuffer(raw_buf, dtype=np.uint8).reshape(h, w, 3).copy()
         t = torch.from_numpy(arr).to(device).permute(2, 0, 1).unsqueeze(0).float() / 255.0
         return F.pad(t, pad)
 
-    def _write_tensor(t):
-        out_arr = (t[0, :, :h, :w].clamp(0.0, 1.0) * 255.0).byte().permute(1, 2, 0).cpu().numpy()
-        enc.stdin.write(out_arr.tobytes())
+    def _infer_mid(a, b, ts):
+        nonlocal use_fp16
+        if use_fp16:
+            try:
+                with torch.autocast('cuda', dtype=torch.float16):
+                    return rife_model.inference(a, b, timestep=ts, scale=scale).float()
+            except RuntimeError as _fp16_exc:
+                use_fp16 = False
+                print(f'[openedit-cloud] RIFE FP16 autocast fallback to FP32: {_fp16_exc}', flush=True)
+        return rife_model.inference(a, b, timestep=ts, scale=scale)
+
+    def _write_tensor(t, write_q):
+        out_arr = (t[0, :, :h, :w].clamp(0.0, 1.0) * 255.0).byte().permute(1, 2, 0).contiguous().cpu().numpy()
+        write_q.put(out_arr.tobytes())
 
     fbytes = w * h * 3
     src_frames = 0
     out_frames = 0
-    prev_raw = dec.stdout.read(fbytes)
-    if prev_raw and len(prev_raw) == fbytes:
-        src_frames = 1
-        I0 = _to_tensor(prev_raw)
-        with torch.inference_mode():
-            while True:
-                nxt_raw = dec.stdout.read(fbytes)
-                if not nxt_raw or len(nxt_raw) != fbytes:
-                    _write_tensor(I0)
+    read_q, write_q, pipe_errs, rt, wt = _start_async_raw_pipe(dec, enc, fbytes)
+    pipe_failed = False
+    try:
+        prev_raw = read_q.get()
+        if prev_raw is not None:
+            src_frames = 1
+            I0 = _to_tensor(prev_raw)
+            with torch.inference_mode():
+                while True:
+                    if pipe_errs:
+                        raise pipe_errs[0]
+                    nxt_raw = read_q.get()
+                    if nxt_raw is None:
+                        _write_tensor(I0, write_q)
+                        out_frames += 1
+                        break
+                    src_frames += 1
+                    I1 = _to_tensor(nxt_raw)
+                    diff = float((I0 - I1).abs().mean().item())
+                    _write_tensor(I0, write_q)
                     out_frames += 1
-                    break
-                src_frames += 1
-                I1 = _to_tensor(nxt_raw)
-                diff = float((I0 - I1).abs().mean().item())
-                _write_tensor(I0)
-                out_frames += 1
-                if diff > scene_thresh:
-                    for _ in range(multi - 1):
-                        _write_tensor(I0)
-                        out_frames += 1
-                else:
-                    for m_i in range(1, multi):
-                        timestep = m_i / float(multi)
-                        mid = rife_model.inference(I0, I1, timestep=timestep, scale=scale)
-                        _write_tensor(mid)
-                        out_frames += 1
-                I0 = I1
-    dec.stdout.close()
-    enc.stdin.close()
+                    if diff > scene_thresh:
+                        for _ in range(multi - 1):
+                            _write_tensor(I0, write_q)
+                            out_frames += 1
+                    else:
+                        for m_i in range(1, multi):
+                            timestep = m_i / float(multi)
+                            mid = _infer_mid(I0, I1, timestep)
+                            _write_tensor(mid, write_q)
+                            out_frames += 1
+                    I0 = I1
+    except Exception:
+        pipe_failed = True
+        raise
+    finally:
+        _finish_async_raw_pipe(read_q, write_q, pipe_errs, rt, wt, failed=pipe_failed)
     if dec.wait() != 0 or enc.wait() != 0:
         raise RuntimeError('FFmpeg pipe failed during Practical-RIFE interpolation')
 
@@ -2946,7 +3458,7 @@ def _run_rife_vfi(item, in_file, out_dir):
                 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
                 '-i', str(silent_mp4), '-i', str(in_file),
                 '-filter_complex', f'[0:v]setpts={pts_scale}*PTS[v];[1:a]{",".join(atempo)}[a]',
-                '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-crf', '16', '-pix_fmt', 'yuv420p',
+                '-map', '[v]', '-map', '[a]', *_h264_encode_args(crf=16, preset='medium', width=w, height=h),
                 '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', str(out_mp4),
             ], check=True)
             silent_mp4.unlink(missing_ok=True)
@@ -2956,11 +3468,13 @@ def _run_rife_vfi(item, in_file, out_dir):
     else:
         shutil.move(str(silent_mp4), str(out_mp4))
     subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(out_mp4), '-frames:v', '1', str(out_dir / 'preview_mid.png')], check=True)
-    del rife_model
+    if not item.get('_keep_model_warm'):
+        _BATCH_MODEL_CACHE.pop(m_cache_key, None)
+        del rife_model
     report = {
         'model': f'rife-v{ver_tag}', 'multiplier': multi, 'src_fps': src_fps, 'out_fps': out_fps,
         'src_frames': src_frames, 'out_frames': out_frames, 'slow_factor': slow_factor,
-        'deband': deband, 'audio_preserved': has_audio, 'cache': cache_meta,
+        'deband': deband, 'fp16': use_fp16, 'audio_preserved': has_audio, 'cache': cache_meta,
     }
     (out_dir / 'interpolate-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     return {'model_id': f'rife-v{ver_tag}', 'out_fps': out_fps, 'out_frames': out_frames, 'cache': cache_meta, 'outputs': ['interpolated.mp4', 'preview_mid.png', 'interpolate-report.json']}
@@ -2977,7 +3491,7 @@ def _run_vlm_review(item, in_file, out_dir):
     use_4bit = vram_gb < 20.0 and '3b' not in model_id.lower()
     if use_4bit:
         print('[openedit-cloud] upgrading bitsandbytes for 4-bit NF4 VLM inference...', flush=True)
-        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-U', 'bitsandbytes>=0.45.0'], check=True)
+        _pip_install('-U', 'bitsandbytes>=0.45.0')
 
     frames_dir = out_dir / '_vlm_frames'
     shutil.rmtree(frames_dir, ignore_errors=True)
@@ -3225,9 +3739,19 @@ if any(t.get('task') for t in tasks) and any(
 results = []
 overall_ok = True
 _total_tasks = len(tasks)
+_consumed_upstream = {t.get('input_from_task') for t in tasks if t.get('input_from_task')}
+_skipped_intermediate = {}
+_INTERMEDIATE_VIDEO_EXTS = {'.mp4', '.mov', '.mkv', '.avi', '.webm'}
 for _idx, item in enumerate(tasks, 1):
     tid = item['id']
     tname = item['task']
+    next_item = tasks[_idx] if _idx < _total_tasks else None
+    item['_keep_model_warm'] = bool(
+        next_item is not None
+        and next_item.get('task') == tname
+        and next_item.get('model') == item.get('model')
+        and tname in ('rife-vfi', 'sr-upscale')
+    )
     print(f'[openedit-cloud] [{_idx}/{_total_tasks}] START {tid} ({tname}, model={item.get("model")})', flush=True)
     t_out = work / 'out' / tid
     t_out.mkdir(parents=True, exist_ok=True)
@@ -3265,9 +3789,30 @@ for _idx, item in enumerate(tasks, 1):
         if entry.get('error'):
             print(f'[openedit-cloud] [{tid}] ERROR: {entry["error"]}', flush=True)
         t_out.mkdir(parents=True, exist_ok=True)
+        skip_interm_media = (
+            entry['status'] == 'passed'
+            and tid in _consumed_upstream
+            and not item.get('keep_intermediate')
+        )
+        if skip_interm_media:
+            entry['intermediate_media_skipped'] = True
+            print(f'[openedit-cloud] [{tid}] intermediate task consumed downstream: skipping heavy video upload', flush=True)
         (t_out / 'cloud_report.json').write_text(json.dumps(entry, ensure_ascii=False, indent=2), encoding='utf-8')
         try:
-            _drive.upload_dir(t_out, f'{REMOTE_SCRATCH}/out/{tid}')
+            if skip_interm_media:
+                _drive.upload_dir(t_out, f'{REMOTE_SCRATCH}/out/{tid}', skip_exts=_INTERMEDIATE_VIDEO_EXTS)
+                _skipped_intermediate[tid] = t_out
+            else:
+                _drive.upload_dir(t_out, f'{REMOTE_SCRATCH}/out/{tid}')
+                if entry['status'] != 'passed':
+                    src_tid = item.get('input_from_task')
+                    if src_tid and src_tid in _skipped_intermediate:
+                        src_out = _skipped_intermediate.pop(src_tid)
+                        print(f'[openedit-cloud] [{tid}] downstream failed; salvage-uploading {src_tid} outputs to Drive...', flush=True)
+                        try:
+                            _drive.upload_dir(src_out, f'{REMOTE_SCRATCH}/out/{src_tid}', skip_if_same_size=True)
+                        except Exception as salv_exc:
+                            print(f'[openedit-cloud] [{src_tid}] salvage upload warning: {salv_exc}', flush=True)
         except Exception as up_exc:
             overall_ok = False
             entry['status'] = 'failed'
@@ -3275,7 +3820,9 @@ for _idx, item in enumerate(tasks, 1):
             t_out.mkdir(parents=True, exist_ok=True)
             (t_out / 'cloud_report.json').write_text(json.dumps(entry, ensure_ascii=False, indent=2), encoding='utf-8')
             print(f'[openedit-cloud] [{tid}] Drive upload error: {up_exc}', flush=True)
-        _cleanup_cuda()
+        if not item.get('_keep_model_warm'):
+            _clear_batch_model_cache()
+            _cleanup_cuda()
     results.append(entry)
 
 batch_report = {
