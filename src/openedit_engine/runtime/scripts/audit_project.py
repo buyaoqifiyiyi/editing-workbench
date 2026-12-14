@@ -1363,21 +1363,57 @@ def _analyze_caption_qc(plan):
     }
 
 
-def analyze_overlay_typography_hygiene(plan):
-    """Detect AI web-UI dashboard chrome in HyperFrames/HTML overlays (rounded boxes, pills, numeric/English eyebrows)."""
+def _collect_overlay_html(html_spec, plan_dir=None, *, _depth=0, _visited=None):
+    """Collect inline/file HTML along with HyperFrames sub-compositions and local stylesheets."""
+    if not isinstance(html_spec, str) or not html_spec.strip() or _depth > 4:
+        return ''
+    visited = set() if _visited is None else _visited
+    base_dir = Path(plan_dir).resolve() if plan_dir is not None else None
+    chunks = []
+    if '<' in html_spec:
+        html_text = html_spec
+    else:
+        cand = Path(html_spec)
+        if not cand.is_file() and base_dir is not None:
+            cand = base_dir / html_spec
+        if not cand.is_file():
+            return ''
+        resolved = str(cand.resolve())
+        if resolved in visited:
+            return ''
+        visited.add(resolved)
+        try:
+            html_text = cand.read_text(encoding='utf-8')
+        except OSError:
+            return ''
+        base_dir = cand.resolve().parent
+    chunks.append(html_text)
+    if base_dir is not None:
+        for ref in re.findall(r'data-composition-src\s*=\s*["\']([^"\']+)["\']', html_text, re.I):
+            sub_path = (base_dir / ref).resolve()
+            if sub_path.is_file() and str(sub_path) not in visited:
+                sub_html = _collect_overlay_html(str(sub_path), plan_dir=sub_path.parent, _depth=_depth + 1, _visited=visited)
+                if sub_html:
+                    chunks.append(sub_html)
+        for href in re.findall(r'<link[^>]+rel\s*=\s*["\']stylesheet["\'][^>]+href\s*=\s*["\']([^"\']+)["\']', html_text, re.I):
+            css_path = (base_dir / href).resolve()
+            if css_path.is_file() and str(css_path) not in visited:
+                visited.add(str(css_path))
+                try:
+                    chunks.append(f'<style>\n{css_path.read_text(encoding="utf-8")}\n</style>')
+                except OSError:
+                    pass
+    return '\n'.join(chunks)
+
+
+def analyze_overlay_typography_hygiene(plan, *, plan_dir=None):
+    """Detect AI web-UI dashboard chrome in HyperFrames/HTML overlays (including sub-compositions)."""
     issues = []
     checked = 0
     for idx, ov in enumerate(plan.get('overlays') or []):
         if not isinstance(ov, dict) or ov.get('allow_web_ui_chrome'):
             continue
-        html = ov.get('html')
-        if not isinstance(html, str) or not html.strip():
-            continue
-        if '<' not in html and html.lower().endswith('.html') and Path(html).is_file():
-            try:
-                html = Path(html).read_text(encoding='utf-8')
-            except OSError:
-                continue
+        html = _collect_overlay_html(ov.get('html'), plan_dir=plan_dir)
         if '<' not in html:
             continue
         checked += 1
@@ -1388,13 +1424,21 @@ def analyze_overlay_typography_hygiene(plan):
         rule_blocks = re.findall(r'\{([^{}]+)\}', style_text)
         inline_styles = re.findall(r'style\s*=\s*["\']([^"\']+)["\']', body_no_assets, re.I)
         has_rounded_box = any(
-            re.search(r'border-radius\s*:\s*(?:[6-9]|\d{2,})(?:\.\d+)?px', blk, re.I)
+            re.search(r'border-radius\s*:\s*(?:[4-9]|\d{2,})(?:\.\d+)?px', blk, re.I)
             and re.search(r'background(?:-color)?\s*:\s*(?:rgba?\(|#[0-9a-f]{3,8})', blk, re.I)
             and re.search(r'border\s*:\s*\d+(?:\.\d+)?px\s+solid\b', blk, re.I)
             for blk in rule_blocks + inline_styles
         )
         if has_rounded_box:
             issues.append({'overlay': ov_name, 'index': idx, 'kind': 'rounded_border_box'})
+
+        has_accent_bar_card = any(
+            re.search(r'background(?:-color)?\s*:\s*(?:rgba?\(|#[0-9a-f]{3,8})', blk, re.I)
+            and re.search(r'border-(?:left|top)\s*:\s*(?:[3-9]|\d{2,})(?:\.\d+)?px\s+solid\b', blk, re.I)
+            for blk in rule_blocks + inline_styles
+        )
+        if has_accent_bar_card:
+            issues.append({'overlay': ov_name, 'index': idx, 'kind': 'accent_bar_card'})
 
         pill_classes = re.findall(
             r'\.([A-Za-z0-9_-]+)\s*\{[^{}]*border-radius\s*:\s*(?:[6-9]|\d{2,})(?:\.\d+)?px[^{}]*background',
@@ -1544,7 +1588,7 @@ def analyze_dialogue_boundary_qc(plan):
     }
 
 
-def _analyze_editorial_qc(plan, v1_clips, probes, visual_qc, pacing_qc, connection_qc, audio_qc, frame_metrics, rhythm_alignment=None):
+def _analyze_editorial_qc(plan, v1_clips, probes, visual_qc, pacing_qc, connection_qc, audio_qc, frame_metrics, rhythm_alignment=None, *, plan_dir=None):
     """Advisory editorial checks: FPS drift, opening hook, SFX density, load, J-cut bridges, scene groups, and groove."""
     canvas_fps = float((plan.get('canvas') or {}).get('fps') or 30.0)
     warnings = []
@@ -1764,7 +1808,7 @@ def _analyze_editorial_qc(plan, v1_clips, probes, visual_qc, pacing_qc, connecti
             'redraw low-res photos at 2.7K (nano3) or upscale natively (e.g. `gflow video upscale --scale 1080p`) before cutting.'
         )
 
-    typo_qc = analyze_overlay_typography_hygiene(plan)
+    typo_qc = analyze_overlay_typography_hygiene(plan, plan_dir=plan_dir)
     warnings.extend(typo_qc['warnings'])
     dlg_qc = analyze_dialogue_boundary_qc(plan)
     warnings.extend(dlg_qc['warnings'])
@@ -2245,13 +2289,19 @@ def run_audit(args):
     triage = _build_triage(strict_decode, overlaps, ai_residue_qc, audio_qc, visual_qc, connection_qc, caption_qc)
     editorial_qc = _analyze_editorial_qc(
         plan, v1_clips, probes, visual_qc, pacing_qc, connection_qc, audio_qc, frame_metrics,
-        rhythm_alignment=rhythm_alignment,
+        rhythm_alignment=rhythm_alignment, plan_dir=plan_path.parent,
     )
+    if not editorial_qc['typography_qc']['pass_typography_qc']:
+        attention_reasons.append(
+            f"Detected {len(editorial_qc['typography_qc']['web_ui_chrome_issues'])} AI web-UI overlay chrome issue(s); "
+            'replace rounded bordered cards/accent-bar boxes/pills/cliche eyebrows with borderless print typography.'
+        )
     profile_name = getattr(args, 'profile', None)
     if profile_name:
         import style_profiles
         p_qc = style_profiles.evaluate_plan_against_profile(
-            plan, profile_name, caption_qc=caption_qc, visual_qc=visual_qc, editorial_qc=editorial_qc,
+            plan, profile_name, caption_qc=caption_qc, visual_qc=visual_qc,
+            editorial_qc=editorial_qc, plan_dir=plan_path.parent,
         )
         editorial_qc['profile_qc'] = p_qc
         editorial_qc['warnings'].extend(p_qc['warnings'])

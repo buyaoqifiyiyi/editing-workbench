@@ -33,6 +33,8 @@ STYLE_PROFILES = {
             'wall_of_sound_limit_s': 40.0,
             'require_delayed_bgm_open': False,
             'strip_trailing_periods': False,
+            'forbid_web_ui_chrome': True,
+            'forbid_caption_stroke_swallow': True,
         },
     },
     'lyrical_mv': {
@@ -55,6 +57,8 @@ STYLE_PROFILES = {
             'wall_of_sound_limit_s': 45.0,
             'require_delayed_bgm_open': False,
             'strip_trailing_periods': False,
+            'forbid_web_ui_chrome': True,
+            'forbid_caption_stroke_swallow': True,
         },
     },
     'vlog': {
@@ -75,6 +79,8 @@ STYLE_PROFILES = {
             'wall_of_sound_limit_s': 40.0,
             'allow_light_ui_blowout': False,
             'strip_trailing_periods': False,
+            'forbid_web_ui_chrome': True,
+            'forbid_caption_stroke_swallow': True,
         },
     },
     'explainer_vertical': {
@@ -99,6 +105,8 @@ STYLE_PROFILES = {
             'allow_light_ui_blowout': False,
             'require_delayed_bgm_open': False,
             'strip_trailing_periods': True,
+            'forbid_web_ui_chrome': True,
+            'forbid_caption_stroke_swallow': True,
         },
     },
     'commercial': {
@@ -125,6 +133,7 @@ STYLE_PROFILES = {
             'max_concurrent_text': 2,
             'wall_of_sound_limit_s': 45.0,
             'require_delayed_bgm_open': False,
+            'forbid_web_ui_chrome': True,
         },
     },
     'documentary': {
@@ -211,6 +220,8 @@ STYLE_PROFILES = {
             'strip_trailing_periods': True,
             'max_concurrent_text': 2,
             'require_delayed_bgm_open': False,
+            'forbid_web_ui_chrome': True,
+            'forbid_caption_stroke_swallow': True,
         },
     },
     'explainer_horizontal': {
@@ -230,6 +241,8 @@ STYLE_PROFILES = {
             'max_concurrent_text': 2,
             'max_info_clip_s': 2.5,
             'require_delayed_bgm_open': False,
+            'forbid_web_ui_chrome': True,
+            'forbid_caption_stroke_swallow': True,
         },
     },
     'cinema_trailer': {
@@ -278,7 +291,7 @@ def get_profile(name):
     return STYLE_PROFILES[name]
 
 
-def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual_qc=None, editorial_qc=None):
+def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual_qc=None, editorial_qc=None, plan_dir=None):
     """Check an edit plan against genre-specific style discipline policies."""
     cfg = get_profile(profile_name)
     policy = cfg['audit_policy']
@@ -411,11 +424,11 @@ def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual
         typo_qc = (editorial_qc or {}).get('typography_qc')
         if typo_qc is None:
             import audit_project
-            typo_qc = audit_project.analyze_overlay_typography_hygiene(plan)
+            typo_qc = audit_project.analyze_overlay_typography_hygiene(plan, plan_dir=plan_dir)
         chrome_hits = list(typo_qc.get('web_ui_chrome_issues') or [])
-        dashboard_recipes = {'kpi_counter_banner', 'milestone_progress', 'ui_flow_stage', 'magic_bento_beam'}
+        blocked_dashboard_recipes = {'kpi_counter_banner', 'milestone_progress', 'ui_flow_stage', 'magic_bento_beam'} - set(cfg.get('preferred_recipes') or ())
         for ov_idx, ov in enumerate(plan.get('overlays') or []):
-            if isinstance(ov, dict) and not ov.get('allow_web_ui_chrome') and ov.get('recipe') in dashboard_recipes:
+            if isinstance(ov, dict) and not ov.get('allow_web_ui_chrome') and ov.get('recipe') in blocked_dashboard_recipes:
                 chrome_hits.append({'overlay': ov.get('name') or f'overlay_{ov_idx}', 'index': ov_idx, 'kind': f'dashboard_recipe:{ov.get("recipe")}'})
         if chrome_hits:
             msg = (

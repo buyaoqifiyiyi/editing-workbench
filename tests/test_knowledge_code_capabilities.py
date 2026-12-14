@@ -295,6 +295,67 @@ class KnowledgeCodeCapabilitiesTests(unittest.TestCase):
             clean_pqc = style_profiles.evaluate_plan_against_profile(clean_plan, 'corporate_promo', caption_qc=clean_cap_qc)
             self.assertTrue(clean_pqc['pass_profile_qc'], clean_pqc)
 
+            # HyperFrames sub-composition scanning (data-composition-src) across corporate_promo & explainer_horizontal + profile-less audit
+            sub_dir = root / 'hf_sub_slop' / 'compositions'
+            sub_dir.mkdir(parents=True, exist_ok=True)
+            (root / 'hf_sub_slop' / 'index.html').write_text(
+                '<div id="slot" data-composition-src="compositions/scene.html"></div>',
+                encoding='utf-8',
+            )
+            (sub_dir / 'scene.html').write_text(
+                '<style>.panel{background:rgba(15,11,8,0.84);border:1px solid #C9A86A;border-radius:4px;}'
+                '.card{background:rgba(24,18,14,0.94);border-left:4px solid #C9A86A;}</style>'
+                '<div class="panel"><div class="card">CHINA AND CAPITALISM · PILOT<br/>结构性困局</div></div>',
+                encoding='utf-8',
+            )
+            sub_slop_plan = {
+                'schema_version': 2,
+                'name': 'sub-slop',
+                'canvas': {'width': 1920, 'height': 1080, 'fps': 30},
+                'clips': [
+                    {'path': str(c1), 'start': 0.0, 'duration': 2.0},
+                    {'path': str(c2), 'start': 2.0, 'duration': 2.0},
+                ],
+                'overlays': [{'name': 'hf_slop', 'start': 0.5, 'duration': 3.0, 'backend': 'hyperframes', 'html': 'hf_sub_slop/index.html'}],
+                'captions': clean_plan['captions'],
+            }
+            sub_slop_path = root / 'sub_slop_plan.json'
+            sub_slop_path.write_text(json.dumps(sub_slop_plan), encoding='utf-8')
+            sub_typo = audit_project.analyze_overlay_typography_hygiene(sub_slop_plan, plan_dir=root)
+            sub_kinds = {it['kind'] for it in sub_typo['web_ui_chrome_issues']}
+            self.assertEqual(sub_kinds, {'rounded_border_box', 'accent_bar_card', 'cliche_eyebrow'})
+            for prof in ('corporate_promo', 'explainer_horizontal'):
+                pqc = style_profiles.evaluate_plan_against_profile(sub_slop_plan, prof, caption_qc=clean_cap_qc, plan_dir=root)
+                self.assertIn('web_ui_typography_cliche', {v['rule'] for v in pqc['violations']})
+            audit_rep_noprof = audit_project.run_audit(type('Args', (), {
+                'plan': str(sub_slop_path), 'out': str(root / 'audit_sub_slop'), 'export': None, 'build_dir': None,
+                'beats': None, 'preset': 'streaming', 'contact_sheet': False, 'visual_qc': False,
+                'motion_review': False, 'review_sheets': False, 'review_fps': 12.0, 'inspect_frames': False,
+                'dense_step': None, 'inspect_max': 24, 'font_check': None, 'sheet_frames': 16,
+                'overlap_tolerance': 0.05, 'profile': None,
+            })())
+            self.assertEqual(audit_rep_noprof['status'], 'attention')
+            self.assertTrue(any('web-UI overlay chrome' in r for r in audit_rep_noprof['attention_reasons']))
+
+            sub_clean_dir = root / 'hf_sub_clean' / 'compositions'
+            sub_clean_dir.mkdir(parents=True, exist_ok=True)
+            (root / 'hf_sub_clean' / 'index.html').write_text(
+                '<div id="slot" data-composition-src="compositions/scene.html"></div>',
+                encoding='utf-8',
+            )
+            (sub_clean_dir / 'scene.html').write_text(
+                '<style>.rebuke{border-left:1px solid rgba(201,168,106,0.52);padding-left:28px;}'
+                '.rule{width:300px;height:1px;background:rgba(201,168,106,0.44);}</style>'
+                '<div class="rebuke">「此议乃维护商人，而非维护国家之利益。」</div><div class="rule"></div>',
+                encoding='utf-8',
+            )
+            sub_clean_plan = dict(sub_slop_plan, overlays=[{
+                'name': 'hf_clean', 'start': 0.5, 'duration': 3.0, 'backend': 'hyperframes', 'html': 'hf_sub_clean/index.html',
+            }])
+            for prof in ('corporate_promo', 'explainer_horizontal'):
+                pqc = style_profiles.evaluate_plan_against_profile(sub_clean_plan, prof, caption_qc=clean_cap_qc, plan_dir=root)
+                self.assertTrue(pqc['pass_profile_qc'], pqc)
+
             mid_samples = audit_project._sample_export_times(slop_plan['clips'], 16.0, 12)
             self.assertGreater(mid_samples[0], 1.0)
             self.assertAlmostEqual(mid_samples[0], 1.8, delta=0.1)
