@@ -6,6 +6,7 @@ import configparser
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -1654,7 +1655,12 @@ def stop_persistent_session(
     }
 
 
-def _sha256_prefix(local_path, length=16):
+_PRESHRINK_MIN_BYTES = 2 * 1024 * 1024
+_PARALLEL_SPLIT_MIN_BYTES = 20 * 1024 * 1024
+_IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff'}
+
+
+def _sha256_full(local_path):
     h = hashlib.sha256()
     with open(local_path, 'rb') as fh:
         while True:
@@ -1662,7 +1668,221 @@ def _sha256_prefix(local_path, length=16):
             if not blk:
                 break
             h.update(blk)
-    return h.hexdigest()[:length]
+    return h.hexdigest()
+
+
+def _sha256_prefix(local_path, length=16):
+    return _sha256_full(local_path)[:length]
+
+
+def _parse_drive_uri(raw_input):
+    """Parse drive://[OpenEditCloud/]<rel_path> URI into normalized OpenEditCloud-relative POSIX path."""
+    raw = str(raw_input or '').strip()
+    if not raw.lower().startswith('drive://'):
+        return None
+    rel = raw[8:].replace('\\', '/').strip('/')
+    if rel.lower().startswith('openeditcloud/'):
+        rel = rel[len('openeditcloud/'):]
+    elif rel.lower() == 'openeditcloud':
+        rel = ''
+    parts = [p for p in rel.split('/') if p]
+    if not parts or any(p in ('.', '..') for p in parts):
+        raise ValueError(f'Invalid Drive input URI: {raw_input!r}')
+    return '/'.join(parts)
+
+
+def _remote_file_size(rclone_cli, remote_name, rel_path, env):
+    """Query exact file size in OpenEditCloud/<rel_path> via rclone lsf, returning None if absent."""
+    if not rclone_cli:
+        return None
+    norm_rel = str(rel_path).replace('\\', '/').strip('/')
+    proc = subprocess.run(
+        [
+            str(rclone_cli), 'lsf', '--format', 's', f'{remote_name}:OpenEditCloud/{norm_rel}',
+            '--contimeout', '15s', '--timeout', '30s', '--retries', '2',
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+        timeout=45,
+        env=env,
+        creationflags=_NO_WIN,
+    )
+    if proc.returncode != 0:
+        return None
+    for line in (proc.stdout or '').splitlines():
+        s = line.strip()
+        if s.isdigit():
+            return int(s)
+    return None
+
+
+def _prepare_smart_upload(task_name, src_path, params, tmp_dir):
+    """Losslessly strip audio or build light analysis proxy for non-visual tasks; visual tasks stay byte-identical."""
+    src = Path(src_path)
+    p = params or {}
+    if task_name not in ('transcribe', 'separate', 'vlm-review', 'shot-search') or p.get('no_preshrink'):
+        return src, None
+    try:
+        orig_sz = src.stat().st_size
+    except OSError:
+        return src, None
+    if orig_sz < _PRESHRINK_MIN_BYTES:
+        return src, None
+
+    ffmpeg = shutil.which('ffmpeg')
+    if not ffmpeg:
+        return src, None
+
+    suf = src.suffix.lower()
+    out_file = None
+    cmd = None
+    tag = None
+    if task_name == 'transcribe':
+        if suf == '.flac':
+            return src, None
+        out_file = Path(tmp_dir) / f'{src.stem}_asr16k.flac'
+        cmd = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-i', str(src), '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'flac', str(out_file)]
+        tag = '16kHz mono FLAC'
+    elif task_name == 'separate':
+        if suf == '.flac':
+            return src, None
+        out_file = Path(tmp_dir) / f'{src.stem}_sep44k.flac'
+        cmd = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-i', str(src), '-vn', '-ar', '44100', '-ac', '2', '-c:a', 'flac', str(out_file)]
+        tag = '44.1kHz stereo FLAC'
+    elif task_name == 'vlm-review':
+        if suf in _IMAGE_EXTS:
+            return src, None
+        out_file = Path(tmp_dir) / f'{src.stem}_vlmproxy.mp4'
+        cmd = [
+            ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-i', str(src),
+            '-an', '-vf', "scale='min(960,iw)':-2:flags=lanczos", '-r', '4',
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p', str(out_file),
+        ]
+        tag = '960p/4fps analysis proxy'
+    elif task_name == 'shot-search':
+        if suf in _IMAGE_EXTS:
+            return src, None
+        try:
+            pfps = max(2.0, min(8.0, float(p.get('sample_fps') or 1.0)))
+        except (TypeError, ValueError):
+            pfps = 2.0
+        out_file = Path(tmp_dir) / f'{src.stem}_searchproxy.mp4'
+        cmd = [
+            ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-i', str(src),
+            '-an', '-vf', "scale='min(768,iw)':-2:flags=lanczos", '-r', f'{pfps:.3f}',
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-pix_fmt', 'yuv420p', str(out_file),
+        ]
+        tag = f'768p/{pfps:.1f}fps search proxy'
+
+    if not cmd or out_file is None:
+        return src, None
+    proc = subprocess.run(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        creationflags=_NO_WIN,
+    )
+    if proc.returncode == 0 and out_file.is_file():
+        new_sz = out_file.stat().st_size
+        if 0 < new_sz < orig_sz:
+            _log_progress(
+                f'smart pre-shrink ({task_name} -> {tag}): '
+                f'{orig_sz / (1024*1024):.1f} MB -> {new_sz / (1024*1024):.1f} MB'
+            )
+            return out_file, {'mode': tag, 'orig_bytes': orig_sz, 'shrunk_bytes': new_sz}
+    return src, None
+
+
+def _stage_striped_to_drive(local_path, rclone_cli, remote_name, env, *, num_parts=4):
+    """Split a large file byte-for-byte into parallel parts for multi-stream Drive upload with atomic manifest."""
+    src = Path(local_path).resolve()
+    total_bytes = src.stat().st_size
+    full_sha = _sha256_full(src)
+    digest = full_sha[:16]
+    remote_rel_dir = f'inputs/{digest}_parts'
+    if _remote_file_size(rclone_cli, remote_name, f'{remote_rel_dir}/manifest.json', env) is not None:
+        _log_progress(f'Drive striped input cache HIT for {src.name} (OpenEditCloud/{remote_rel_dir})')
+        return remote_rel_dir
+
+    n = max(2, min(int(num_parts), math.ceil(total_bytes / (6 * 1024 * 1024))))
+    part_size = math.ceil(total_bytes / n)
+    _log_progress(
+        f'striped upload {src.name} ({total_bytes / (1024*1024):.1f} MB) -> {n} parallel parts to OpenEditCloud/{remote_rel_dir}...'
+    )
+    with tempfile.TemporaryDirectory(prefix='oe-stripe-') as td:
+        td_p = Path(td)
+        parts_dir = td_p / 'parts'
+        parts_dir.mkdir(parents=True, exist_ok=True)
+        parts_meta = []
+        with open(src, 'rb') as fh:
+            for idx in range(n):
+                remaining = part_size
+                pname = f'part_{idx:03d}.bin'
+                pfile = parts_dir / pname
+                written = 0
+                with open(pfile, 'wb') as pf:
+                    while remaining > 0:
+                        blk = fh.read(min(1024 * 1024, remaining))
+                        if not blk:
+                            break
+                        pf.write(blk)
+                        written += len(blk)
+                        remaining -= len(blk)
+                if written > 0:
+                    parts_meta.append({'name': pname, 'bytes': written})
+                else:
+                    pfile.unlink(missing_ok=True)
+
+        up_timeout = min(7200, max(600, int((total_bytes / (1024 * 1024)) * 2.5) + 300))
+        proc = subprocess.run(
+            [
+                str(rclone_cli), 'copy', str(parts_dir), f'{remote_name}:OpenEditCloud/{remote_rel_dir}',
+                '--transfers', str(len(parts_meta)), '--checkers', str(len(parts_meta)),
+                '--size-only', '--retries', '8', '--low-level-retries', '15', '--retries-sleep', '2s',
+                '--contimeout', '20s', '--timeout', '60s', '--expect-continue-timeout', '5s',
+                '--drive-chunk-size', '8M', '--drive-upload-cutoff', '8M',
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=up_timeout,
+            env=env,
+            creationflags=_NO_WIN,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f'rclone striped upload failed: {(proc.stderr or proc.stdout or "").strip()[-600:]}')
+
+        manifest_file = td_p / 'manifest.json'
+        manifest_file.write_text(json.dumps({
+            'filename': src.name,
+            'total_bytes': total_bytes,
+            'sha256': full_sha,
+            'parts': parts_meta,
+        }, ensure_ascii=False, indent=2), encoding='utf-8')
+        mproc = subprocess.run(
+            [
+                str(rclone_cli), 'copyto', str(manifest_file), f'{remote_name}:OpenEditCloud/{remote_rel_dir}/manifest.json',
+                '--retries', '5', '--low-level-retries', '10', '--contimeout', '20s', '--timeout', '45s',
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=120,
+            env=env,
+            creationflags=_NO_WIN,
+        )
+        if mproc.returncode != 0:
+            raise RuntimeError(f'rclone manifest upload failed: {(mproc.stderr or mproc.stdout or "").strip()[-400:]}')
+    return remote_rel_dir
 
 
 def _stage_to_drive(local_path, remote_dir, rclone_cli, remote_name, drive_root, env):
@@ -2025,35 +2245,53 @@ def run_cloud_batch(
             raise ValueError(f"Task {item['id']!r} references unknown or future input_from_task={item['input_from_task']!r}")
         seen_ids.add(item['id'])
         if item.get('input'):
-            src = Path(item['input']).expanduser().resolve()
-            if require_inputs and not src.is_file():
-                raise FileNotFoundError(f"Input file for task {item['id']!r} not found: {src}")
-            item['input'] = str(src)
-            item['input_filename'] = src.name
+            d_rel = _parse_drive_uri(item['input'])
+            if d_rel is not None:
+                item['drive_input_rel'] = d_rel
+                item['input_filename'] = Path(d_rel).name
+                item['input'] = None
+            else:
+                src = Path(item['input']).expanduser().resolve()
+                if require_inputs and not src.is_file():
+                    raise FileNotFoundError(f"Input file for task {item['id']!r} not found: {src}")
+                item['input'] = str(src)
+                item['input_filename'] = src.name
         if item.get('extra_inputs'):
             staged_extra = {}
             for slot, val in item['extra_inputs'].items():
                 if isinstance(val, list):
                     rel_list = []
                     for e_idx, ep in enumerate(val):
-                        ep_src = Path(ep).expanduser()
+                        d_ex = _parse_drive_uri(ep)
+                        if d_ex is not None:
+                            rel_p = f"extra/{slot}/{e_idx}/{Path(d_ex).name}"
+                            rel_list.append(rel_p)
+                            item.setdefault('drive_extra_inputs', {})[rel_p] = d_ex
+                        else:
+                            ep_src = Path(ep).expanduser()
+                            if require_inputs:
+                                ep_src = ep_src.resolve()
+                                if not ep_src.is_file():
+                                    raise FileNotFoundError(f"Extra input {slot}[{e_idx}] for task {item['id']!r} not found: {ep_src}")
+                            rel_p = f"extra/{slot}/{e_idx}/{ep_src.name}"
+                            rel_list.append(rel_p)
+                            extra_stage_jobs.append((item['id'], f"extra/{slot}/{e_idx}", ep_src))
+                    staged_extra[slot] = rel_list
+                else:
+                    d_ex = _parse_drive_uri(val)
+                    if d_ex is not None:
+                        rel_p = f"extra/{slot}/{Path(d_ex).name}"
+                        staged_extra[slot] = rel_p
+                        item.setdefault('drive_extra_inputs', {})[rel_p] = d_ex
+                    else:
+                        ep_src = Path(val).expanduser()
                         if require_inputs:
                             ep_src = ep_src.resolve()
                             if not ep_src.is_file():
-                                raise FileNotFoundError(f"Extra input {slot}[{e_idx}] for task {item['id']!r} not found: {ep_src}")
-                        rel_p = f"extra/{slot}/{e_idx}/{ep_src.name}"
-                        rel_list.append(rel_p)
-                        extra_stage_jobs.append((item['id'], f"extra/{slot}/{e_idx}", ep_src))
-                    staged_extra[slot] = rel_list
-                else:
-                    ep_src = Path(val).expanduser()
-                    if require_inputs:
-                        ep_src = ep_src.resolve()
-                        if not ep_src.is_file():
-                            raise FileNotFoundError(f"Extra input {slot} for task {item['id']!r} not found: {ep_src}")
-                    rel_p = f"extra/{slot}/{ep_src.name}"
-                    staged_extra[slot] = rel_p
-                    extra_stage_jobs.append((item['id'], f"extra/{slot}", ep_src))
+                                raise FileNotFoundError(f"Extra input {slot} for task {item['id']!r} not found: {ep_src}")
+                        rel_p = f"extra/{slot}/{ep_src.name}"
+                        staged_extra[slot] = rel_p
+                        extra_stage_jobs.append((item['id'], f"extra/{slot}", ep_src))
             item['staged_extra_inputs'] = staged_extra
         normalized.append(item)
 
@@ -2107,30 +2345,99 @@ def run_cloud_batch(
     conf_path = Path(layer1['rclone_remote']['config_path'])
     drive_root = (layer1.get('drive_workspace') or {}).get('path')
 
-    staged_cache = {}
-    by_id = {it['id']: it for it in normalized}
-    for item in normalized:
-        if item.get('input'):
-            src_p = Path(item['input'])
-            digest = _sha256_prefix(src_p, 16)
-            remote_rel_dir = f'inputs/{digest}'
-            remote_rel_file = f'{remote_rel_dir}/{src_p.name}'
-            if (digest, src_p.name) not in staged_cache:
-                _log_progress(f"staging input for {item['id']} ({src_p.name}) to Drive {remote_rel_dir}...")
-                _stage_to_drive(str(src_p), remote_rel_dir, rclone_cli, remote_name, drive_root, env)
-                staged_cache[(digest, src_p.name)] = remote_rel_file
+    with tempfile.TemporaryDirectory(prefix='oe-preshrink-') as shrink_tmp:
+        shrink_dir = Path(shrink_tmp)
+        by_id = {it['id']: it for it in normalized}
+        drive_root_res = Path(drive_root).resolve() if drive_root else None
+
+        # Verify explicit drive:// URIs before allocating any Colab GPU
+        if require_inputs:
+            checked_drive = set()
+            for item in normalized:
+                refs = ([item['drive_input_rel']] if item.get('drive_input_rel') else []) + list((item.get('drive_extra_inputs') or {}).values())
+                for d_rel in refs:
+                    if d_rel in checked_drive:
+                        continue
+                    ok_remote = (_remote_file_size(rclone_cli, remote_name, d_rel, env) is not None) if rclone_cli else (
+                        bool(drive_root_res and (drive_root_res / d_rel).is_file())
+                    )
+                    if not ok_remote:
+                        raise FileNotFoundError(f'Drive input not found: OpenEditCloud/{d_rel}')
+                    checked_drive.add(d_rel)
+
+        upload_jobs = {}
+        small_jobs = []
+        striped_jobs = []
+
+        def _queue_local_file(src_path, target_item, *, extra_rel_key=None, allow_preshrink=False):
+            src_p = Path(src_path).resolve()
+            if drive_root_res is not None:
+                try:
+                    if src_p.is_relative_to(drive_root_res):
+                        rel_in_drive = src_p.relative_to(drive_root_res).as_posix()
+                        rem_sz = _remote_file_size(rclone_cli, remote_name, rel_in_drive, env)
+                        if rem_sz is not None and rem_sz == src_p.stat().st_size:
+                            _log_progress(f'Drive zero-upload pass-through HIT ({rel_in_drive})')
+                            if extra_rel_key is not None:
+                                target_item.setdefault('drive_extra_inputs', {})[extra_rel_key] = rel_in_drive
+                            else:
+                                target_item['drive_input_rel'] = rel_in_drive
+                            return
+                except OSError:
+                    pass
+
+            if allow_preshrink:
+                src_p, _shrink_meta = _prepare_smart_upload(target_item['task'], src_p, target_item.get('params'), shrink_dir)
+                if _shrink_meta and extra_rel_key is None:
+                    target_item['input_filename'] = src_p.name
+
+            full_sha = _sha256_full(src_p)
+            digest = full_sha[:16]
+            size_b = src_p.stat().st_size
+            use_striped = bool(rclone_cli and size_b >= _PARALLEL_SPLIT_MIN_BYTES and extra_rel_key is None)
+            key = (full_sha, src_p.name, use_striped)
+            if key not in upload_jobs:
+                if use_striped:
+                    rem_dir = f'inputs/{digest}_parts'
+                    upload_jobs[key] = ('striped', rem_dir)
+                    striped_jobs.append((src_p, rem_dir))
+                else:
+                    rem_dir = f'inputs/{digest}'
+                    rem_file = f'{rem_dir}/{src_p.name}'
+                    upload_jobs[key] = ('single', rem_file)
+                    small_jobs.append((target_item['id'], src_p, rem_dir))
             else:
-                _log_progress(f"reusing already-staged input for {item['id']} ({remote_rel_file})...")
-            item['drive_input_rel'] = remote_rel_file
-    for tid_ex, sub_rel, ep_src in extra_stage_jobs:
-        digest = _sha256_prefix(ep_src, 16)
-        remote_rel_dir = f'inputs/{digest}'
-        remote_rel_file = f'{remote_rel_dir}/{ep_src.name}'
-        if (digest, ep_src.name) not in staged_cache:
-            _log_progress(f"staging extra input for {tid_ex} ({ep_src.name}) to Drive {remote_rel_dir}...")
-            _stage_to_drive(str(ep_src), remote_rel_dir, rclone_cli, remote_name, drive_root, env)
-            staged_cache[(digest, ep_src.name)] = remote_rel_file
-        by_id[tid_ex].setdefault('drive_extra_inputs', {})[f'{sub_rel}/{ep_src.name}'] = remote_rel_file
+                _log_progress(f"reusing queued upload for {target_item['id']} ({src_p.name})...")
+
+            kind_j, ref_val = upload_jobs[key]
+            if extra_rel_key is not None:
+                target_item.setdefault('drive_extra_inputs', {})[extra_rel_key] = ref_val
+            elif kind_j == 'striped':
+                target_item['drive_input_striped'] = ref_val
+            else:
+                target_item['drive_input_rel'] = ref_val
+
+        for item in normalized:
+            if item.get('input'):
+                _queue_local_file(item['input'], item, allow_preshrink=True)
+        for tid_ex, sub_rel, ep_src in extra_stage_jobs:
+            _queue_local_file(ep_src, by_id[tid_ex], extra_rel_key=f'{sub_rel}/{Path(ep_src).name}', allow_preshrink=False)
+
+        for src_p, _rem_dir in striped_jobs:
+            _stage_striped_to_drive(str(src_p), rclone_cli, remote_name, env)
+
+        if small_jobs:
+            if len(small_jobs) == 1:
+                _tid_s, _sp_s, _rd_s = small_jobs[0]
+                _stage_to_drive(str(_sp_s), _rd_s, rclone_cli, remote_name, drive_root, env)
+            else:
+                with ThreadPoolExecutor(max_workers=min(3, len(small_jobs))) as pool:
+                    futs = [
+                        pool.submit(_stage_to_drive, str(_sp_s), _rd_s, rclone_cli, remote_name, drive_root, env)
+                        for _tid_s, _sp_s, _rd_s in small_jobs
+                    ]
+                    for fut in futs:
+                        fut.result()
 
     should_keep = False
     reused_session = False

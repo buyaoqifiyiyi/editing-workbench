@@ -29,3 +29,4 @@ description: Google Colab GPU extension for OpenEdit Video Workbench (`colab-3d`
 - **零 API 费云端 VLM 导演审片官（`--task vlm-review`）**：基于 `Qwen2.5-VL / Qwen3-VL`（Apache-2.0，16GB 显卡自动 4-bit NF4 量化），输出 `vlm_review.json`、`vlm_review.md` 与拼接联系表 `contact_sheet.jpg`。
 - **传统独立超分/白模命令（`colab-sr` / `colab-3d`）**：仍兼容保留；完整指南可通过 `openedit-engine` 调用 `read_guide("reference/colab-3d")` 与 `read_guide("reference/colab-sr")`。
 - **防漏费铁律**：所有任务完成后务必确认 `openedit cloud status --live` 返回 `active_assignments: 0`（无残留活动会话）。
+- **免等加速上传策略**：任务 `"input"` 支持传 `drive://projects/...`（或放进已同步的 `G:\我的云端硬盘\OpenEditCloud\`）直接 0 上传秒读云盘原片；`transcribe` / `separate` / `vlm-review` / `shot-search` 会自动无损抽音频或轻量分析代理后再传，而视觉出片类任务（`sr-upscale`、`rife-vfi`、`vace`、`matting-hr`、`sam2`、`depth`）100% 保持原画质并在 `>=20 MB` 时自动 4 路并行字节切块无损合体上传。

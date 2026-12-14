@@ -3141,13 +3141,23 @@ if any(t.get('task') in _TRANSFORMERS_TASKS for t in tasks):
         _pip_install('transformers>=4.56.0,<4.58.0', 'accelerate', 'safetensors', 'huggingface_hub')
 
 if any(t.get('task') for t in tasks) and any(
-    t.get('input') or t.get('extra_inputs') or t.get('drive_input_rel') or t.get('drive_extra_inputs')
+    t.get('input') or t.get('extra_inputs') or t.get('drive_input_rel') or t.get('drive_input_striped') or t.get('drive_extra_inputs')
     for t in tasks
 ):
     print('[openedit-cloud] downloading staged batch inputs via Drive REST API...', flush=True)
+    import hashlib as _hashlib
+    from concurrent.futures import ThreadPoolExecutor as _TPE
     _input_cache = Path('/tmp/oe_input_cache')
     _input_cache.mkdir(parents=True, exist_ok=True)
     _fetched_rel = {}
+    def _link_or_copy(cached_file, dst_path):
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        if dst_path.exists() or dst_path.is_symlink():
+            dst_path.unlink()
+        try:
+            os.symlink(cached_file, dst_path)
+        except OSError:
+            shutil.copy2(cached_file, dst_path)
     def _fetch_cached_input(rel_path, dst_path):
         norm_rel = str(rel_path).replace('\\', '/').strip('/')
         cached = _fetched_rel.get(norm_rel)
@@ -3157,16 +3167,54 @@ if any(t.get('task') for t in tasks) and any(
             if not ok:
                 raise RuntimeError(f'Staged Drive input not found: OpenEditCloud/{norm_rel}')
             _fetched_rel[norm_rel] = cached
-        dst_path.parent.mkdir(parents=True, exist_ok=True)
-        if dst_path.exists() or dst_path.is_symlink():
-            dst_path.unlink()
-        try:
-            os.symlink(cached, dst_path)
-        except OSError:
-            shutil.copy2(cached, dst_path)
+        _link_or_copy(cached, dst_path)
+    def _fetch_striped_input(striped_rel, dst_path):
+        norm_rel = str(striped_rel).replace('\\', '/').strip('/')
+        cached = _fetched_rel.get(norm_rel)
+        if cached is None:
+            stripe_dir = _input_cache / norm_rel
+            manifest_p = stripe_dir / 'manifest.json'
+            if not _drive.download_file(f'{norm_rel}/manifest.json', manifest_p, skip_if_same_size=False):
+                raise RuntimeError(f'Staged striped manifest not found: OpenEditCloud/{norm_rel}/manifest.json')
+            manifest = json.loads(manifest_p.read_text(encoding='utf-8'))
+            cached = stripe_dir / manifest['filename']
+            expected_bytes = int(manifest['total_bytes'])
+            expected_sha = str(manifest['sha256'])
+            if not (cached.is_file() and cached.stat().st_size == expected_bytes):
+                parts = list(manifest['parts'])
+                def _dl_part(pm):
+                    p_local = stripe_dir / pm['name']
+                    if not _drive.download_file(f'{norm_rel}/{pm["name"]}', p_local, skip_if_same_size=True):
+                        raise RuntimeError(f'Missing striped part: OpenEditCloud/{norm_rel}/{pm["name"]}')
+                    return p_local, int(pm['bytes'])
+                with _TPE(max_workers=min(4, len(parts))) as pool:
+                    dl_results = list(pool.map(_dl_part, parts))
+                part_tmp = cached.with_name(f'.{cached.name}.reasm')
+                h = _hashlib.sha256()
+                written = 0
+                with open(part_tmp, 'wb') as out_fh:
+                    for p_local, _p_sz in dl_results:
+                        with open(p_local, 'rb') as pf:
+                            while True:
+                                blk = pf.read(1024 * 1024)
+                                if not blk:
+                                    break
+                                out_fh.write(blk)
+                                h.update(blk)
+                                written += len(blk)
+                        p_local.unlink(missing_ok=True)
+                if written != expected_bytes or h.hexdigest() != expected_sha:
+                    part_tmp.unlink(missing_ok=True)
+                    raise RuntimeError(f'Striped input integrity mismatch for {manifest["filename"]}')
+                os.replace(part_tmp, cached)
+            _fetched_rel[norm_rel] = cached
+        _link_or_copy(cached, dst_path)
     for _t in tasks:
         _tid = _t['id']
-        if _t.get('drive_input_rel'):
+        if _t.get('drive_input_striped'):
+            _fname = _t.get('input_filename') or Path(_t['drive_input_striped']).name
+            _fetch_striped_input(_t['drive_input_striped'], work / 'in' / _tid / _fname)
+        elif _t.get('drive_input_rel'):
             _fname = _t.get('input_filename') or Path(_t['drive_input_rel']).name
             _fetch_cached_input(_t['drive_input_rel'], work / 'in' / _tid / _fname)
         for _sub_rel, _ex_drive_rel in (_t.get('drive_extra_inputs') or {}).items():

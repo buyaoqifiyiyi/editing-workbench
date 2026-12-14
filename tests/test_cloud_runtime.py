@@ -829,6 +829,123 @@ class CloudRuntimeTests(unittest.TestCase):
             self.assertIn('/tmp/oe_input_cache', compiled_scripts[0])
             self.assertIn('_drive.download_file', compiled_scripts[0])
 
+    def test_smart_preshrink_drive_passthrough_and_striped_reassembly(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory(prefix='openedit-accel-') as tmp:
+            root = Path(tmp)
+            # 1. Smart pre-shrink only touches analysis/audio tasks; visual tasks stay byte-identical
+            big_vid = root / 'chapter.mp4'
+            big_vid.write_bytes(b'V' * (3 * 1024 * 1024))
+            shrink_dir = root / 'shrink'
+            shrink_dir.mkdir()
+
+            def _fake_ff(cmd, **_kw):
+                Path(cmd[-1]).write_bytes(b'F' * 1024)
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            with patch.object(cloud_runtime.shutil, 'which', return_value='ffmpeg.exe'), \
+                 patch.object(cloud_runtime.subprocess, 'run', side_effect=_fake_ff) as mock_ff:
+                for vis in ('sr-upscale', 'rife-vfi', 'vace', 'matting-hr', 'depth'):
+                    out_p, meta = cloud_runtime._prepare_smart_upload(vis, big_vid, {}, shrink_dir)
+                    self.assertEqual(out_p, big_vid)
+                    self.assertIsNone(meta)
+                mock_ff.assert_not_called()
+
+                out_tr, m_tr = cloud_runtime._prepare_smart_upload('transcribe', big_vid, {}, shrink_dir)
+                self.assertEqual(out_tr.suffix, '.flac')
+                self.assertIsNotNone(m_tr)
+                out_sep, _ = cloud_runtime._prepare_smart_upload('separate', big_vid, {}, shrink_dir)
+                self.assertEqual(out_sep.suffix, '.flac')
+                out_vlm, _ = cloud_runtime._prepare_smart_upload('vlm-review', big_vid, {}, shrink_dir)
+                self.assertEqual(out_vlm.suffix, '.mp4')
+
+            # 2. Direct drive:// URI & synced drive_root zero-upload pass-through
+            self.assertEqual(cloud_runtime._parse_drive_uri('drive://OpenEditCloud/projects/a/ch04.mp4'), 'projects/a/ch04.mp4')
+            with self.assertRaises(ValueError):
+                cloud_runtime._parse_drive_uri('drive://../secret.mp4')
+
+            eng = root / 'engine'
+            eng.mkdir()
+            extensions.save_settings(engine_dir=eng, compute_mode='cloud_thin', cloud_profile='l4-24g')
+            gdrive = root / 'GDrive'
+            synced = gdrive / 'projects' / 'a' / 'synced.mp4'
+            synced.parent.mkdir(parents=True)
+            synced.write_bytes(b'SYNCED' * 100)
+            compiled_scripts = []
+            layer1 = {
+                'ready': True,
+                'colab_cli': 'colab.exe',
+                'rclone_cli': 'rclone.exe',
+                'rclone_remote': {'remote_name': 'gdrive', 'config_path': str(root / 'rclone.conf')},
+                'drive_workspace': {'path': str(gdrive)},
+            }
+            fake_oauth = {'client_id': 'cid', 'client_secret': 'csec', 'refresh_token': 'rtok', 'access_token': 'atok'}
+            with patch.object(cloud_runtime, 'probe_layer1', return_value=layer1), \
+                 patch.object(cloud_runtime, '_extract_drive_oauth_payload', return_value=fake_oauth), \
+                 patch.object(cloud_runtime, '_allocate_gpu_session', return_value='L4'), \
+                 patch.object(cloud_runtime, '_remote_file_size', side_effect=[12345, synced.stat().st_size]), \
+                 patch.object(cloud_runtime, '_stage_to_drive', side_effect=AssertionError('should not upload')), \
+                 patch.object(cloud_runtime, '_exec_detached_and_stream', side_effect=lambda _c, _s, sp, **_kw: compiled_scripts.append(Path(sp).read_text(encoding='utf-8')) or {'cursor': 0, 'rc': 0}), \
+                 patch.object(cloud_runtime.colab_sr, '_run_colab', return_value=SimpleNamespace(returncode=0, stdout='Usage rate: 0.0/hr\nActive assignments: 0\n', stderr='')), \
+                 patch('subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')):
+                res = cloud_runtime.run_cloud_batch(
+                    [
+                        {'id': 'd1', 'task': 'rife-vfi', 'input': 'drive://projects/a/ch04.mp4'},
+                        {'id': 'd2', 'task': 'rife-vfi', 'input': str(synced)},
+                    ],
+                    out_dir=root / 'out_drive',
+                    engine_dir=eng,
+                    ephemeral=True,
+                )
+            self.assertEqual(res['task_count'], 2)
+            self.assertIn('projects/a/ch04.mp4', compiled_scripts[0])
+            self.assertIn('projects/a/synced.mp4', compiled_scripts[0])
+
+            # 3. Striped byte split -> upload -> cache hit -> exact SHA-256 reassembly
+            big_blob = (b'0123456789ABCDEF' * 1024 * 800)[:13 * 1024 * 1024]
+            big_file = root / 'stripe_test.mp4'
+            big_file.write_bytes(big_blob)
+            uploaded_parts = {}
+            uploaded_manifest = {}
+
+            def _fake_subproc(cmd, **_kw):
+                if cmd[1] == 'copy':
+                    src_dir = Path(cmd[2])
+                    self.assertIn('--transfers', cmd)
+                    self.assertNotIn('manifest.json', [p.name for p in src_dir.iterdir()])
+                    for pf in src_dir.iterdir():
+                        uploaded_parts[pf.name] = pf.read_bytes()
+                    return SimpleNamespace(returncode=0, stdout='', stderr='')
+                if cmd[1] == 'copyto':
+                    uploaded_manifest['raw'] = Path(cmd[2]).read_text(encoding='utf-8')
+                    return SimpleNamespace(returncode=0, stdout='', stderr='')
+                raise AssertionError(cmd)
+
+            with patch.object(cloud_runtime, '_remote_file_size', return_value=None), \
+                 patch.object(cloud_runtime.subprocess, 'run', side_effect=_fake_subproc):
+                rel_dir = cloud_runtime._stage_striped_to_drive(big_file, Path('rclone.exe'), 'gdrive', {}, num_parts=4)
+            manifest_obj = json.loads(uploaded_manifest['raw'])
+            self.assertEqual(len(manifest_obj['parts']), 3)  # ceil(13MB / 6MB) = 3 parts
+            reassembled = b''.join(uploaded_parts[p['name']] for p in manifest_obj['parts'])
+            self.assertEqual(reassembled, big_blob)
+            self.assertEqual(manifest_obj['sha256'], cloud_runtime._sha256_full(big_file))
+
+            # Second call hits manifest cache without uploading
+            with patch.object(cloud_runtime, '_remote_file_size', return_value=len(uploaded_manifest['raw'])), \
+                 patch.object(cloud_runtime.subprocess, 'run', side_effect=AssertionError('cache hit should skip')):
+                rel_dir2 = cloud_runtime._stage_striped_to_drive(big_file, Path('rclone.exe'), 'gdrive', {}, num_parts=4)
+            self.assertEqual(rel_dir2, rel_dir)
+
+            # Remote script compiles cleanly with striped task spec
+            script_src = cloud_tasks.build_batch_remote_script('gdrive', 'scratch/x', [{
+                'id': 's1', 'task': 'rife-vfi', 'model': 'rife-v4.26', 'license': 'MIT',
+                'commercial_safe': True, 'input': None, 'input_filename': 'stripe_test.mp4',
+                'drive_input_striped': rel_dir, 'extra_inputs': {}, 'params': {},
+            }])
+            ast.parse(script_src)
+            self.assertIn('def _fetch_striped_input(', script_src)
+
 
 if __name__ == '__main__':
     unittest.main()
