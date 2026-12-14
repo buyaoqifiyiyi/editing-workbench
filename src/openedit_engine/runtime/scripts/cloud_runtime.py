@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import configparser
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -1653,6 +1654,17 @@ def stop_persistent_session(
     }
 
 
+def _sha256_prefix(local_path, length=16):
+    h = hashlib.sha256()
+    with open(local_path, 'rb') as fh:
+        while True:
+            blk = fh.read(1024 * 1024)
+            if not blk:
+                break
+            h.update(blk)
+    return h.hexdigest()[:length]
+
+
 def _stage_to_drive(local_path, remote_dir, rclone_cli, remote_name, drive_root, env):
     src = Path(local_path).resolve()
     size_mb = src.stat().st_size / (1024 * 1024) if src.is_file() else 0.0
@@ -1662,8 +1674,10 @@ def _stage_to_drive(local_path, remote_dir, rclone_cli, remote_name, drive_root,
         proc = subprocess.run(
             [
                 str(rclone_cli), 'copy', str(src), f'{remote_name}:OpenEditCloud/{remote_dir}',
-                '--retries', '5', '--low-level-retries', '10', '--retries-sleep', '3s',
-                '--drive-chunk-size', '64M',
+                '--size-only', '-v',
+                '--retries', '8', '--low-level-retries', '15', '--retries-sleep', '2s',
+                '--contimeout', '20s', '--timeout', '60s', '--expect-continue-timeout', '5s',
+                '--drive-chunk-size', '8M', '--drive-upload-cutoff', '8M',
             ],
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -1676,6 +1690,9 @@ def _stage_to_drive(local_path, remote_dir, rclone_cli, remote_name, drive_root,
         )
         if proc.returncode != 0:
             raise RuntimeError(f'rclone copy upload failed: {(proc.stderr or proc.stdout or "").strip()[-600:]}')
+        err_txt = (proc.stderr or '') + '\n' + (proc.stdout or '')
+        if 'Skipped copy' in err_txt or 'There was nothing to transfer' in err_txt:
+            _log_progress(f'Drive input cache HIT for {src.name} (OpenEditCloud/{remote_dir}, skipped re-upload)')
         return f'{remote_name}:OpenEditCloud/{remote_dir}/{src.name}'
     if drive_root is not None:
         dst_dir = Path(drive_root) / remote_dir
@@ -2090,13 +2107,30 @@ def run_cloud_batch(
     conf_path = Path(layer1['rclone_remote']['config_path'])
     drive_root = (layer1.get('drive_workspace') or {}).get('path')
 
+    staged_cache = {}
+    by_id = {it['id']: it for it in normalized}
     for item in normalized:
         if item.get('input'):
-            _log_progress(f"staging input for {item['id']} ({Path(item['input']).name}) to Drive...")
-            _stage_to_drive(item['input'], f"{remote_scratch}/in/{item['id']}", rclone_cli, remote_name, drive_root, env)
+            src_p = Path(item['input'])
+            digest = _sha256_prefix(src_p, 16)
+            remote_rel_dir = f'inputs/{digest}'
+            remote_rel_file = f'{remote_rel_dir}/{src_p.name}'
+            if (digest, src_p.name) not in staged_cache:
+                _log_progress(f"staging input for {item['id']} ({src_p.name}) to Drive {remote_rel_dir}...")
+                _stage_to_drive(str(src_p), remote_rel_dir, rclone_cli, remote_name, drive_root, env)
+                staged_cache[(digest, src_p.name)] = remote_rel_file
+            else:
+                _log_progress(f"reusing already-staged input for {item['id']} ({remote_rel_file})...")
+            item['drive_input_rel'] = remote_rel_file
     for tid_ex, sub_rel, ep_src in extra_stage_jobs:
-        _log_progress(f"staging extra input for {tid_ex} ({ep_src.name}) to Drive...")
-        _stage_to_drive(str(ep_src), f"{remote_scratch}/in/{tid_ex}/{sub_rel}", rclone_cli, remote_name, drive_root, env)
+        digest = _sha256_prefix(ep_src, 16)
+        remote_rel_dir = f'inputs/{digest}'
+        remote_rel_file = f'{remote_rel_dir}/{ep_src.name}'
+        if (digest, ep_src.name) not in staged_cache:
+            _log_progress(f"staging extra input for {tid_ex} ({ep_src.name}) to Drive {remote_rel_dir}...")
+            _stage_to_drive(str(ep_src), remote_rel_dir, rclone_cli, remote_name, drive_root, env)
+            staged_cache[(digest, ep_src.name)] = remote_rel_file
+        by_id[tid_ex].setdefault('drive_extra_inputs', {})[f'{sub_rel}/{ep_src.name}'] = remote_rel_file
 
     should_keep = False
     reused_session = False
@@ -2177,7 +2211,8 @@ def run_cloud_batch(
     rclone_pull = subprocess.run(
         [
             str(rclone_cli), 'copy', f'{remote_name}:OpenEditCloud/{remote_scratch}/out', str(out_path),
-            '--retries', '5', '--low-level-retries', '10', '--retries-sleep', '3s',
+            '--retries', '8', '--low-level-retries', '15', '--retries-sleep', '2s',
+            '--contimeout', '20s', '--timeout', '60s',
         ],
         stdin=subprocess.DEVNULL,
         capture_output=True,

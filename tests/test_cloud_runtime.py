@@ -295,7 +295,11 @@ class CloudRuntimeTests(unittest.TestCase):
 
             self.assertEqual(dst, 'gdrive:OpenEditCloud/scratch/job/in/t1/big_clip.mp4')
             self.assertIn('--retries', seen['cmd'])
+            self.assertIn('--size-only', seen['cmd'])
+            self.assertIn('--timeout', seen['cmd'])
             self.assertIn('--drive-chunk-size', seen['cmd'])
+            self.assertEqual(seen['cmd'][seen['cmd'].index('--drive-chunk-size') + 1], '8M')
+            self.assertIn('--drive-upload-cutoff', seen['cmd'])
             self.assertGreaterEqual(seen['timeout'], 600)
             self.assertFalse((drive_root / 'scratch' / 'job' / 'in' / 't1' / 'big_clip.mp4').exists())
 
@@ -768,6 +772,62 @@ class CloudRuntimeTests(unittest.TestCase):
             self.assertIn('/tmp/oe_batch_oe-batch-1234abcd.log', launch_src)
             self.assertIn('/content/oe_batch_oe-batch-1234abcd_wrapper.py', launch_src)
             self.assertIn('/tmp/oe_batch_oe-batch-1234abcd.log', poll_src)
+
+    def test_batch_dedups_inputs_by_sha256_and_uses_colab_input_cache(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory(prefix='openedit-dedup-') as tmp:
+            root = Path(tmp)
+            eng = root / 'engine'
+            eng.mkdir()
+            extensions.save_settings(engine_dir=eng, compute_mode='cloud_thin', cloud_profile='l4-24g')
+            clip = root / 'shared.mp4'
+            clip.write_bytes(b'hello-shared-video-bytes')
+            out_dir = root / 'out'
+            staged_calls = []
+            compiled_scripts = []
+
+            def _fake_stage(local_p, remote_rel, *_a, **_kw):
+                staged_calls.append((Path(local_p).name, remote_rel))
+                return f'gdrive:OpenEditCloud/{remote_rel}/{Path(local_p).name}'
+
+            def _fake_stream(_cli, _sess, script_path, **_kw):
+                compiled_scripts.append(Path(script_path).read_text(encoding='utf-8'))
+                return {'cursor': 0, 'rc': 0}
+
+            layer1 = {
+                'ready': True,
+                'colab_cli': 'colab.exe',
+                'rclone_cli': 'rclone.exe',
+                'rclone_remote': {'remote_name': 'gdrive', 'config_path': str(root / 'rclone.conf')},
+                'drive_workspace': {'path': None},
+            }
+            fake_oauth = {'client_id': 'cid', 'client_secret': 'csec', 'refresh_token': 'rtok', 'access_token': 'atok'}
+            with patch.object(cloud_runtime, 'probe_layer1', return_value=layer1), \
+                 patch.object(cloud_runtime, '_extract_drive_oauth_payload', return_value=fake_oauth), \
+                 patch.object(cloud_runtime, '_allocate_gpu_session', return_value='L4'), \
+                 patch.object(cloud_runtime, '_stage_to_drive', side_effect=_fake_stage), \
+                 patch.object(cloud_runtime, '_exec_detached_and_stream', side_effect=_fake_stream), \
+                 patch.object(cloud_runtime.colab_sr, '_run_colab', return_value=SimpleNamespace(returncode=0, stdout='Usage rate: 0.0/hr\nActive assignments: 0\n', stderr='')), \
+                 patch('subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')):
+                res = cloud_runtime.run_cloud_batch(
+                    [
+                        {'id': 't1', 'task': 'rife-vfi', 'input': str(clip)},
+                        {'id': 't2', 'task': 'depth', 'input': str(clip)},
+                    ],
+                    out_dir=out_dir,
+                    engine_dir=eng,
+                    ephemeral=True,
+                )
+            self.assertEqual(res['task_count'], 2)
+            self.assertEqual(len(staged_calls), 1)
+            expected_digest = cloud_runtime._sha256_prefix(clip, 16)
+            self.assertEqual(staged_calls[0], ('shared.mp4', f'inputs/{expected_digest}'))
+            self.assertEqual(len(compiled_scripts), 1)
+            ast.parse(compiled_scripts[0])
+            self.assertIn(f'inputs/{expected_digest}/shared.mp4', compiled_scripts[0])
+            self.assertIn('/tmp/oe_input_cache', compiled_scripts[0])
+            self.assertIn('_drive.download_file', compiled_scripts[0])
 
 
 if __name__ == '__main__':

@@ -3140,8 +3140,37 @@ if any(t.get('task') in _TRANSFORMERS_TASKS for t in tasks):
     if _need_tfm:
         _pip_install('transformers>=4.56.0,<4.58.0', 'accelerate', 'safetensors', 'huggingface_hub')
 
-if any(t.get('task') for t in tasks) and any(t.get('input') or t.get('extra_inputs') for t in tasks):
+if any(t.get('task') for t in tasks) and any(
+    t.get('input') or t.get('extra_inputs') or t.get('drive_input_rel') or t.get('drive_extra_inputs')
+    for t in tasks
+):
     print('[openedit-cloud] downloading staged batch inputs via Drive REST API...', flush=True)
+    _input_cache = Path('/tmp/oe_input_cache')
+    _input_cache.mkdir(parents=True, exist_ok=True)
+    _fetched_rel = {}
+    def _fetch_cached_input(rel_path, dst_path):
+        norm_rel = str(rel_path).replace('\\', '/').strip('/')
+        cached = _fetched_rel.get(norm_rel)
+        if cached is None:
+            cached = _input_cache / norm_rel
+            ok = _drive.download_file(norm_rel, cached, skip_if_same_size=True)
+            if not ok:
+                raise RuntimeError(f'Staged Drive input not found: OpenEditCloud/{norm_rel}')
+            _fetched_rel[norm_rel] = cached
+        dst_path.parent.mkdir(parents=True, exist_ok=True)
+        if dst_path.exists() or dst_path.is_symlink():
+            dst_path.unlink()
+        try:
+            os.symlink(cached, dst_path)
+        except OSError:
+            shutil.copy2(cached, dst_path)
+    for _t in tasks:
+        _tid = _t['id']
+        if _t.get('drive_input_rel'):
+            _fname = _t.get('input_filename') or Path(_t['drive_input_rel']).name
+            _fetch_cached_input(_t['drive_input_rel'], work / 'in' / _tid / _fname)
+        for _sub_rel, _ex_drive_rel in (_t.get('drive_extra_inputs') or {}).items():
+            _fetch_cached_input(_ex_drive_rel, work / 'in' / _tid / _sub_rel)
     if _drive.resolve_folder(f'{REMOTE_SCRATCH}/in'):
         _drive.download_dir(f'{REMOTE_SCRATCH}/in', work / 'in')
 
