@@ -250,6 +250,13 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 - 通过 `openedit prompt-craft list / compile / lint`（MCP `start_job(operation="prompt-craft", ...)`）直接调用结构化电影级运镜词典（22 项运镜 + 4 时相 + 12 景别 + 6 焦段 + 7 布光 + 5 胶片质感）与分模型提示词编译器（支持 `veo`/`seedance`/`sora`/`kling`/`wan`/`runway`/`hailuo`/`happywan` 及 `flux`/`midjourney`/`gpt_image`/`seedream`/`nano3`），并自动按 `live_action`/`3d_animation`/`2d_anime` 做媒介防泄漏编译。
 - 统一 `lint` 同时覆盖多轨冲突运镜、高危 AI 抽卡运镜后期兜底（`camera_motion` / `EffectCraft` / `shader-fx` / `blender`）、2D 实拍光学词泄漏、3D 写实词漂移、空泛词、实体比喻、Veo 对白字数预算、FLUX/Runway 负向词禁忌及同场 180° 越轴警告。详见 [分镜与镜头语言](storyboard-blocking-camera.md) 与 [提示词编译手册](prompt-compilation-craft.md)。
 
+<a id="whitebox-previs"></a>
+## 3D 白模动作母版与白盒预演工作台（whitebox）
+
+- 通过 `openedit whitebox`（MCP `start_job(operation="whitebox", ...)`）统一提供两套白模工作流：
+  - **实拍转 3D 白模/红白模动作母版**：`analyze`（PySceneDetect/FFmpeg 拆镜、`ceil` 向上取整、`<1.5s` 短镜自动分流 `keyframe_i2v` 防吞镜）→ `mannequin-prompt`（`blank_joint` 无性别无五官默认档 / `single_clay` / `multi_redwhite` / Stage-2 换皮提示词）→ `assemble`（按原镜时长提速拼回、无损回贴原声与左右分屏对照）；
+  - **从零 / 单图反解 `scene.json` 白盒预演**：`photo-grid`（10×10 刻度网格）→ `scaffold` → `probe`（纯数学 0 红灯体检）→ `render`（100% 离线 WebGL + HyperFrames 抽帧/MP4 + 幂等 `f0` 首帧修复）→ `prompt`（几何实测事实表与「继承/不继承」提示词）。详见 [3D 白模与白盒预演指南](whitebox-mannequin.md)。
+
 ## 其他扩展能力与验收边界
 
 - **Mesh Avatar 透明形象**：完整流程、坐标规范与变体授权边界详见 [`mesh-avatar`](#mesh-avatar) 与 [Mesh Avatar 流程与规范](mesh-avatar.md)。

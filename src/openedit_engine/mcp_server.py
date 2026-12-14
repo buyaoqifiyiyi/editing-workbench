@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 from typing import Any, Literal
 import anyio
 
@@ -35,6 +36,43 @@ def create_server(state_dir=None, *, check_releases=True):
     craft = CraftSessions(manager.state_dir)
     launch_error = None
     update_process = None
+    _state_cache_ttl = 15.0
+    _state_cache: dict[str, Any] = {'data': None, 'ts': 0.0, 'plugins_dir': None}
+
+    def _invalidate_state_cache() -> None:
+        _state_cache['data'] = None
+        _state_cache['ts'] = 0.0
+        _state_cache['plugins_dir'] = None
+
+    def _current_plugins_dir_key() -> str:
+        return os.environ.get('OPENEDIT_PLUGINS_DIR', '').strip()
+
+    async def _get_cached_state(
+        *,
+        live_cloud: bool = False,
+        live_accounts: Literal['none', 'colab', 'flow', 'all'] = 'none',
+        force: bool = False,
+    ) -> dict[str, Any]:
+        pdir_key = _current_plugins_dir_key()
+        now = time.monotonic()
+        if (
+            not live_cloud
+            and live_accounts == 'none'
+            and not force
+            and _state_cache['data'] is not None
+            and _state_cache['plugins_dir'] == pdir_key
+            and (now - float(_state_cache['ts'])) < _state_cache_ttl
+        ):
+            return _state_cache['data']
+        fresh = await asyncio.to_thread(
+            extensions.list_state,
+            live_cloud=live_cloud,
+            live_accounts=live_accounts,
+        )
+        _state_cache['data'] = fresh
+        _state_cache['ts'] = time.monotonic()
+        _state_cache['plugins_dir'] = pdir_key
+        return fresh
 
     @asynccontextmanager
     async def lifespan(server):
@@ -57,7 +95,7 @@ def create_server(state_dir=None, *, check_releases=True):
         instructions=(
             'Open-source video editing and VFX engine (FilmCraft + EffectCraft + FFmpeg + offline AI). '
             'For new or full-reedit creative work, first read_guide("planning") and consult search_knowledge to design both story/content progression and visual-audio editing decisions (including peer-reference study, proactive transition/connection creation, and contrast checks) before building timelines; for scoped edits, review only affected clips and adjacent transitions. '
-            'For standalone screenwriting, genre planning, storyboarding/blocking, or AI image/video prompt writing (even without timeline rendering), proactively use read_guide or search_knowledge across reference/screenwriting-craft, reference/genre-playbooks, reference/storyboard-blocking-camera, reference/prompt-compilation-craft, and reference/ai-video-prompting-and-appeal before drafting, and use prompt-craft (list/compile/lint) to compile cinematic camera moves and validate prompt hygiene. '
+            'For standalone screenwriting, genre planning, storyboarding/blocking, or AI image/video prompt writing (even without timeline rendering), proactively use read_guide or search_knowledge across reference/screenwriting-craft, reference/genre-playbooks, reference/storyboard-blocking-camera, reference/prompt-compilation-craft, reference/ai-video-prompting-and-appeal, and reference/whitebox-mannequin before drafting, and use prompt-craft (list/compile/lint) or whitebox (analyze/mannequin-prompt/assemble and photo-grid/scaffold/probe/prompt/render) for camera moves, 3D white-model conversion, and whitebox previs. '
             'start_job returns a job ID; poll job_status until terminal state and read_job_output for complete JSON. '
             'The server checks the workbench GitHub Releases in the background on connection. '
             'describe_operations reports the latest workbench_release outcome. '
@@ -143,6 +181,8 @@ def create_server(state_dir=None, *, check_releases=True):
         try:
             if arguments is not None and params is not None:
                 raise ValueError('Specify either arguments or params, not both')
+            if operation == 'cloud':
+                _invalidate_state_cache()
             tokens = (api.arguments_from_params(operation, params) if params is not None
                       else ([] if arguments is None else arguments))
             with anyio.CancelScope(shield=True):
@@ -331,15 +371,23 @@ def create_server(state_dir=None, *, check_releases=True):
     )
     async def workbench_panel() -> dict[str, Any]:
         """Open the interactive Video Workbench extension manager and environment status panel."""
-        return await asyncio.to_thread(extensions.list_state)
+        return await _get_cached_state()
 
     @server.tool(
         meta={'ui': {'visibility': ['app']}},
         structured_output=True,
     )
-    async def wb_state() -> dict[str, Any]:
-        """App-only tool: refresh core workbench, on-demand extensions, AI packs, and network settings."""
-        return await asyncio.to_thread(extensions.list_state)
+    async def wb_state(
+        live_cloud: StrictBool = False,
+        live_accounts: Literal['none', 'colab', 'flow', 'all'] = 'none',
+        force: StrictBool = False,
+    ) -> dict[str, Any]:
+        """App-only tool: refresh core workbench, on-demand extensions, AI packs, cloud readiness, accounts, and settings."""
+        return await _get_cached_state(
+            live_cloud=bool(live_cloud),
+            live_accounts=live_accounts,
+            force=bool(force),
+        )
 
     @server.tool(
         meta={'ui': {'visibility': ['app']}},
@@ -353,6 +401,7 @@ def create_server(state_dir=None, *, check_releases=True):
     ) -> dict[str, Any]:
         """App-only tool: start an async background job to install an on-demand extension or AI pack."""
         try:
+            _invalidate_state_cache()
             tokens = ['install', '--kind', kind, '--id', item_id]
             if skip_runtime:
                 tokens.append('--skip-runtime')
@@ -370,6 +419,7 @@ def create_server(state_dir=None, *, check_releases=True):
     async def wb_uninstall(item_id: str) -> dict[str, Any]:
         """App-only tool: uninstall a managed on-demand extension plugin."""
         try:
+            _invalidate_state_cache()
             return await asyncio.to_thread(extensions.uninstall_extension, item_id)
         except (ValueError, OSError) as exc:
             return {'status': 'failed', 'error': str(exc), 'id': item_id}
@@ -378,10 +428,28 @@ def create_server(state_dir=None, *, check_releases=True):
         meta={'ui': {'visibility': ['app']}},
         structured_output=True,
     )
-    async def wb_settings(proxy: str = '', hf_mirror: StrictBool = False) -> dict[str, Any]:
-        """App-only tool: save proxy and Hugging Face mirror settings to config.env."""
+    async def wb_settings(
+        proxy: str | None = None,
+        hf_mirror: StrictBool | None = None,
+        compute_mode: Literal['local', 'cloud_thin', 'hybrid'] | None = None,
+        cloud_profile: Literal['t4-16g', 'l4-24g', 'a100-80g'] | None = None,
+        cloud_drive_dir: str | None = None,
+        commercial_only: StrictBool | None = None,
+        models_cache: Literal['auto', 'hf_only', 'drive_only', 'refresh'] | None = None,
+    ) -> dict[str, Any]:
+        """App-only tool: save proxy, HF mirror, and thin-client cloud settings to config.env."""
         try:
-            return await asyncio.to_thread(extensions.save_settings, proxy=proxy, hf_mirror=bool(hf_mirror))
+            _invalidate_state_cache()
+            return await asyncio.to_thread(
+                extensions.save_settings,
+                proxy=proxy,
+                hf_mirror=None if hf_mirror is None else bool(hf_mirror),
+                compute_mode=compute_mode,
+                cloud_profile=cloud_profile,
+                cloud_drive_dir=cloud_drive_dir,
+                commercial_only=None if commercial_only is None else bool(commercial_only),
+                models_cache=models_cache,
+            )
         except (ValueError, OSError) as exc:
             return {'status': 'failed', 'error': str(exc)}
 

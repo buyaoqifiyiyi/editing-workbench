@@ -1,0 +1,774 @@
+"""Offline unit tests for 3-layer zero-compute cloud readiness, manifest handling, and rclone runner."""
+import ast
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from openedit_engine import api
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'src' / 'openedit_engine' / 'runtime' / 'scripts'
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+import cloud_runtime  # noqa: E402
+import cloud_tasks  # noqa: E402
+import extensions  # noqa: E402
+import open_engine  # noqa: E402
+
+
+class CloudRuntimeTests(unittest.TestCase):
+    def test_layer1_and_layer2_redacts_secrets_and_reads_manifest(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-cloud-test-') as tmp:
+            root = Path(tmp)
+            engine_dir = root / 'engine'
+            tools_dir = root / 'tools'
+            drive_dir = root / 'OpenEditCloud'
+            for sub in ('projects', 'models', 'linux-tools', 'scratch'):
+                (drive_dir / sub).mkdir(parents=True, exist_ok=True)
+
+            dummy_tar = drive_dir / 'linux-tools' / 'filmcraft-0.21.1-linux-x86_64.tar.gz'
+            dummy_tar.write_bytes(b'fc-tar-bytes')
+            smoke = root / 'smoke.json'
+            smoke.write_text(json.dumps({
+                'pillar2_render': {'build_rc': 0, 'strict_decode_rc': 0, 'build_seconds': 10.84},
+                'pillar3_birefnet_hr': {'ok': True, 'benchmark': {'cuda_device': 'NVIDIA L4', 'avg_ms_2048': 722.5, 'peak_vram_gb': 5.01}},
+            }), encoding='utf-8')
+
+            colab_exe = root / ('colab.exe' if sys.platform == 'win32' else 'colab')
+            colab_exe.write_text('stub', encoding='utf-8')
+            rclone_exe = root / ('rclone.exe' if sys.platform == 'win32' else 'rclone')
+            rclone_exe.write_text('stub', encoding='utf-8')
+            rclone_conf = root / 'rclone.conf'
+            secret_sentinel = 'SUPER_SECRET_REFRESH_TOKEN_DO_NOT_LEAK'
+            client_secret_sentinel = 'SUPER_SECRET_CLIENT_SECRET_DO_NOT_LEAK'
+            rclone_conf.write_text(
+                '[gdrive]\n'
+                'type = drive\n'
+                'scope = drive\n'
+                'client_id = test-client-id.apps.googleusercontent.com\n'
+                f'client_secret = {client_secret_sentinel}\n'
+                f'token = {{"access_token":"abc","refresh_token":"{secret_sentinel}","expiry":"2026-12-14T12:00:00Z"}}\n',
+                encoding='utf-8',
+            )
+
+            extensions.save_settings(
+                engine_dir=engine_dir,
+                compute_mode='cloud_thin',
+                cloud_profile='l4-24g',
+                cloud_drive_dir=str(drive_dir),
+                commercial_only=True,
+            )
+
+            with patch.object(cloud_runtime.runtime_paths, 'discover_colab_cli', return_value=colab_exe), \
+                    patch.object(cloud_runtime, '_probe_colab_auth', return_value={'authenticated': True, 'source': 'test'}), \
+                    patch.object(cloud_runtime.runtime_paths, 'discover_rclone_cli', return_value=rclone_exe), \
+                    patch.object(cloud_runtime.runtime_paths, 'discover_rclone_config', return_value=rclone_conf):
+                init_res = cloud_runtime.init_manifest(
+                    drive_dir=drive_dir, engine_dir=engine_dir, tools_dir=tools_dir, smoke_report=smoke, live=False,
+                )
+                self.assertEqual(init_res['status'], 'initialized')
+                status = cloud_runtime.probe_cloud_status(engine_dir=engine_dir, tools_dir=tools_dir, live=False)
+
+            serialized = json.dumps(status, ensure_ascii=False)
+            self.assertNotIn(secret_sentinel, serialized)
+            self.assertNotIn(client_secret_sentinel, serialized)
+            self.assertTrue(status['ready'])
+            self.assertEqual(status['compute_mode'], 'cloud_thin')
+            self.assertEqual(status['profile']['id'], 'l4-24g')
+            self.assertTrue(status['layer1']['rclone_remote']['has_custom_client_id'])
+            self.assertEqual(status['layer1']['rclone_remote']['token_expiry'], '2026-12-14T12:00:00Z')
+            self.assertTrue(status['layer2']['present'])
+            self.assertTrue(status['layer2']['linux_tools']['filmcraft']['size_matches'])
+            self.assertTrue(status['capabilities']['matting']['manifest_verified'])
+            self.assertTrue(status['capabilities']['matting']['cloud_ready'])
+
+    def test_live_probe_and_stop_all_with_mocks(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-cloud-live-') as tmp:
+            root = Path(tmp)
+            engine_dir = root / 'engine'
+            tools_dir = root / 'tools'
+            colab_exe = root / 'colab.exe'
+            colab_exe.write_text('stub', encoding='utf-8')
+            rclone_exe = root / 'rclone.exe'
+            rclone_exe.write_text('stub', encoding='utf-8')
+            rclone_conf = root / 'rclone.conf'
+            rclone_conf.write_text('[gdrive]\ntype = drive\nclient_id = cid\ntoken = {"refresh_token":"tok"}\n', encoding='utf-8')
+
+            class _Proc:
+                def __init__(self, rc, out, err=''):
+                    self.returncode = rc
+                    self.stdout = out
+                    self.stderr = err
+
+            def _fake_colab(_cli, args, **_kwargs):
+                if args == ['stop', '--all']:
+                    return _Proc(1, '', 'Not Found')
+                if args == ['sessions']:
+                    return _Proc(0, '[]')
+                if args == ['usage']:
+                    return _Proc(0, 'Current balance: 2719.99 compute units\nUsage rate: 0.00/hr\nActive assignments: 0\n')
+                raise AssertionError(f'Unexpected colab args: {args}')
+
+            def _fake_rclone(cmd, **_kwargs):
+                self.assertIn('about', cmd)
+                return _Proc(0, json.dumps({'total': 33751799234560, 'used': 66270000, 'free': 33751732964560}))
+
+            with patch.object(cloud_runtime.runtime_paths, 'discover_colab_cli', return_value=colab_exe), \
+                    patch.object(cloud_runtime, '_probe_colab_auth', return_value={'authenticated': True, 'source': 'test'}), \
+                    patch.object(cloud_runtime.runtime_paths, 'discover_rclone_cli', return_value=rclone_exe), \
+                    patch.object(cloud_runtime.runtime_paths, 'discover_rclone_config', return_value=rclone_conf), \
+                    patch.object(cloud_runtime.runtime_paths, 'discover_cloud_drive_dir', return_value=None), \
+                    patch.object(cloud_runtime.colab_sr, '_run_colab', side_effect=_fake_colab), \
+                    patch.object(cloud_runtime.subprocess, 'run', side_effect=_fake_rclone):
+                res = cloud_runtime.stop_all(engine_dir=engine_dir, tools_dir=tools_dir)
+
+            self.assertEqual(res['status'], 'stopped')
+            self.assertEqual(res['active_assignments'], 0)
+            self.assertEqual(res['balance'], 2719.99)
+            self.assertTrue(res['live']['rclone_ok'])
+            self.assertGreater(res['live']['drive_free_bytes'], 30 * 1024**4)
+
+    def test_dry_run_cloud_task_and_doctor_thin_routing(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-cloud-dry-') as tmp:
+            root = Path(tmp)
+            engine_dir = root / 'engine'
+            extensions.save_settings(engine_dir=engine_dir, compute_mode='cloud_thin', cloud_profile='l4-24g', commercial_only=True)
+            dry = cloud_runtime.run_cloud_task(task='matting-hr', dry_run=True, engine_dir=engine_dir)
+            self.assertEqual(dry['status'], 'dry_run')
+            self.assertEqual(dry['gpu'], 'L4')
+            self.assertTrue(dry['commercial_safe'])
+            self.assertEqual(dry['model_id'], 'ZhengPeng7/BiRefNet_HR')
+
+            routing = open_engine._build_capability_routing(
+                compute_mode='cloud_thin',
+                local_models={},
+                sam2_ok=False,
+                music_local_ok=False,
+                whisperx_ok=False,
+                blender_ok=False,
+                core_ok=True,
+                cloud_status={
+                    'profile': {'id': 'l4-24g'},
+                    'capabilities': {
+                        'matting': {'cloud_ready': True, 'model_id': 'ZhengPeng7/BiRefNet_HR', 'license': 'MIT', 'commercial_safe': True, 'manifest_verified': True},
+                        'render_build': {'cloud_ready': True, 'model_id': 'fc+ec', 'license': 'MIT', 'commercial_safe': True, 'manifest_verified': True},
+                    },
+                },
+            )
+            self.assertEqual(routing['matting']['preferred'], 'cloud')
+            self.assertEqual(routing['render_build']['preferred'], 'local')
+
+            tokens = api.arguments_from_params('cloud', {'subcommand': 'run', 'task': 'matting-hr', 'dry_run': True})
+            self.assertEqual(tokens, ['run', '--task', 'matting-hr', '--dry-run'])
+
+    def test_remote_cloud_scripts_parse_cleanly(self):
+        for task_name in tuple(cloud_tasks.CLOUD_TASK_CATALOG):
+            src = cloud_runtime._build_remote_cloud_script(task_name, 'gdrive', 'scratch/test-job', {})
+            ast.parse(src)
+            self.assertIn('/content/oe_drive_auth.json', src)
+            self.assertIn('googleapis.com/drive/v3/files', src)
+            self.assertNotIn('rclone.org/install.sh', src)
+            self.assertNotIn('rclone', src.lower())
+
+        batch_tasks = [
+            cloud_tasks.validate_task_spec({'id': 'bgm', 'task': 'music-gen-xl', 'params': {'prompt': 'cinematic'}}, idx=0),
+            cloud_tasks.validate_task_spec({'id': 'sep', 'task': 'separate', 'input_from_task': 'bgm'}, idx=1),
+            cloud_tasks.validate_task_spec({'id': 'asr', 'task': 'transcribe', 'input': 'a.wav'}, idx=2),
+            cloud_tasks.validate_task_spec({'id': 'sam', 'task': 'sam2', 'input': 'v.mp4', 'params': {'points': ['10,10:1']}}, idx=3),
+            cloud_tasks.validate_task_spec({'id': 'dep', 'task': 'depth', 'input': 'v.mp4'}, idx=4),
+            cloud_tasks.validate_task_spec({'id': 'srch', 'task': 'shot-search', 'input': 'v.mp4', 'params': {'queries': ['hero']}}, idx=5),
+            cloud_tasks.validate_task_spec({'id': 'mat', 'task': 'matting-hr', 'input': 'f.png'}, idx=6),
+            cloud_tasks.validate_task_spec({'id': 'bld', 'task': 'render-build', 'input': 'p.json'}, idx=7),
+        ]
+        batch_src = cloud_tasks.build_batch_remote_script('gdrive', 'scratch/batch-job', batch_tasks)
+        ast.parse(batch_src)
+        for token in (
+            'transformers>=4.56.0,<4.58.0', 'ACESTEP_CHECKPOINTS_DIR', 'demucs_infer',
+            'AutoModelForSpeechSeq2Seq', 'input_points', 'diffusers>=0.37.0', 'find_spec',
+            '_request_with_retry', 'bytes */{total_size}', '.part',
+        ):
+            self.assertIn(token, batch_src)
+        self.assertNotIn('rclone', batch_src.lower())
+
+    def test_extract_drive_oauth_payload(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-oauth-extract-') as tmp:
+            conf = Path(tmp) / 'rclone.conf'
+            conf.write_text(
+                "[gdrive]\n"
+                "type = drive\n"
+                "client_id = cid-123\n"
+                "client_secret = sec-456\n"
+                'token = {"access_token":"acc-1","refresh_token":"ref-999","token_type":"Bearer"}\n',
+                encoding='utf-8',
+            )
+            payload = cloud_runtime._extract_drive_oauth_payload(conf, 'gdrive')
+            self.assertEqual(payload['client_id'], 'cid-123')
+            self.assertEqual(payload['client_secret'], 'sec-456')
+            self.assertEqual(payload['refresh_token'], 'ref-999')
+            self.assertEqual(payload['access_token'], 'acc-1')
+
+    def test_exec_detached_and_stream_survives_poll_blip(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory(prefix='openedit-poll-test-') as tmp:
+            script = Path(tmp) / 'remote.py'
+            script.write_text("print('ok')\n", encoding='utf-8')
+            calls = []
+            poll_num = {'n': 0}
+
+            def _fake_colab(_cli, args, **_kw):
+                calls.append(list(args))
+                if args[0] == 'upload':
+                    self.assertEqual(args[4], 'content/oe_batch_default_task.py')
+                    return SimpleNamespace(returncode=0, stdout='', stderr='')
+                exec_file = Path(args[args.index('-f') + 1]).name
+                if exec_file == 'launch.py':
+                    return SimpleNamespace(returncode=0, stdout='OE_LAUNCHED:1234\n', stderr='')
+                poll_num['n'] += 1
+                if poll_num['n'] == 1:
+                    return SimpleNamespace(
+                        returncode=0,
+                        stdout='OE_POLL:' + json.dumps({'next': 12, 'chunk': 'line 1\n', 'done': False, 'rc': None, 'alive': True}) + '\n',
+                        stderr='',
+                    )
+                if poll_num['n'] == 2:
+                    raise ValueError('colab failed (exit 1): RuntimeError: Connection was lost.')
+                if poll_num['n'] == 3:
+                    return SimpleNamespace(returncode=0, stdout='truncated-no-marker', stderr='')
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout='OE_POLL:' + json.dumps({'next': 24, 'chunk': 'line 2 done\n', 'done': True, 'rc': 0, 'alive': False}) + '\n',
+                    stderr='',
+                )
+
+            with patch.object(cloud_runtime.colab_sr, '_run_colab', side_effect=_fake_colab), patch.object(cloud_runtime.time, 'sleep'):
+                res = cloud_runtime._exec_detached_and_stream(
+                    Path('colab.exe'), 'oe-test', script, env={}, timeout=120, poll_interval=0.01, max_poll_errors=5,
+                )
+            self.assertEqual(res, {'cursor': 24, 'rc': 0})
+            self.assertEqual(calls[0][0], 'upload')
+            self.assertEqual(poll_num['n'], 4)
+
+            # Remote rc=1 fails immediately without retrying poll loop
+            fatal_calls = {'n': 0}
+
+            def _fake_fatal(_cli, args, **_kw):
+                if args[0] == 'upload':
+                    return SimpleNamespace(returncode=0, stdout='', stderr='')
+                exec_file = Path(args[args.index('-f') + 1]).name
+                if exec_file == 'launch.py':
+                    return SimpleNamespace(returncode=0, stdout='OE_LAUNCHED:1234\n', stderr='')
+                fatal_calls['n'] += 1
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout='OE_POLL:' + json.dumps({'next': 0, 'chunk': 'boom\n', 'done': True, 'rc': 1, 'alive': False}) + '\n',
+                    stderr='',
+                )
+
+            with patch.object(cloud_runtime.colab_sr, '_run_colab', side_effect=_fake_fatal), patch.object(cloud_runtime.time, 'sleep'):
+                with self.assertRaises(cloud_runtime._RemoteBatchFatalError):
+                    cloud_runtime._exec_detached_and_stream(
+                        Path('colab.exe'), 'oe-test', script, env={}, timeout=120, poll_interval=0.01, max_poll_errors=5,
+                    )
+            self.assertEqual(fatal_calls['n'], 1)
+
+    def test_stage_to_drive_prefers_sync_rclone_with_dynamic_timeout_even_when_drive_mounted(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory(prefix='openedit-stage-sync-') as tmp:
+            root = Path(tmp)
+            src = root / 'big_clip.mp4'
+            src.write_bytes(b'0' * (2 * 1024 * 1024))
+            drive_root = root / 'GDrive'
+            drive_root.mkdir()
+            seen = {}
+
+            def _fake_run(cmd, **kw):
+                seen['cmd'] = cmd
+                seen['timeout'] = kw.get('timeout')
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            with patch.object(cloud_runtime.subprocess, 'run', side_effect=_fake_run):
+                dst = cloud_runtime._stage_to_drive(src, 'scratch/job/in/t1', Path('rclone.exe'), 'gdrive', drive_root, {})
+
+            self.assertEqual(dst, 'gdrive:OpenEditCloud/scratch/job/in/t1/big_clip.mp4')
+            self.assertIn('--retries', seen['cmd'])
+            self.assertIn('--drive-chunk-size', seen['cmd'])
+            self.assertGreaterEqual(seen['timeout'], 600)
+            self.assertFalse((drive_root / 'scratch' / 'job' / 'in' / 't1' / 'big_clip.mp4').exists())
+
+    def test_commercial_license_guard_and_batch_dry_run(self):
+        with self.assertRaisesRegex(ValueError, 'commercial_only license guard'):
+            cloud_tasks.validate_task_spec(
+                {'task': 'depth', 'model': 'depth-anything/Depth-Anything-V2-Large-hf', 'input': 'v.mp4'},
+                commercial_only=True,
+            )
+        with self.assertRaisesRegex(ValueError, 'commercial_only license guard'):
+            cloud_tasks.validate_task_spec(
+                {'task': 'separate', 'model': 'bs-roformer', 'input': 'a.wav'},
+                commercial_only=True,
+            )
+        allowed = cloud_tasks.validate_task_spec(
+            {'task': 'depth', 'model': 'depth-anything/Depth-Anything-V2-Large-hf', 'input': 'v.mp4'},
+            commercial_only=False,
+        )
+        self.assertFalse(allowed['commercial_safe'])
+
+        with tempfile.TemporaryDirectory(prefix='openedit-batch-dry-') as tmp:
+            root = Path(tmp)
+            engine_dir = root / 'engine'
+            extensions.save_settings(engine_dir=engine_dir, compute_mode='cloud_thin', cloud_profile='a100-80g', commercial_only=True)
+            dry = cloud_runtime.run_cloud_batch(
+                [
+                    {'id': 'bgm', 'task': 'music-gen-xl', 'params': {'prompt': 'trailer'}},
+                    {'id': 'sep', 'task': 'separate', 'input_from_task': 'bgm'},
+                ],
+                profile='a100-80g',
+                dry_run=True,
+                engine_dir=engine_dir,
+                require_inputs=False,
+            )
+            self.assertEqual(dry['status'], 'dry_run')
+            self.assertEqual(dry['gpu'], 'A100')
+            self.assertEqual(dry['gpu_fallback_chain'], ['A100', 'L4', 'T4'])
+            self.assertEqual(dry['task_count'], 2)
+
+            b_tokens = api.arguments_from_params('cloud', {'subcommand': 'batch', 'spec': 's.json', 'profile': 'a100-80g', 'dry_run': True})
+            self.assertEqual(b_tokens, ['batch', '--spec', 's.json', '--profile', 'a100-80g', '--dry-run'])
+
+            # Test manifest update from batch_report without leaking secrets
+            drive_dir = root / 'OpenEditCloud'
+            for sub in ('projects', 'models', 'linux-tools', 'scratch'):
+                (drive_dir / sub).mkdir(parents=True, exist_ok=True)
+            merged = cloud_runtime._merge_batch_verified_models(
+                engine_dir,
+                {'drive_workspace': {'path': str(drive_dir)}},
+                {
+                    'gpu': 'NVIDIA A100-SXM4-80GB',
+                    'tasks': [
+                        {'status': 'passed', 'verified_key': 'acestep_xl', 'model_id': 'acestep-v15-xl-turbo', 'elapsed_sec': 12.3, 'peak_vram_gb': 24.5, 'license': 'MIT'},
+                        {'status': 'failed', 'verified_key': 'sam2_large', 'error': 'boom'},
+                    ],
+                },
+            )
+            self.assertIn('acestep_xl', merged)
+            self.assertNotIn('sam2_large', merged)
+            manifest = json.loads((drive_dir / 'cloud-manifest.json').read_text(encoding='utf-8'))
+            self.assertEqual(manifest['verified_models']['acestep_xl']['peak_vram_gb'], 24.5)
+
+    def test_persistent_session_start_reuse_and_stop_lifecycle(self):
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory(prefix='openedit-persist-test-') as tmp:
+            root = Path(tmp)
+            engine_dir = root / 'engine'
+            tools_dir = root / 'tools'
+            drive_dir = root / 'OpenEditCloud'
+            for sub in ('projects', 'models', 'linux-tools', 'scratch'):
+                (drive_dir / sub).mkdir(parents=True, exist_ok=True)
+            in_file = root / 'clip.mp4'
+            in_file.write_bytes(b'clip-bytes')
+            colab_exe = root / ('colab.exe' if sys.platform == 'win32' else 'colab')
+            colab_exe.write_text('stub', encoding='utf-8')
+            rclone_exe = root / ('rclone.exe' if sys.platform == 'win32' else 'rclone')
+            rclone_exe.write_text('stub', encoding='utf-8')
+            rclone_conf = root / 'rclone.conf'
+            rclone_conf.write_text(
+                "[gdrive]\ntype = drive\nclient_id = cid\nclient_secret = sec\n"
+                'token = {"access_token":"a","refresh_token":"r","expiry":"2099-01-01T00:00:00Z"}\n',
+                encoding='utf-8',
+            )
+            extensions.save_settings(
+                engine_dir=engine_dir,
+                compute_mode='cloud_thin',
+                cloud_profile='l4-24g',
+                cloud_drive_dir=str(drive_dir),
+            )
+            cloud_runtime.init_manifest(drive_dir=drive_dir, engine_dir=engine_dir, tools_dir=tools_dir, live=False)
+
+            active_sessions = set()
+            seen_colab = []
+
+            def _fake_colab(_cli, args, **_kw):
+                seen_colab.append(list(args))
+                verb = args[0]
+                if verb == 'sessions':
+                    lines = '\n'.join(f'[{s}] ep | Hardware: L4 | Variant: GPU' for s in sorted(active_sessions))
+                    return SimpleNamespace(returncode=0, stdout=lines or '[colab] No active sessions found on server.', stderr='')
+                if verb == 'usage':
+                    return SimpleNamespace(
+                        returncode=0,
+                        stdout=f'Current balance: 2718.00 compute units\nUsage rate: {5.4 if active_sessions else 0.0:.2f}/hr\nActive assignments: {len(active_sessions)}\n',
+                        stderr='',
+                    )
+                if verb == 'new':
+                    active_sessions.add(args[args.index('-s') + 1])
+                    return SimpleNamespace(returncode=0, stdout='created', stderr='')
+                if verb == 'stop':
+                    if '--all' in args:
+                        active_sessions.clear()
+                    elif '-s' in args:
+                        active_sessions.discard(args[args.index('-s') + 1])
+                    return SimpleNamespace(returncode=0, stdout='stopped', stderr='')
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            def _fake_subproc(cmd, **_kw):
+                if Path(cmd[0]).name.startswith('rclone'):
+                    if len(cmd) >= 2 and cmd[1] == 'about':
+                        return SimpleNamespace(returncode=0, stdout=json.dumps({'total': 1000, 'used': 10, 'free': 990}), stderr='')
+                    return SimpleNamespace(returncode=0, stdout='', stderr='')
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            with (
+                patch.object(cloud_runtime.runtime_paths, 'discover_colab_cli', return_value=colab_exe),
+                patch.object(cloud_runtime, '_probe_colab_auth', return_value={'authenticated': True, 'source': 'test'}),
+                patch.object(cloud_runtime.runtime_paths, 'discover_rclone_cli', return_value=rclone_exe),
+                patch.object(cloud_runtime.runtime_paths, 'discover_rclone_config', return_value=rclone_conf),
+                patch.object(cloud_runtime.colab_sr, '_run_colab', side_effect=_fake_colab),
+                patch.object(cloud_runtime.subprocess, 'run', side_effect=_fake_subproc),
+                patch.object(cloud_runtime, '_exec_detached_and_stream', return_value={'cursor': 10, 'rc': 0}),
+            ):
+                # 1. Start persistent session
+                st1 = cloud_runtime.start_persistent_session(engine_dir=engine_dir, tools_dir=tools_dir)
+                self.assertEqual(st1['status'], 'started')
+                self.assertEqual(st1['session_name'], 'oe-work')
+                self.assertEqual(st1['gpu'], 'L4')
+                self.assertEqual(st1['active_assignments'], 1)
+                self.assertTrue((engine_dir / 'cloud-session.json').is_file())
+
+                # 2. Second start reuses without calling colab new
+                new_before = sum(1 for c in seen_colab if c[0] == 'new')
+                st2 = cloud_runtime.start_persistent_session(engine_dir=engine_dir, tools_dir=tools_dir)
+                self.assertEqual(st2['status'], 'already_running')
+                self.assertTrue(st2['reused'])
+                self.assertEqual(sum(1 for c in seen_colab if c[0] == 'new'), new_before)
+
+                # 3. Probe status exposes persistent_session
+                status = cloud_runtime.probe_cloud_status(engine_dir=engine_dir, tools_dir=tools_dir, live=False)
+                self.assertEqual(status['persistent_session']['session_name'], 'oe-work')
+                self.assertIn('常驻 L4', status['summary_line'])
+
+                # 4. Sequential batches auto-reuse oe-work without new or stop
+                stop_before = sum(1 for c in seen_colab if c[0] == 'stop')
+                out1 = root / 'out1'
+                res1 = cloud_runtime.run_cloud_batch(
+                    [{'id': 'dep', 'task': 'depth', 'input': str(in_file)}],
+                    out_dir=out1, engine_dir=engine_dir, tools_dir=tools_dir,
+                )
+                self.assertTrue(res1['persistent'])
+                self.assertTrue(res1['reused_session'])
+                self.assertEqual(res1['session_name'], 'oe-work')
+                self.assertEqual(sum(1 for c in seen_colab if c[0] == 'new'), new_before)
+                self.assertEqual(sum(1 for c in seen_colab if c[0] == 'stop'), stop_before)
+
+                # 5. Forced --ephemeral batch creates & stops its own session, preserving oe-work
+                out2 = root / 'out2'
+                res2 = cloud_runtime.run_cloud_batch(
+                    [{'id': 'dep', 'task': 'depth', 'input': str(in_file)}],
+                    out_dir=out2, engine_dir=engine_dir, tools_dir=tools_dir, ephemeral=True,
+                )
+                self.assertFalse(res2['persistent'])
+                self.assertFalse(res2['reused_session'])
+                self.assertIn('oe-work', active_sessions)
+                self.assertEqual(sum(1 for c in seen_colab if c[0] == 'stop'), stop_before + 1)
+
+                # 6. Stale cloud-session.json (server gone) auto-recovers to ephemeral
+                active_sessions.discard('oe-work')
+                out3 = root / 'out3'
+                res3 = cloud_runtime.run_cloud_batch(
+                    [{'id': 'dep', 'task': 'depth', 'input': str(in_file)}],
+                    out_dir=out3, engine_dir=engine_dir, tools_dir=tools_dir,
+                )
+                self.assertFalse(res3['persistent'])
+                self.assertIsNone(cloud_runtime._read_persistent_session(engine_dir))
+                self.assertEqual(len(active_sessions), 0)
+
+                # 7. Start & explicit stop clears local marker cleanly
+                cloud_runtime.start_persistent_session(engine_dir=engine_dir, tools_dir=tools_dir)
+                stopped = cloud_runtime.stop_persistent_session(engine_dir=engine_dir, tools_dir=tools_dir)
+                self.assertEqual(stopped['status'], 'stopped')
+                self.assertEqual(stopped['active_assignments'], 0)
+                self.assertIsNone(cloud_runtime._read_persistent_session(engine_dir))
+
+            # Verify API schema tokens
+            self.assertEqual(api.arguments_from_params('cloud', {'subcommand': 'start', 'dry_run': True}), ['start', '--dry-run'])
+            self.assertEqual(api.arguments_from_params('cloud', {'subcommand': 'stop', 'session': 'oe-work'}), ['stop', '--session', 'oe-work'])
+            self.assertEqual(
+                api.arguments_from_params('cloud', {'subcommand': 'batch', 'spec': 's.json', 'keep_session': True, 'session': 'oe-work'}),
+                ['batch', '--spec', 's.json', '--session', 'oe-work', '--keep-session'],
+            )
+
+    def test_tier1_tasks_validation_cache_probe_and_script_ast(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-tier1-test-') as tmp:
+            root = Path(tmp)
+            engine_dir = root / 'engine'
+            tools_dir = root / 'tools'
+            drive_dir = root / 'OpenEditCloud'
+            for sub in ('projects', 'models', 'linux-tools', 'scratch'):
+                (drive_dir / sub).mkdir(parents=True, exist_ok=True)
+            model_cache_dir = drive_dir / 'models' / 'seedvr2_3b'
+            model_cache_dir.mkdir(parents=True, exist_ok=True)
+            (model_cache_dir / '_ready.json').write_text(json.dumps({
+                'cache_key': 'seedvr2_3b',
+                'source_repo': 'Comfy-Org/SeedVR2',
+                'total_bytes': 123456,
+                'file_count': 2,
+                'cached_at': '2026-12-14T10:00:00Z',
+                'files': [{'path': 'a.safetensors', 'size': 123456}],
+            }), encoding='utf-8')
+
+            colab_exe = root / ('colab.exe' if sys.platform == 'win32' else 'colab')
+            colab_exe.write_text('stub', encoding='utf-8')
+            rclone_exe = root / ('rclone.exe' if sys.platform == 'win32' else 'rclone')
+            rclone_exe.write_text('stub', encoding='utf-8')
+            rclone_conf = root / 'rclone.conf'
+            rclone_conf.write_text('[gdrive]\ntype = drive\nclient_id = cid\nclient_secret = sec\ntoken = {"refresh_token":"tok"}\n', encoding='utf-8')
+
+            frame_a = root / 'a.png'
+            frame_b = root / 'b.png'
+            hero = root / 'hero.png'
+            clip = root / 'clip.mp4'
+            for fp in (frame_a, frame_b, hero, clip):
+                fp.write_bytes(b'test')
+
+            extensions.save_settings(
+                engine_dir=engine_dir,
+                compute_mode='cloud_thin',
+                cloud_profile='l4-24g',
+                cloud_drive_dir=str(drive_dir),
+                commercial_only=True,
+            )
+
+            with self.assertRaises(ValueError):
+                cloud_tasks.validate_task_spec(
+                    {'task': 'vace', 'input': str(clip), 'model': 'propainter', 'params': {'mode': 'inpaint', 'prompt': 'clean', 'box': [0, 0, 10, 10]}},
+                    commercial_only=True,
+                )
+
+            vace_spec = cloud_tasks.validate_task_spec(
+                {'id': 'v1', 'task': 'vace', 'model': '14b', 'input': str(frame_a), 'params': {'end_frame': str(frame_b), 'prompt': 'bridge motion'}},
+                commercial_only=True,
+            )
+            self.assertEqual(vace_spec['model'], 'Wan-AI/Wan2.1-VACE-14B-diffusers')
+            self.assertEqual(vace_spec['params']['mode'], 'flf2v')
+            self.assertEqual(vace_spec['extra_inputs']['end_frame'], str(frame_b))
+
+            tasks = [
+                {'id': 'sr1', 'task': 'sr-upscale', 'model': 'seedvr2_3b', 'input': str(clip), 'params': {'resolution': 720}},
+                {'id': 'vace1', 'task': 'vace', 'model': '1.3b', 'input': str(frame_a), 'params': {'end_frame': str(frame_b), 'prompt': 'smooth morph'}},
+                {'id': 't3d', 'task': 'trellis-3d', 'input': str(hero), 'params': {'texture_size': 1024}},
+                {'id': 'brend', 'task': 'blender-render', 'input_from_task': 't3d', 'params': {'mode': 'preview', 'material_mode': 'auto'}},
+            ]
+
+            hf_sentinel = 'hf_SUPER_SECRET_TOKEN_NEVER_LEAK'
+            with patch.dict('os.environ', {'HF_TOKEN': hf_sentinel}), \
+                    patch.object(cloud_runtime.runtime_paths, 'discover_colab_cli', return_value=colab_exe), \
+                    patch.object(cloud_runtime, '_probe_colab_auth', return_value={'authenticated': True, 'source': 'test'}), \
+                    patch.object(cloud_runtime.runtime_paths, 'discover_rclone_cli', return_value=rclone_exe), \
+                    patch.object(cloud_runtime.runtime_paths, 'discover_rclone_config', return_value=rclone_conf):
+                plan = cloud_runtime.run_cloud_batch(
+                    tasks, profile='l4-24g', models_cache='drive_only', dry_run=True, engine_dir=engine_dir, tools_dir=tools_dir,
+                )
+                status = cloud_runtime.probe_cloud_status(engine_dir=engine_dir, tools_dir=tools_dir, live=False)
+
+            self.assertEqual(plan['models_cache'], 'drive_only')
+            self.assertEqual(plan['task_count'], 4)
+            self.assertNotIn(hf_sentinel, json.dumps(plan))
+            self.assertNotIn(hf_sentinel, json.dumps(status))
+            self.assertIn('seedvr2_3b', status['layer2']['cached_models'])
+            self.assertTrue(status['layer2']['cached_models']['seedvr2_3b']['present_in_drive'])
+
+            norm = [cloud_tasks.validate_task_spec(t, idx=i) for i, t in enumerate(tasks)]
+            script = cloud_tasks.build_batch_remote_script('gdrive', 'scratch/test', norm, models_cache_mode='auto')
+            ast.parse(script)
+            for sym in ('class _ModelCache:', 'def _run_vace(', 'def _run_sr_upscale(', 'def _run_trellis_3d(', 'def _run_blender_render('):
+                self.assertIn(sym, script)
+
+            api_choices = tuple(api.OPERATION_SCHEMAS['cloud']['subcommands']['run']['task']['choices'])
+            self.assertEqual(set(api_choices), set(cloud_tasks.CLOUD_TASK_CATALOG))
+
+    def test_pure_rclone_init_manifest_bootstrap_and_cache_clean(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-cloud-rclone-') as tmp:
+            root = Path(tmp)
+            engine_dir = root / 'engine'
+            tools_dir = root / 'tools'
+            drive_dir = root / 'OpenEditCloud'
+            colab_exe = root / ('colab.exe' if sys.platform == 'win32' else 'colab')
+            colab_exe.write_text('stub', encoding='utf-8')
+            rclone_exe = root / ('rclone.exe' if sys.platform == 'win32' else 'rclone')
+            rclone_exe.write_text('stub', encoding='utf-8')
+            rclone_conf = root / 'rclone.conf'
+            rclone_conf.write_text('[gdrive]\ntype = drive\nclient_id = cid\nclient_secret = sec\ntoken = {"refresh_token":"tok"}\n', encoding='utf-8')
+            extensions.save_settings(engine_dir=engine_dir, compute_mode='cloud_thin', models_cache='drive_only')
+            self.assertEqual(extensions.read_settings(engine_dir)['models_cache'], 'drive_only')
+
+            # Pure rclone init_manifest works when no Drive Desktop folder exists
+            from types import SimpleNamespace
+            rclone_calls = []
+
+            def _fake_rclone(_rc, args, **_kw):
+                rclone_calls.append(list(args))
+                verb = args[0]
+                if verb == 'lsjson' and 'linux-tools' in args[1]:
+                    return SimpleNamespace(returncode=0, stdout=json.dumps([{'Name': 'filmcraft-0.21.1-linux-x86_64.tar.gz', 'Size': 1234}]), stderr='')
+                if verb == 'lsjson' and 'models' in args[1]:
+                    return SimpleNamespace(returncode=0, stdout=json.dumps([{'Name': '_ready.json', 'Path': 'seedvr2_3b/_ready.json', 'Size': 90}]), stderr='')
+                if verb == 'cat' and '_ready.json' in args[1]:
+                    return SimpleNamespace(returncode=0, stdout=json.dumps({'cache_key': 'seedvr2_3b', 'source_repo': 'Comfy-Org/SeedVR2', 'total_bytes': 999, 'file_count': 2, 'cached_at': '2026-12-14T00:00:00Z'}), stderr='')
+                if verb == 'cat' and 'cloud-manifest.json' in args[1]:
+                    return SimpleNamespace(returncode=1, stdout='', stderr='not found')
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            with patch.object(cloud_runtime.runtime_paths, 'discover_colab_cli', return_value=colab_exe), \
+                    patch.object(cloud_runtime, '_probe_colab_auth', return_value={'authenticated': True, 'source': 'test'}), \
+                    patch.object(cloud_runtime.runtime_paths, 'discover_rclone_cli', return_value=rclone_exe), \
+                    patch.object(cloud_runtime.runtime_paths, 'discover_rclone_config', return_value=rclone_conf), \
+                    patch.object(cloud_runtime.runtime_paths, 'discover_cloud_drive_dir', return_value=None), \
+                    patch.object(cloud_runtime, '_rclone_run', side_effect=_fake_rclone):
+                res = cloud_runtime.init_manifest(engine_dir=engine_dir, tools_dir=tools_dir, live=False)
+                self.assertEqual(res['mode'], 'rclone')
+                self.assertIn('filmcraft', res['manifest']['linux_tools'])
+                self.assertIn('seedvr2_3b', res['manifest']['cached_models'])
+                self.assertTrue(any(c[0] == 'copyto' and 'cloud-manifest.json' in c[2] for c in rclone_calls))
+
+            # Clean cached models rejects unsafe traversal keys and removes valid mounted model dir
+            for sub in ('projects', 'models', 'linux-tools', 'scratch'):
+                (drive_dir / sub).mkdir(parents=True, exist_ok=True)
+            m_dir = drive_dir / 'models' / 'seedvr2_3b'
+            m_dir.mkdir(parents=True)
+            (m_dir / 'weights.safetensors').write_bytes(b'w' * 32)
+            (m_dir / '_ready.json').write_text(json.dumps({
+                'cache_key': 'seedvr2_3b', 'source_repo': 'Comfy-Org/SeedVR2', 'total_bytes': 32, 'file_count': 1, 'cached_at': '2026-12-14T00:00:00Z',
+            }), encoding='utf-8')
+            cloud_runtime.init_manifest(drive_dir=drive_dir, engine_dir=engine_dir, tools_dir=tools_dir, live=False)
+            with self.assertRaises(ValueError):
+                cloud_runtime.clean_cached_models(keys=['../etc'], drive_dir=drive_dir, engine_dir=engine_dir, tools_dir=tools_dir)
+            cleaned = cloud_runtime.clean_cached_models(keys=['seedvr2_3b'], drive_dir=drive_dir, engine_dir=engine_dir, tools_dir=tools_dir)
+            self.assertEqual(cleaned['removed'], ['seedvr2_3b'])
+            self.assertEqual(cleaned['freed_bytes'], 32)
+            self.assertFalse(m_dir.exists())
+
+    def test_cloud_thin_routing_pinned_repos_and_new_capabilities_ast(self):
+        import component_review
+        import os
+        import re
+        import upstream_guard
+
+        # All pinned repos must have 40-hex commit SHAs and compiled remote script must contain zero unpinned git clones
+        for key, (url, sha) in cloud_tasks.PINNED_CLOUD_REPOS.items():
+            self.assertTrue(url.startswith('https://github.com/'), key)
+            self.assertRegex(sha, r'^[0-9a-f]{40}$', key)
+
+        with self.assertRaises(ValueError):
+            cloud_tasks.validate_task_spec({'task': 'rife-vfi', 'model': 'gimm-vfi', 'input': 'clip.mp4'}, commercial_only=True)
+
+        vlm_spec = cloud_tasks.validate_task_spec({'id': 'vr1', 'task': 'vlm-review', 'model': 'qwen3-8b', 'input': 'clip.mp4'})
+        self.assertEqual(vlm_spec['model'], 'Qwen/Qwen3-VL-8B-Instruct')
+        rife_spec = cloud_tasks.validate_task_spec({'id': 'rf1', 'task': 'rife-vfi', 'input': 'clip.mp4', 'params': {'multiplier': 2}})
+        asr_spec = cloud_tasks.validate_task_spec({'id': 'as1', 'task': 'transcribe', 'input': 'clip.mp4', 'params': {'word_align': True}})
+        script = cloud_tasks.build_batch_remote_script('gdrive', 'scratch/test', [vlm_spec, rife_spec, asr_spec])
+        ast.parse(script)
+        self.assertIn("os.environ['MPLBACKEND'] = 'Agg'", script)
+        for fn in ('def _git_clone_pinned(', 'def _ensure_h264_and_remux(', 'def _run_rife_vfi(', 'def _run_vlm_review(', 'def _run_transcribe('):
+            self.assertIn(fn, script)
+        for line in script.splitlines():
+            self.assertIsNone(re.search(r"['\"]git['\"]\s*,\s*['\"]clone['\"]\s*,\s*['\"]--depth['\"]", line), line)
+
+        # upstream_guard linux asset selection & component_review cloud group
+        chosen, sums = upstream_guard._select_linux_asset('filmcraft', '0.21.1', [
+            {'name': 'filmcraft-0.21.1-windows-x64-portable.zip'},
+            {'name': 'filmcraft-0.21.1-linux-x86_64.tar.gz'},
+            {'name': 'SHA256SUMS.txt'},
+        ])
+        self.assertEqual(chosen['name'], 'filmcraft-0.21.1-linux-x86_64.tar.gz')
+        self.assertEqual(sums['name'], 'SHA256SUMS.txt')
+        seen = []
+        with tempfile.TemporaryDirectory() as td, \
+                patch.object(component_review, '_observe', side_effect=lambda n, _t: (seen.append(n) or ({'revision': 'r', 'source': 'https://example.com'}, {}))):
+            component_review.scan(['cloud'], td, 5)
+        self.assertEqual(set(seen), set(component_review.CLOUD_GROUP_ITEMS))
+
+        # cloud_thin transparent auto-route mirrors output to local out_dir & honors force_local
+        with tempfile.TemporaryDirectory(prefix='openedit-route-') as tmp:
+            root = Path(tmp)
+            engine_dir = root / 'engine'
+            src = root / 'clip.mp4'
+            src.write_bytes(b'clip')
+            out_dir = root / 'out_interp'
+            extensions.save_settings(engine_dir=engine_dir, compute_mode='cloud_thin')
+            with self.assertRaises(RuntimeError) as ctx:
+                cloud_runtime.maybe_route_to_cloud(
+                    'interpolate', input_path=src, out_dir=out_dir, force_local=True, engine_dir=engine_dir,
+                )
+            self.assertIn('cloud_thin', str(ctx.exception))
+            with patch.dict(os.environ, {'OPENEDIT_ALLOW_THIN_LOCAL_OVERRIDE': '1'}):
+                self.assertIsNone(cloud_runtime.maybe_route_to_cloud(
+                    'interpolate', input_path=src, out_dir=out_dir, force_local=True, engine_dir=engine_dir,
+                ))
+            extensions.save_settings(engine_dir=engine_dir, compute_mode='hybrid')
+            self.assertIsNone(cloud_runtime.maybe_route_to_cloud(
+                'interpolate', input_path=src, out_dir=out_dir, force_local=True, engine_dir=engine_dir,
+            ))
+            extensions.save_settings(engine_dir=engine_dir, compute_mode='cloud_thin')
+
+            def _fake_batch(specs, *, out_dir, **_kw):
+                tdir = Path(out_dir) / specs[0]['id']
+                tdir.mkdir(parents=True, exist_ok=True)
+                (tdir / 'interpolated.mp4').write_bytes(b'fake-mp4')
+                return {'batch_id': 'b1', 'gpu': 'L4', 'tasks': specs, 'results': [{'model_id': 'rife-v4.26', 'elapsed_sec': 1.2, 'outputs': ['interpolated.mp4']}]}
+
+            with patch.object(cloud_runtime, 'probe_layer1', return_value={'ready': True}), \
+                    patch.object(cloud_runtime, 'run_cloud_batch', side_effect=_fake_batch):
+                routed = cloud_runtime.maybe_route_to_cloud(
+                    'interpolate', input_path=src, out_dir=out_dir, params={'multiplier': 2}, engine_dir=engine_dir,
+                )
+            self.assertEqual(routed['routed_to'], 'colab')
+            self.assertTrue((out_dir / 'interpolated.mp4').is_file())
+
+    def test_remote_batch_paths_are_isolated_by_batch_id(self):
+        from types import SimpleNamespace
+
+        rife_spec = cloud_tasks.validate_task_spec({'id': 'rf1', 'task': 'rife-vfi', 'input': 'clip.mp4'})
+        script = cloud_tasks.build_batch_remote_script('gdrive', 'scratch/oe-batch-1234abcd', [rife_spec])
+        ast.parse(script)
+        self.assertIn("work = Path('/tmp/oe_cloud_batch') / _batch_slug", script)
+        self.assertIn("shutil.rmtree(work, ignore_errors=True)", script)
+
+        with tempfile.TemporaryDirectory(prefix='openedit-iso-test-') as tmp:
+            script_path = Path(tmp) / 'remote.py'
+            script_path.write_text("print('ok')\n", encoding='utf-8')
+            seen_uploads = []
+            seen_code = []
+
+            def _fake_colab(_cli, args, **_kw):
+                if args[0] == 'upload':
+                    seen_uploads.append(args[4])
+                    return SimpleNamespace(returncode=0, stdout='', stderr='')
+                exec_file = Path(args[args.index('-f') + 1])
+                code = exec_file.read_text(encoding='utf-8')
+                ast.parse(code)
+                seen_code.append((exec_file.name, code))
+                if exec_file.name == 'launch.py':
+                    return SimpleNamespace(returncode=0, stdout='OE_LAUNCHED:1234\n', stderr='')
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout='OE_POLL:' + json.dumps({'next': 0, 'chunk': '', 'done': True, 'rc': 0, 'alive': False}) + '\n',
+                    stderr='',
+                )
+
+            with patch.object(cloud_runtime.colab_sr, '_run_colab', side_effect=_fake_colab), patch.object(cloud_runtime.time, 'sleep'):
+                cloud_runtime._exec_detached_and_stream(
+                    Path('colab.exe'), 'oe-work', script_path, env={}, timeout=60, poll_interval=0.01, batch_id='oe-batch-1234abcd',
+                )
+            self.assertEqual(seen_uploads, ['content/oe_batch_oe-batch-1234abcd_task.py'])
+            launch_src = dict(seen_code)['launch.py']
+            poll_src = dict(seen_code)['poll.py']
+            self.assertIn('/tmp/oe_batch_oe-batch-1234abcd.log', launch_src)
+            self.assertIn('/content/oe_batch_oe-batch-1234abcd_wrapper.py', launch_src)
+            self.assertIn('/tmp/oe_batch_oe-batch-1234abcd.log', poll_src)
+
+
+if __name__ == '__main__':
+    unittest.main()

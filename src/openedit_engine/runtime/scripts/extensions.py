@@ -1,5 +1,6 @@
 """Cross-platform Antigravity core plugin, on-demand extension, and AI pack manager."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
@@ -8,11 +9,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import tomllib
 from urllib.parse import urlparse
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -22,19 +25,32 @@ for _p in (str(_SRC_DIR), str(_SCRIPTS_DIR)):
         sys.path.insert(0, _p)
 
 import bootstrap_tools
-from openedit_engine import __version__, api
+import cloud_runtime
+from openedit_engine import __version__, api, software_detection
 import runtime_common
 import runtime_paths
 import workbench_release
 
 CORE_PLUGIN_DIR = 'editing-workbench'
 MANAGED_MARKER = '.openedit-managed.json'
+ACCOUNTS_CACHE_FILE = 'accounts-cache.json'
 WORKBENCH_REPO = 'buyaoqifiyiyi/editing-workbench'
 WORKBENCH_ARCHIVE_URL_TEMPLATE = 'https://github.com/{repo}/archive/refs/heads/{ref}.zip'
 _SAFE_TOKEN_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,48}$')
 _SAFE_VERSION_RE = re.compile(r'^[0-9A-Za-z._+-]{1,40}$')
 _SAFE_REF_RE = re.compile(r'^[A-Za-z0-9._/-]{1,64}$')
-_SETTING_KEYS = ('HTTPS_PROXY', 'HTTP_PROXY', 'GFLOW_CLI_BROWSER_PROXY', 'HF_ENDPOINT')
+_SETTING_KEYS = (
+    'HTTPS_PROXY',
+    'HTTP_PROXY',
+    'GFLOW_CLI_BROWSER_PROXY',
+    'HF_ENDPOINT',
+    'OPENEDIT_COMPUTE_MODE',
+    'OPENEDIT_CLOUD_PROFILE',
+    'OPENEDIT_CLOUD_DRIVE_DIR',
+    'OPENEDIT_CLOUD_RCLONE_REMOTE',
+    'OPENEDIT_CLOUD_COMMERCIAL_ONLY',
+    'OPENEDIT_CLOUD_MODELS_CACHE',
+)
 _HF_MIRROR_URL = 'https://hf-mirror.com'
 
 TIER_SPECS = (
@@ -43,24 +59,35 @@ TIER_SPECS = (
         'display_name': '基础档 (Core)',
         'approx_size': '~550 MB',
         'description': 'FilmCraft + EffectCraft + FFmpeg 剪辑核心（本体默认已装）。',
+        'kind': 'local',
     },
     {
         'id': 'ai',
         'display_name': '标准 AI 档 (推荐日常)',
         'approx_size': '~2.7 GB',
         'description': '含基础档 + 补帧、降噪、抠像、字幕、分轨、节拍、搜镜等常用离线 AI。',
+        'kind': 'local',
     },
     {
         'id': 'full',
         'display_name': '标准完全体 (推荐团队)',
         'approx_size': '~2.9 GB',
         'description': '含 AI 档 + HyperFrames 数据动画 + 28 套 Blender 3D 技能库。',
+        'kind': 'local',
     },
     {
         'id': 'gpu-heavy',
         'display_name': '满血 GPU 档 (6GB+ 独显)',
         'approx_size': '~15.4 GB',
         'description': '含完全体 + ACE-Step 1.5 本机免费配乐 + MatAnyone 2 精抠 + 时域深度 + allin1。',
+        'kind': 'local',
+    },
+    {
+        'id': 'cloud-gpu',
+        'display_name': '云端高显存档 (轻薄本 · Colab 24G/80G)',
+        'approx_size': '~20 MB (云端接管 15GB+)',
+        'description': '本机仅留 550 MB 剪辑核心，大显存 AI（BiRefNet_HR / SAM 2.1 Large / ACE-Step XL / SeedVR2）全部按需卸载到 Colab + 30TB Drive。',
+        'kind': 'cloud',
     },
 )
 _OPTIONAL_AI_MODULES = (
@@ -139,8 +166,17 @@ def _config_env_path(engine_dir):
     return Path(engine_dir).resolve() / 'config.env'
 
 
+def _validate_clean_setting_text(value, label):
+    cleaned = str(value or '').strip()
+    if not cleaned:
+        return ''
+    if any(ord(ch) < 32 or ch in ('\r', '\n', '"', "'", '`') for ch in cleaned):
+        raise ValueError(f'{label} must not contain quotes or control characters')
+    return cleaned
+
+
 def read_settings(engine_dir=None):
-    """Read non-secret proxy and HF mirror settings from config.env."""
+    """Read non-secret proxy, HF mirror, and thin-client cloud settings from config.env."""
     eng = _resolve_engine_dir(engine_dir)
     cfg_path = _config_env_path(eng)
     values = {}
@@ -155,11 +191,28 @@ def read_settings(engine_dir=None):
                 values[key] = val.strip().strip('"\'').strip()
     proxy = values.get('HTTPS_PROXY') or values.get('HTTP_PROXY') or values.get('GFLOW_CLI_BROWSER_PROXY') or ''
     hf_endpoint = values.get('HF_ENDPOINT') or ''
+    compute_mode = (values.get('OPENEDIT_COMPUTE_MODE') or 'local').strip().lower()
+    if compute_mode not in cloud_runtime.COMPUTE_MODES:
+        compute_mode = 'local'
+    cloud_profile = (values.get('OPENEDIT_CLOUD_PROFILE') or 'l4-24g').strip().lower()
+    if cloud_profile not in cloud_runtime.CLOUD_PROFILES:
+        cloud_profile = 'l4-24g'
+    raw_comm = (values.get('OPENEDIT_CLOUD_COMMERCIAL_ONLY') or 'true').strip().lower()
+    commercial_only = raw_comm not in ('0', 'false', 'no', 'off')
+    models_cache = (values.get('OPENEDIT_CLOUD_MODELS_CACHE') or 'auto').strip().lower()
+    if models_cache not in cloud_runtime.MODELS_CACHE_MODES:
+        models_cache = 'auto'
     return {
         'config_env_path': str(cfg_path),
         'proxy': proxy,
         'hf_endpoint': hf_endpoint,
         'hf_mirror': _HF_MIRROR_URL in hf_endpoint.lower(),
+        'compute_mode': compute_mode,
+        'cloud_profile': cloud_profile,
+        'cloud_drive_dir': values.get('OPENEDIT_CLOUD_DRIVE_DIR') or '',
+        'cloud_rclone_remote': (values.get('OPENEDIT_CLOUD_RCLONE_REMOTE') or 'gdrive').strip() or 'gdrive',
+        'commercial_only': commercial_only,
+        'models_cache': models_cache,
     }
 
 
@@ -175,8 +228,19 @@ def _validate_proxy_url(proxy):
     return cleaned
 
 
-def save_settings(engine_dir=None, *, proxy=None, hf_mirror=None):
-    """Atomically update proxy and HF_ENDPOINT keys in config.env while preserving other entries."""
+def save_settings(
+    engine_dir=None,
+    *,
+    proxy=None,
+    hf_mirror=None,
+    compute_mode=None,
+    cloud_profile=None,
+    cloud_drive_dir=None,
+    cloud_rclone_remote=None,
+    commercial_only=None,
+    models_cache=None,
+):
+    """Atomically update non-secret workbench settings in config.env while preserving other entries."""
     eng = _resolve_engine_dir(engine_dir)
     cfg_path = _config_env_path(eng)
     updates = {}
@@ -187,6 +251,28 @@ def save_settings(engine_dir=None, *, proxy=None, hf_mirror=None):
         updates['GFLOW_CLI_BROWSER_PROXY'] = clean_proxy
     if hf_mirror is not None:
         updates['HF_ENDPOINT'] = _HF_MIRROR_URL if hf_mirror else ''
+    if compute_mode is not None:
+        mode = str(compute_mode).strip().lower()
+        if mode not in cloud_runtime.COMPUTE_MODES:
+            raise ValueError(f'Invalid compute_mode: {compute_mode!r}; choose from {cloud_runtime.COMPUTE_MODES}')
+        updates['OPENEDIT_COMPUTE_MODE'] = mode
+    if cloud_profile is not None:
+        prof = str(cloud_profile).strip().lower()
+        if prof not in cloud_runtime.CLOUD_PROFILES:
+            raise ValueError(f'Invalid cloud_profile: {cloud_profile!r}; choose from {tuple(cloud_runtime.CLOUD_PROFILES)}')
+        updates['OPENEDIT_CLOUD_PROFILE'] = prof
+    if cloud_drive_dir is not None:
+        updates['OPENEDIT_CLOUD_DRIVE_DIR'] = _validate_clean_setting_text(cloud_drive_dir, 'cloud_drive_dir')
+    if cloud_rclone_remote is not None:
+        clean_remote = _validate_token(str(cloud_rclone_remote).strip(), 'cloud_rclone_remote') if str(cloud_rclone_remote).strip() else ''
+        updates['OPENEDIT_CLOUD_RCLONE_REMOTE'] = clean_remote
+    if commercial_only is not None:
+        updates['OPENEDIT_CLOUD_COMMERCIAL_ONLY'] = 'true' if commercial_only else 'false'
+    if models_cache is not None:
+        mc = str(models_cache).strip().lower()
+        if mc not in cloud_runtime.MODELS_CACHE_MODES:
+            raise ValueError(f'Invalid models_cache: {models_cache!r}; choose from {cloud_runtime.MODELS_CACHE_MODES}')
+        updates['OPENEDIT_CLOUD_MODELS_CACHE'] = mc
 
     existing_lines = cfg_path.read_text(encoding='utf-8-sig').splitlines() if cfg_path.is_file() else []
     kept = []
@@ -329,6 +415,41 @@ def _resolve_skill_source(explicit=None):
     raise FileNotFoundError('Could not locate clean editing-workbench Skill template')
 
 
+def _deduplicate_legacy_global_mcp(plug_root):
+    """Remove duplicate legacy openedit-engine entry from parent mcp_config.json when installing core plugin."""
+    if plug_root.name != 'plugins':
+        return None
+    global_mcp = plug_root.parent / 'mcp_config.json'
+    if not global_mcp.is_file():
+        return None
+    try:
+        data = json.loads(global_mcp.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    servers = data.get('mcpServers')
+    if not isinstance(servers, dict) or 'openedit-engine' not in servers:
+        return None
+    entry = servers.get('openedit-engine')
+    if not isinstance(entry, dict):
+        return None
+    args = entry.get('args')
+    cmd = str(entry.get('command') or '').lower()
+    is_openedit = (
+        (isinstance(args, list) and any(str(a) == 'openedit_engine.mcp_server' for a in args))
+        or 'openedit' in cmd
+    )
+    if not is_openedit:
+        return None
+    servers.pop('openedit-engine', None)
+    try:
+        runtime_common.write_json_atomic(global_mcp, data)
+    except (OSError, ValueError):
+        return None
+    return str(global_mcp)
+
+
 def install_core_plugin(
     plugins_dir=None,
     *,
@@ -439,12 +560,14 @@ def install_core_plugin(
         _write_managed_marker(stage, 'core', __version__)
         _swap_staged_dir(stage, target)
 
+    dedup_path = _deduplicate_legacy_global_mcp(plug_root)
     return {
         'status': 'installed',
         'id': 'core',
         'plugin_dir': str(target),
         'version': __version__,
         'python': py_path,
+        'deduplicated_global_mcp': dedup_path,
     }
 
 
@@ -600,38 +723,516 @@ def _install_openmotion_app(package, pinned_version, tools_root, env):
     return app_target.resolve()
 
 
-def _probe_extension_runtime(entry, tools_root, engine_root, motion_app_dir=None):
+def _discover_cli_with_venv(discover_fn, tools_root, venv_name, bin_name):
+    cli = discover_fn()
+    if cli is None and tools_root is not None:
+        exe_name = f'{bin_name}.exe' if os.name == 'nt' else bin_name
+        rel = ('Scripts/' + exe_name) if os.name == 'nt' else ('bin/' + exe_name)
+        cand = Path(tools_root) / 'venvs' / venv_name / rel
+        if cand.is_file():
+            cli = cand.resolve()
+    return cli
+
+
+def _accounts_cache_path(engine_root):
+    return Path(engine_root).resolve() / ACCOUNTS_CACHE_FILE
+
+
+def _read_accounts_cache(engine_root):
+    path = _accounts_cache_path(engine_root)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_accounts_cache(engine_root, data):
+    """Persist strictly non-secret account display metadata atomically."""
+    if not isinstance(data, dict):
+        return
+    sanitized = {}
+    if isinstance(data.get('colab'), dict):
+        c = data['colab']
+        sanitized['colab'] = {
+            'email': c.get('email'),
+            'auth_provider': c.get('auth_provider'),
+            'expires_in': c.get('expires_in'),
+            'balance': c.get('balance'),
+            'usage_rate_per_hr': c.get('usage_rate_per_hr'),
+            'active_assignments': c.get('active_assignments'),
+            'drive_total_bytes': c.get('drive_total_bytes'),
+            'drive_used_bytes': c.get('drive_used_bytes'),
+            'drive_free_bytes': c.get('drive_free_bytes'),
+            'checked_at': c.get('checked_at'),
+            'error': c.get('error'),
+        }
+    if isinstance(data.get('flow'), dict):
+        f = data['flow']
+        profiles_clean = []
+        for p in (f.get('profiles') or []):
+            if not isinstance(p, dict):
+                continue
+            profiles_clean.append({
+                'profile': p.get('profile'),
+                'is_default': bool(p.get('is_default')),
+                'email': p.get('email'),
+                'authenticated': bool(p.get('authenticated')),
+                'cookies_present': bool(p.get('cookies_present')),
+                'credits': p.get('credits'),
+                'subscription_credits': p.get('subscription_credits'),
+                'service_tier': p.get('service_tier'),
+                'user_paygate_tier': p.get('user_paygate_tier'),
+                'status': p.get('status'),
+            })
+        sanitized['flow'] = {
+            'cli_version': f.get('cli_version'),
+            'default_profile': f.get('default_profile'),
+            'total_credits': f.get('total_credits'),
+            'profiles': profiles_clean,
+            'checked_at': f.get('checked_at'),
+            'error': f.get('error'),
+        }
+    sanitized['updated_at'] = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+    try:
+        eng = Path(engine_root).resolve()
+        eng.mkdir(parents=True, exist_ok=True)
+        runtime_common.write_json_atomic(_accounts_cache_path(eng), sanitized)
+    except OSError:
+        pass
+
+
+def _discover_gflow_data_dir(explicit=None):
+    if explicit:
+        cand = Path(os.path.expandvars(str(explicit))).expanduser().resolve()
+        return cand if cand.is_dir() else None
+    env_dir = os.environ.get('GFLOW_CLI_DATA_DIR', '').strip()
+    if env_dir:
+        cand = Path(os.path.expandvars(env_dir)).expanduser().resolve()
+        return cand if cand.is_dir() else None
+    cands = []
+    if os.name == 'nt':
+        local_app = Path(os.environ.get('LOCALAPPDATA') or (Path.home() / 'AppData' / 'Local'))
+        cands.append(local_app / 'ffroliva' / 'gflow-cli')
+    elif sys.platform == 'darwin':
+        cands.append(Path.home() / 'Library' / 'Application Support' / 'gflow-cli')
+    else:
+        xdg_data = Path(os.environ.get('XDG_DATA_HOME') or (Path.home() / '.local' / 'share'))
+        cands.append(xdg_data / 'gflow-cli')
+        cands.append(xdg_data / 'ffroliva' / 'gflow-cli')
+    for cand in cands:
+        if cand.is_dir():
+            return cand.resolve()
+    return None
+
+
+def _probe_gflow_local_profiles(gflow_data_dir=None):
+    """Zero-subprocess read of non-secret gflow config.toml and Chromium profile emails/cookies presence."""
+    data_dir = _discover_gflow_data_dir(gflow_data_dir)
+    if data_dir is None:
+        return None, []
+
+    default_profile = None
+    cfg_path = data_dir / 'config.toml'
+    if cfg_path.is_file():
+        try:
+            cfg = tomllib.loads(cfg_path.read_text(encoding='utf-8-sig'))
+            raw_def = cfg.get('default_profile')
+            if isinstance(raw_def, str) and raw_def.strip():
+                default_profile = raw_def.strip()
+        except (OSError, tomllib.TOMLDecodeError):
+            pass
+
+    profiles = []
+    for child in sorted(data_dir.glob('profile_*')):
+        if not child.is_dir():
+            continue
+        prof_name = child.name[len('profile_'):]
+        if not prof_name:
+            continue
+        email = None
+        pref_path = child / 'Default' / 'Preferences'
+        if pref_path.is_file():
+            try:
+                pref_data = json.loads(pref_path.read_text(encoding='utf-8', errors='replace'))
+                accts = pref_data.get('account_info')
+                if isinstance(accts, list):
+                    for acct in accts:
+                        if isinstance(acct, dict) and isinstance(acct.get('email'), str) and '@' in acct['email']:
+                            email = acct['email'].strip()
+                            break
+            except (OSError, ValueError):
+                pass
+        cookies_present = (
+            (child / 'Default' / 'Network' / 'Cookies').is_file()
+            or (child / 'Default' / 'Cookies').is_file()
+        )
+        profiles.append({
+            'profile': prof_name,
+            'is_default': bool(default_profile and prof_name == default_profile),
+            'email': email,
+            'authenticated': cookies_present,
+            'cookies_present': cookies_present,
+            'credits': None,
+            'subscription_credits': None,
+            'service_tier': None,
+            'user_paygate_tier': None,
+            'status': 'cached_local' if cookies_present else 'needs_login',
+        })
+    if default_profile is None and profiles:
+        profiles[0]['is_default'] = True
+        default_profile = profiles[0]['profile']
+    return default_profile, profiles
+
+
+def _parse_colab_whoami(stdout_text):
+    out = {'email': None, 'auth_provider': None, 'expires_in': None}
+    for line in str(stdout_text or '').splitlines():
+        key, sep, val = line.partition(':')
+        if not sep:
+            continue
+        k = key.strip().lower()
+        v = val.strip()
+        if not v:
+            continue
+        if k == 'email':
+            out['email'] = v
+        elif k == 'auth provider':
+            out['auth_provider'] = v
+        elif k == 'expires in':
+            out['expires_in'] = v
+    return out
+
+
+def _clean_cli_output(text, max_len=360):
+    lines = [ln.strip() for ln in str(text or '').splitlines() if ln.strip()]
+    joined = ' '.join(lines)
+    return joined[:max_len]
+
+
+def probe_accounts(
+    engine_dir=None,
+    tools_dir=None,
+    *,
+    refresh='none',
+    cloud_status=None,
+    gflow_data_dir=None,
+):
+    """Aggregate Colab and Google Flow account details from local cache or explicit live refresh (0 compute/credits)."""
+    refresh_mode = str(refresh or 'none').strip().lower()
+    if refresh_mode not in ('none', 'colab', 'flow', 'all'):
+        raise ValueError(f'Invalid refresh target: {refresh!r}')
+
+    eng = _resolve_engine_dir(engine_dir)
+    tools_root = _resolve_tools_dir(tools_dir)
+    cache = _read_accounts_cache(eng)
+    settings = read_settings(eng)
+    c_status = cloud_status if cloud_status is not None else cloud_runtime.probe_cloud_status(
+        engine_dir=eng, tools_dir=tools_root, live=False, settings=settings,
+    )
+
+    colab_cli = _discover_cli_with_venv(runtime_paths.discover_colab_cli, tools_root, 'google-colab-cli', 'colab')
+    gflow_cli = _discover_cli_with_venv(runtime_paths.discover_gflow_cli, tools_root, 'gflow-cli', 'gflow')
+    env = _env_with_settings(eng)
+    flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+    now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+
+    l1 = c_status.get('layer1') or {}
+    l1_checks = l1.get('checks') or {}
+    l2 = c_status.get('layer2') or {}
+    cached_colab = cache.get('colab') if isinstance(cache.get('colab'), dict) else {}
+    live_info = c_status.get('live') or l2.get('last_live_check') or {}
+
+    if refresh_mode in ('colab', 'all'):
+        whoami_info = {'email': cached_colab.get('email'), 'auth_provider': cached_colab.get('auth_provider'), 'expires_in': None}
+        whoami_err = None
+
+        def _fetch_whoami():
+            if not colab_cli:
+                return None, '未检测到 colab CLI'
+            try:
+                proc = subprocess.run(
+                    [str(colab_cli), 'whoami'],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                    timeout=15,
+                    env=env,
+                    creationflags=flags,
+                )
+                if proc.returncode == 0:
+                    return _parse_colab_whoami(proc.stdout), None
+                return None, _clean_cli_output(proc.stderr or proc.stdout) or f'colab whoami 失败 (exit {proc.returncode})'
+            except Exception as exc:
+                return None, str(exc)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            whoami_fut = pool.submit(_fetch_whoami)
+            live_fut = pool.submit(cloud_runtime.probe_live, l1, eng, timeout=25)
+            w_res, whoami_err = whoami_fut.result()
+            live_res = live_fut.result()
+
+        if isinstance(w_res, dict):
+            for k in ('email', 'auth_provider', 'expires_in'):
+                if w_res.get(k):
+                    whoami_info[k] = w_res[k]
+        live_info = live_res
+        errors = [err for err in (whoami_err, live_res.get('colab_error'), live_res.get('rclone_error')) if err]
+        colab_error = '；'.join(errors) if errors else None
+        cached_colab = {
+            'email': whoami_info.get('email'),
+            'auth_provider': whoami_info.get('auth_provider'),
+            'expires_in': whoami_info.get('expires_in'),
+            'balance': live_res.get('balance') if live_res.get('balance') is not None else cached_colab.get('balance'),
+            'usage_rate_per_hr': live_res.get('usage_rate_per_hr') if live_res.get('usage_rate_per_hr') is not None else cached_colab.get('usage_rate_per_hr'),
+            'active_assignments': live_res.get('active_assignments') if live_res.get('active_assignments') is not None else cached_colab.get('active_assignments'),
+            'drive_total_bytes': live_res.get('drive_total_bytes') if live_res.get('drive_total_bytes') is not None else cached_colab.get('drive_total_bytes'),
+            'drive_used_bytes': live_res.get('drive_used_bytes') if live_res.get('drive_used_bytes') is not None else cached_colab.get('drive_used_bytes'),
+            'drive_free_bytes': live_res.get('drive_free_bytes') if live_res.get('drive_free_bytes') is not None else cached_colab.get('drive_free_bytes'),
+            'checked_at': now_iso,
+            'error': colab_error,
+        }
+        cache['colab'] = cached_colab
+        c_status = cloud_runtime.probe_cloud_status(
+            engine_dir=eng, tools_dir=tools_root, live=False, settings=settings,
+        )
+        c_status['live'] = live_res
+        l1 = c_status.get('layer1') or l1
+        l1_checks = l1.get('checks') or l1_checks
+
+    colab_account = {
+        'cli_installed': bool(colab_cli),
+        'cli_path': str(colab_cli) if colab_cli else None,
+        'authenticated': bool(l1_checks.get('colab_auth')),
+        'auth_source': (l1.get('colab_auth') or {}).get('source'),
+        'email': cached_colab.get('email'),
+        'auth_provider': cached_colab.get('auth_provider'),
+        'expires_in': cached_colab.get('expires_in'),
+        'balance': cached_colab.get('balance') if cached_colab.get('balance') is not None else live_info.get('balance'),
+        'usage_rate_per_hr': cached_colab.get('usage_rate_per_hr') if cached_colab.get('usage_rate_per_hr') is not None else live_info.get('usage_rate_per_hr'),
+        'active_assignments': cached_colab.get('active_assignments') if cached_colab.get('active_assignments') is not None else live_info.get('active_assignments'),
+        'drive_mounted': bool((l1.get('drive_workspace') or {}).get('mounted')),
+        'drive_ready': bool(l1_checks.get('drive_workspace')),
+        'drive_path': (l1.get('drive_workspace') or {}).get('path'),
+        'drive_total_bytes': cached_colab.get('drive_total_bytes') if cached_colab.get('drive_total_bytes') is not None else live_info.get('drive_total_bytes'),
+        'drive_used_bytes': cached_colab.get('drive_used_bytes') if cached_colab.get('drive_used_bytes') is not None else live_info.get('drive_used_bytes'),
+        'drive_free_bytes': cached_colab.get('drive_free_bytes') if cached_colab.get('drive_free_bytes') is not None else live_info.get('drive_free_bytes'),
+        'persistent_session': c_status.get('persistent_session'),
+        'profile': c_status.get('profile'),
+        'compute_mode': c_status.get('compute_mode') or settings.get('compute_mode') or 'local',
+        'checked_at': cached_colab.get('checked_at') or live_info.get('checked_at'),
+        'error': cached_colab.get('error'),
+    }
+
+    default_profile, local_profiles = _probe_gflow_local_profiles(gflow_data_dir)
+    cached_flow = cache.get('flow') if isinstance(cache.get('flow'), dict) else {}
+    reg_flow = next((e for e in load_registry()['extensions'] if e.get('id') == 'gflow'), {})
+    flow_version = cached_flow.get('cli_version') or (reg_flow.get('pinned_version') if gflow_cli else None)
+
+    cached_by_prof = {}
+    for p in (cached_flow.get('profiles') or []):
+        if isinstance(p, dict) and p.get('profile'):
+            cached_by_prof[p['profile']] = p
+
+    merged_profiles = []
+    seen_profs = set()
+    for lp in local_profiles:
+        pname = lp['profile']
+        seen_profs.add(pname)
+        cp = cached_by_prof.get(pname, {})
+        merged_profiles.append({
+            **lp,
+            'email': lp.get('email') or cp.get('email'),
+            'credits': cp.get('credits'),
+            'subscription_credits': cp.get('subscription_credits'),
+            'service_tier': cp.get('service_tier'),
+            'user_paygate_tier': cp.get('user_paygate_tier'),
+            'authenticated': bool(cp.get('authenticated', lp.get('authenticated'))),
+            'status': cp.get('status') or lp.get('status'),
+        })
+    for pname, cp in cached_by_prof.items():
+        if pname not in seen_profs:
+            merged_profiles.append(dict(cp))
+
+    if refresh_mode in ('flow', 'all'):
+        flow_error = None
+        if not gflow_cli:
+            flow_error = '未检测到 gflow CLI'
+        else:
+            def _fetch_gflow_version():
+                try:
+                    proc = subprocess.run(
+                        [str(gflow_cli), '--version'],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        encoding='utf-8',
+                        errors='replace',
+                        timeout=8,
+                        env=env,
+                        creationflags=flags,
+                    )
+                    if proc.returncode == 0:
+                        m = re.search(r'([0-9]+\.[0-9]+\.[0-9A-Za-z._-]*)', proc.stdout or '')
+                        if m:
+                            return m.group(1)
+                except Exception:
+                    pass
+                return None
+
+            def _fetch_gflow_credits():
+                try:
+                    proc = subprocess.run(
+                        [str(gflow_cli), 'credits', 'list', '--json'],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        encoding='utf-8',
+                        errors='replace',
+                        timeout=70,
+                        env=env,
+                        creationflags=flags,
+                    )
+                    raw_out = (proc.stdout or '').strip()
+                    err_out = (proc.stderr or '').strip()
+                    if 'ProfileLockedError' in raw_out or 'ProfileLockedError' in err_out or 'lease' in err_out.lower():
+                        return None, '当前浏览器 profile 正被其他 gflow 生图/视频任务占用，请稍后再刷新积分。'
+                    if raw_out:
+                        idx = raw_out.find('{')
+                        candidate = raw_out[idx:] if idx >= 0 else raw_out
+                        try:
+                            parsed = json.loads(candidate)
+                            if isinstance(parsed, dict) and isinstance(parsed.get('profiles'), list):
+                                return parsed, None
+                        except ValueError:
+                            pass
+                    return None, _clean_cli_output(err_out or raw_out) or f'gflow credits list 失败 (exit {proc.returncode})'
+                except subprocess.TimeoutExpired:
+                    return None, 'gflow 刷新积分超时（网络较慢或正拉起无头浏览器），请稍后重试。'
+                except Exception as exc:
+                    return None, str(exc)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                ver_fut = pool.submit(_fetch_gflow_version)
+                cred_fut = pool.submit(_fetch_gflow_credits)
+                ver_res = ver_fut.result()
+                cred_res, flow_error = cred_fut.result()
+
+            if ver_res:
+                flow_version = ver_res
+            if isinstance(cred_res, dict):
+                local_by_prof = {lp['profile']: lp for lp in local_profiles}
+                next_profiles = []
+                total = cred_res.get('total_credits')
+                calc_total = 0
+                has_credit_num = False
+                for item in cred_res.get('profiles', []):
+                    if not isinstance(item, dict) or not item.get('profile'):
+                        continue
+                    pname = str(item['profile'])
+                    lp = local_by_prof.get(pname, {})
+                    credits_val = item.get('credits')
+                    if isinstance(credits_val, (int, float)):
+                        calc_total += credits_val
+                        has_credit_num = True
+                    if item.get('is_default'):
+                        default_profile = pname
+                    next_profiles.append({
+                        'profile': pname,
+                        'is_default': bool(item.get('is_default') or (default_profile == pname)),
+                        'email': item.get('email') or lp.get('email'),
+                        'authenticated': bool(item.get('authenticated')),
+                        'cookies_present': bool(lp.get('cookies_present', item.get('authenticated'))),
+                        'credits': credits_val,
+                        'subscription_credits': item.get('subscription_credits'),
+                        'service_tier': item.get('service_tier'),
+                        'user_paygate_tier': item.get('user_paygate_tier'),
+                        'status': item.get('status') or ('ok' if item.get('authenticated') else 'error'),
+                    })
+                merged_profiles = next_profiles or merged_profiles
+                cached_flow = {
+                    'cli_version': flow_version,
+                    'default_profile': default_profile,
+                    'total_credits': total if isinstance(total, (int, float)) else (calc_total if has_credit_num else None),
+                    'profiles': merged_profiles,
+                    'checked_at': now_iso,
+                    'error': flow_error,
+                }
+            else:
+                cached_flow = {
+                    'cli_version': flow_version,
+                    'default_profile': default_profile or cached_flow.get('default_profile'),
+                    'total_credits': cached_flow.get('total_credits'),
+                    'profiles': merged_profiles,
+                    'checked_at': cached_flow.get('checked_at'),
+                    'error': flow_error,
+                }
+        cache['flow'] = cached_flow
+
+    if refresh_mode != 'none':
+        _write_accounts_cache(eng, cache)
+
+    total_credits = cached_flow.get('total_credits')
+    if total_credits is None and merged_profiles:
+        nums = [p['credits'] for p in merged_profiles if isinstance(p.get('credits'), (int, float))]
+        if nums:
+            total_credits = sum(nums)
+
+    flow_account = {
+        'cli_installed': bool(gflow_cli),
+        'cli_path': str(gflow_cli) if gflow_cli else None,
+        'cli_version': flow_version,
+        'default_profile': default_profile or cached_flow.get('default_profile'),
+        'total_credits': total_credits,
+        'profiles': merged_profiles,
+        'checked_at': cached_flow.get('checked_at'),
+        'error': cached_flow.get('error'),
+    }
+
+    return {
+        'colab': colab_account,
+        'flow': flow_account,
+        '_cloud_status': c_status,
+    }
+
+
+def _probe_extension_runtime(entry, tools_root, engine_root, motion_app_dir=None, *, cloud_status=None, node_info=None):
     ext_id = entry['id']
     if ext_id == 'gflow':
-        cli = runtime_paths.discover_gflow_cli()
-        if cli is None:
-            exe_name = 'gflow.exe' if os.name == 'nt' else 'gflow'
-            rel = ('Scripts/' + exe_name) if os.name == 'nt' else ('bin/' + exe_name)
-            cand = tools_root / 'venvs' / 'gflow-cli' / rel
-            if cand.is_file():
-                cli = cand.resolve()
+        cli = _discover_cli_with_venv(runtime_paths.discover_gflow_cli, tools_root, 'gflow-cli', 'gflow')
         return {
             'runtime_ready': cli is not None,
             'runtime_path': str(cli) if cli else None,
             'runtime_detail': f'已安装: {cli}' if cli else '未安装（点「一键安装」自动配置）',
         }
     if ext_id == 'colab':
-        cli = runtime_paths.discover_colab_cli()
-        if cli is None:
-            exe_name = 'colab.exe' if os.name == 'nt' else 'colab'
-            rel = ('Scripts/' + exe_name) if os.name == 'nt' else ('bin/' + exe_name)
-            cand = tools_root / 'venvs' / 'google-colab-cli' / rel
-            if cand.is_file():
-                cli = cand.resolve()
+        cli = _discover_cli_with_venv(runtime_paths.discover_colab_cli, tools_root, 'google-colab-cli', 'colab')
+        c_status = cloud_status if cloud_status is not None else cloud_runtime.probe_cloud_status(
+            engine_dir=engine_root, tools_dir=tools_root, live=False,
+        )
+        detail = c_status['summary_line'] if cli is not None else '未安装（点「一键安装」自动配置）'
         return {
             'runtime_ready': cli is not None,
+            'cloud_ready': bool(c_status.get('ready')),
             'runtime_path': str(cli) if cli else None,
-            'runtime_detail': f'已安装: {cli}' if cli else '未安装（点「一键安装」自动配置）',
+            'runtime_detail': detail,
+            'cloud_status': {
+                'layer1_checks': (c_status.get('layer1') or {}).get('checks'),
+                'manifest_present': (c_status.get('layer2') or {}).get('present'),
+                'live': c_status.get('live'),
+                'warnings': c_status.get('warnings'),
+                'persistent_session': c_status.get('persistent_session'),
+                'active_assignments': (c_status.get('live') or {}).get('active_assignments'),
+            },
         }
     if ext_id == 'hyperframes':
         hf_entry = bootstrap_tools.CATALOG_BY_ID['hyperframes']
         present, found = bootstrap_tools.detect_component(hf_entry, tools_root, engine_root)
-        node_bin, node_ver = _node_version_info()
+        node_bin, node_ver = node_info if node_info is not None else _node_version_info()
         browser = runtime_paths.discover_chromium_browser()
         ready = bool(present and node_bin and browser)
         missing = []
@@ -649,7 +1250,7 @@ def _probe_extension_runtime(entry, tools_root, engine_root, motion_app_dir=None
         }
     if ext_id == 'motion':
         app_dir = _discover_openmotion_dir(motion_app_dir, tools_root=tools_root)
-        node_bin, node_ver = _node_version_info()
+        node_bin, node_ver = node_info if node_info is not None else _node_version_info()
         parsed = _parse_node_version_tuple(node_ver)
         node_ok = bool(node_bin and parsed and parsed >= (22, 18, 0))
         ready = bool(app_dir and node_ok)
@@ -812,6 +1413,12 @@ def install_extension(
                 tools_root=tools_root,
                 pinned_version=entry.get('pinned_version'),
             )
+            if ext_id == 'colab':
+                try:
+                    rc_path = cloud_runtime.ensure_rclone_installed(tools_dir=tools_root, engine_dir=engine_root)
+                    runtime_result['rclone_path'] = str(rc_path)
+                except Exception as exc:
+                    runtime_result['rclone_warning'] = str(exc)
         elif installer == 'bootstrap_only':
             boot = bootstrap_tools.run_bootstrap(
                 tier='full',
@@ -864,14 +1471,65 @@ def install_component(component_id, tools_dir=None, engine_dir=None, *, hf_mirro
     return report
 
 
-def install_tier(tier, tools_dir=None, engine_dir=None, *, hf_mirror=False, gpu=False, skip_pip=False):
-    """One-step tiered installation matching README: Python extras + bootstrap_tools tier."""
-    if tier not in bootstrap_tools.TIERS:
-        raise ValueError(f'Unknown tier: {tier}; choose from {", ".join(bootstrap_tools.TIERS)}')
+def install_tier(
+    tier,
+    tools_dir=None,
+    engine_dir=None,
+    *,
+    plugins_dir=None,
+    hf_mirror=False,
+    gpu=False,
+    skip_pip=False,
+):
+    """One-step tiered installation matching README: Python extras + bootstrap_tools tier or cloud-gpu mode."""
+    valid_tiers = (*bootstrap_tools.TIERS, 'cloud-gpu')
+    if tier not in valid_tiers:
+        raise ValueError(f'Unknown tier: {tier}; choose from {", ".join(valid_tiers)}')
     tools_root = _resolve_tools_dir(tools_dir)
     engine_root = _resolve_engine_dir(engine_dir)
     settings = read_settings(engine_root)
     endpoint = _HF_MIRROR_URL if (hf_mirror or settings.get('hf_mirror')) else (settings.get('hf_endpoint') or None)
+
+    if tier == 'cloud-gpu':
+        boot_core = bootstrap_tools.run_bootstrap(
+            tier='core',
+            tools_dir=tools_root,
+            engine_dir=engine_root,
+            hf_endpoint=endpoint,
+        )
+        colab_probe = _probe_extension_runtime(_extension_by_id('colab'), tools_root, engine_root)
+        ext_res = None
+        if not colab_probe.get('runtime_ready'):
+            ext_res = install_extension(
+                'colab',
+                plugins_dir=plugins_dir,
+                tools_dir=tools_root,
+                engine_dir=engine_root,
+                skip_runtime=skip_pip,
+                hf_mirror=hf_mirror,
+            )
+        updated_settings = save_settings(engine_root, compute_mode='cloud_thin')
+        cloud_status = cloud_runtime.probe_cloud_status(
+            engine_dir=engine_root, tools_dir=tools_root, live=False, settings=updated_settings,
+        )
+        drive_path = ((cloud_status.get('layer1') or {}).get('drive_workspace') or {}).get('path')
+        manifest_res = None
+        if drive_path and not (cloud_status.get('layer2') or {}).get('present'):
+            try:
+                manifest_res = cloud_runtime.init_manifest(
+                    drive_dir=drive_path, engine_dir=engine_root, tools_dir=tools_root, live=False,
+                )
+            except Exception as exc:
+                manifest_res = {'status': 'skipped', 'reason': str(exc)}
+        return {
+            'status': 'passed' if cloud_status.get('ready') else 'incomplete',
+            'tier': 'cloud-gpu',
+            'compute_mode': updated_settings['compute_mode'],
+            'core_bootstrap': boot_core,
+            'colab_extension': ext_res or {'status': 'already_ready'},
+            'manifest': manifest_res,
+            'cloud': cloud_status,
+        }
 
     pip_result = {'status': 'skipped'}
     if tier != 'core' and not skip_pip:
@@ -1154,16 +1812,161 @@ def uninstall_extension(ext_id, plugins_dir=None):
     return {'status': 'uninstalled', 'id': ext_id, 'plugin_dir': str(target)}
 
 
-def list_state(plugins_dir=None, tools_dir=None, engine_dir=None, *, include_release=True, motion_app_dir=None):
-    """Return full status of core workbench, on-demand extensions, optional AI packs, and settings."""
+def _rmtree_force(path):
+    def _clear_ro(func, p, _exc_info=None):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+        except OSError:
+            pass
+        func(p)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_clear_ro)
+    else:
+        shutil.rmtree(path, onerror=_clear_ro)
+
+
+def _dir_size_bytes(path):
+    if path.is_file():
+        return path.stat().st_size
+    total = 0
+    for item in path.rglob('*'):
+        if item.is_file():
+            try:
+                total += item.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def purge_local_ai(
+    *,
+    tools_dir=None,
+    engine_dir=None,
+    include_full=False,
+    prune_old_core=True,
+    dry_run=False,
+):
+    """Remove local heavy AI packs, models, venvs, and superseded core binaries while preserving active Core."""
+    tools_root = _resolve_tools_dir(tools_dir)
+    engine_root = _resolve_engine_dir(engine_dir)
+
+    targets = []
+    heavy_names = ['rife-ncnn-vulkan', 'models', 'vendors', 'venvs', 'deepfilternet']
+    if include_full:
+        heavy_names.extend(['hyperframes', 'blender-skills'])
+    for name in heavy_names:
+        cand = tools_root / name
+        if cand.exists():
+            targets.append((f'tools:{name}', cand))
+
+    kept_core = []
+    if prune_old_core and tools_root.is_dir():
+        detected = {}
+        try:
+            detected = software_detection.detect_all()
+        except Exception:
+            detected = {}
+        tools_resolved = tools_root.resolve()
+        for app_id in ('filmcraft', 'effectcraft'):
+            cands = sorted(
+                (p for p in tools_root.iterdir() if p.is_dir() and p.name.startswith(f'{app_id}-')),
+                key=lambda p: tuple(int(x) for x in re.findall(r'\d+', p.name)) or (0,),
+            )
+            if not cands:
+                continue
+            keep_dir = None
+            exe_raw = ((detected.get(app_id) or {}).get('path')) if isinstance(detected, dict) else None
+            if exe_raw:
+                try:
+                    exe_resolved = Path(exe_raw).resolve()
+                    if exe_resolved.is_relative_to(tools_resolved):
+                        rel_top = exe_resolved.relative_to(tools_resolved).parts[0]
+                        cand_active = tools_root / rel_top
+                        if cand_active in cands:
+                            keep_dir = cand_active
+                except Exception:
+                    pass
+            if keep_dir is None:
+                keep_dir = cands[-1]
+            kept_core.append({'app': app_id, 'dir': keep_dir.name, 'path': str(keep_dir)})
+            for p in cands:
+                if p != keep_dir:
+                    targets.append((f'old_core:{p.name}', p))
+
+    opt_dir = engine_root / 'optional'
+    if include_full and opt_dir.is_dir():
+        for p in sorted(opt_dir.iterdir()):
+            if p.is_dir() and p.name.startswith('pyscenedetect'):
+                targets.append((f'optional:{p.name}', p))
+
+    removed = []
+    total_bytes = 0
+    for kind, path in targets:
+        sz = _dir_size_bytes(path)
+        total_bytes += sz
+        if not dry_run:
+            if path.is_dir():
+                _rmtree_force(path)
+            elif path.exists():
+                os.chmod(path, stat.S_IWRITE)
+                path.unlink()
+        removed.append({'kind': kind, 'path': str(path), 'bytes': sz})
+
+    return {
+        'status': 'dry_run' if dry_run else 'cleaned',
+        'tools_dir': str(tools_root),
+        'engine_dir': str(engine_root),
+        'removed': removed,
+        'freed_bytes': total_bytes,
+        'kept_core': kept_core,
+    }
+
+
+def list_state(
+    plugins_dir=None,
+    tools_dir=None,
+    engine_dir=None,
+    *,
+    include_release=True,
+    motion_app_dir=None,
+    live_cloud=False,
+    live_accounts='none',
+    gflow_data_dir=None,
+):
+    """Return full status of core workbench, on-demand extensions, AI packs, cloud mode, accounts, and settings."""
     plug_root = _resolve_plugins_dir(plugins_dir)
     tools_root = _resolve_tools_dir(tools_dir)
     engine_root = _resolve_engine_dir(engine_dir)
+    settings = read_settings(engine_root)
+
+    if live_cloud:
+        cloud_status = cloud_runtime.probe_cloud_status(
+            engine_dir=engine_root,
+            tools_dir=tools_root,
+            live=True,
+            settings=settings,
+        )
+        backend_report = api.backends()
+        node_info = _node_version_info()
+    else:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            cloud_fut = pool.submit(
+                cloud_runtime.probe_cloud_status,
+                engine_dir=engine_root,
+                tools_dir=tools_root,
+                live=False,
+                settings=settings,
+            )
+            backends_fut = pool.submit(api.backends)
+            node_fut = pool.submit(_node_version_info)
+            cloud_status = cloud_fut.result()
+            backend_report = backends_fut.result()
+            node_info = node_fut.result()
 
     core_dir = plug_root / CORE_PLUGIN_DIR
     core_manifest = core_dir / 'plugin.json'
     core_marker = _read_managed_marker(core_dir) if core_dir.is_dir() else None
-    backend_report = api.backends()
     backends_summary = []
     for item in backend_report['backends']:
         avail = item.get('availability') if isinstance(item.get('availability'), dict) else item
@@ -1181,15 +1984,19 @@ def list_state(plugins_dir=None, tools_dir=None, engine_dir=None, *, include_rel
     if include_release:
         release_info = workbench_release.status()
         if not workbench_release.fresh(release_info):
-            proc = workbench_release.launch()
-            if proc is not None:
-                try:
-                    proc.wait(timeout=3.0)
-                except subprocess.TimeoutExpired:
-                    pass
+            workbench_release.launch()
             release_info = workbench_release.status()
     else:
         release_info = {'status': 'skipped'}
+
+    accounts_bundle = probe_accounts(
+        engine_dir=engine_root,
+        tools_dir=tools_root,
+        refresh=live_accounts,
+        cloud_status=cloud_status,
+        gflow_data_dir=gflow_data_dir,
+    )
+    cloud_status = accounts_bundle.pop('_cloud_status', cloud_status)
 
     extensions_out = []
     for entry in load_registry()['extensions']:
@@ -1203,7 +2010,14 @@ def list_state(plugins_dir=None, tools_dir=None, engine_dir=None, *, include_rel
             except (OSError, ValueError):
                 installed_version = None
         marker = _read_managed_marker(ext_dir) if ext_dir.is_dir() else None
-        probe = _probe_extension_runtime(entry, tools_root, engine_root, motion_app_dir=motion_app_dir)
+        probe = _probe_extension_runtime(
+            entry,
+            tools_root,
+            engine_root,
+            motion_app_dir=motion_app_dir,
+            cloud_status=cloud_status if entry['id'] == 'colab' else None,
+            node_info=node_info,
+        )
         extensions_out.append({
             'id': entry['id'],
             'plugin_dir': entry['plugin_dir'],
@@ -1234,18 +2048,71 @@ def list_state(plugins_dir=None, tools_dir=None, engine_dir=None, *, include_rel
         detect_cache[entry['id']] = (present, found_path)
 
     tiers_out = []
+    l1_checks = (cloud_status.get('layer1') or {}).get('checks') or {}
+    cloud_ready = bool(cloud_status.get('ready'))
+    compute_mode = settings.get('compute_mode') or 'local'
     for spec in TIER_SPECS:
+        if spec['id'] == 'cloud-gpu':
+            cloud_checks = {
+                'core': core_ready,
+                'colab_cli': bool(l1_checks.get('colab_cli')),
+                'colab_auth': bool(l1_checks.get('colab_auth')),
+                'rclone_cli': bool(l1_checks.get('rclone_cli')),
+                'rclone_remote': bool(l1_checks.get('rclone_remote')),
+            }
+            missing = [k for k, ok in cloud_checks.items() if not ok]
+            installed_cnt = len(cloud_checks) - len(missing)
+            is_ready = len(missing) == 0
+            tiers_out.append({
+                'id': spec['id'],
+                'display_name': spec['display_name'],
+                'approx_size': spec['approx_size'],
+                'description': spec['description'],
+                'kind': 'cloud',
+                'total_count': len(cloud_checks),
+                'installed_count': installed_cnt,
+                'ready': is_ready,
+                'active': compute_mode == 'cloud_thin',
+                'cloud_covered': is_ready,
+                'effective_mode': 'cloud' if is_ready else 'missing',
+                'status_label': '当前云端档' if (is_ready and compute_mode == 'cloud_thin') else ('云端就绪' if is_ready else f'{installed_cnt}/{len(cloud_checks)}'),
+                'missing_ids': missing,
+                'profile': cloud_status.get('profile'),
+            })
+            continue
+
         t_entries = bootstrap_tools.select_components(tier=spec['id'])
         missing = [e['id'] for e in t_entries if not detect_cache[e['id']][0]]
         installed_cnt = len(t_entries) - len(missing)
+        local_ready = len(missing) == 0
+        cloud_covered = bool(spec['id'] != 'core' and cloud_ready and compute_mode in ('cloud_thin', 'hybrid'))
+        if local_ready and cloud_covered and compute_mode == 'hybrid':
+            eff_mode = 'both'
+            status_label = '双源就绪'
+        elif compute_mode == 'cloud_thin' and cloud_covered:
+            eff_mode = 'cloud'
+            status_label = '云端接管 (免本机)'
+        elif local_ready:
+            eff_mode = 'local'
+            status_label = '已装齐'
+        elif cloud_covered:
+            eff_mode = 'cloud'
+            status_label = '云端已接管'
+        else:
+            eff_mode = 'missing'
+            status_label = f'{installed_cnt}/{len(t_entries)}'
         tiers_out.append({
             'id': spec['id'],
             'display_name': spec['display_name'],
             'approx_size': spec['approx_size'],
             'description': spec['description'],
+            'kind': 'local',
             'total_count': len(t_entries),
             'installed_count': installed_cnt,
-            'ready': len(missing) == 0,
+            'ready': local_ready,
+            'cloud_covered': cloud_covered,
+            'effective_mode': eff_mode,
+            'status_label': status_label,
             'missing_ids': missing,
         })
 
@@ -1280,7 +2147,9 @@ def list_state(plugins_dir=None, tools_dir=None, engine_dir=None, *, include_rel
         'tiers': tiers_out,
         'extensions': extensions_out,
         'components': components_out,
-        'settings': read_settings(engine_root),
+        'cloud': cloud_status,
+        'accounts': accounts_bundle,
+        'settings': settings,
     }
 
 
@@ -1297,6 +2166,14 @@ def main(argv=None):
     p_list.add_argument('--tools-dir')
     p_list.add_argument('--engine-dir')
     p_list.add_argument('--no-release', action='store_true')
+    p_list.add_argument('--live-cloud', action='store_true')
+    p_list.add_argument('--live-accounts', choices=('none', 'colab', 'flow', 'all'), default='none')
+
+    p_acct = subparsers.add_parser('accounts', help='Inspect or refresh Colab and Google Flow account details')
+    p_acct.add_argument('--refresh', choices=('none', 'colab', 'flow', 'all'), default='none')
+    p_acct.add_argument('--engine-dir')
+    p_acct.add_argument('--tools-dir')
+    p_acct.add_argument('--gflow-data-dir')
 
     p_install = subparsers.add_parser('install', help='Install workbench, a tier, an on-demand extension, or an AI pack')
     p_install.add_argument('--kind', choices=('workbench', 'tier', 'extension', 'component'), default='extension')
@@ -1329,10 +2206,22 @@ def main(argv=None):
     p_core.add_argument('--skill-source')
     p_core.add_argument('--state-dir')
 
-    p_set = subparsers.add_parser('save-settings', help='Save proxy and HF mirror settings to config.env')
+    p_set = subparsers.add_parser('save-settings', help='Save proxy, HF mirror, and thin-client cloud settings to config.env')
     p_set.add_argument('--engine-dir')
     p_set.add_argument('--proxy', default=None)
     p_set.add_argument('--hf-mirror', choices=('true', 'false'), default=None)
+    p_set.add_argument('--compute-mode', choices=cloud_runtime.COMPUTE_MODES, default=None)
+    p_set.add_argument('--cloud-profile', choices=tuple(cloud_runtime.CLOUD_PROFILES), default=None)
+    p_set.add_argument('--cloud-drive-dir', default=None)
+    p_set.add_argument('--commercial-only', choices=('true', 'false'), default=None)
+    p_set.add_argument('--models-cache', choices=cloud_runtime.MODELS_CACHE_MODES, default=None)
+
+    p_purge = subparsers.add_parser('purge-local-ai', help='Purge local heavy AI packs/venvs while preserving active Core binaries')
+    p_purge.add_argument('--tools-dir')
+    p_purge.add_argument('--engine-dir')
+    p_purge.add_argument('--include-full', action='store_true')
+    p_purge.add_argument('--no-prune-old-core', action='store_true')
+    p_purge.add_argument('--dry-run', action='store_true')
 
     args = parser.parse_args(argv)
     try:
@@ -1342,7 +2231,20 @@ def main(argv=None):
                 tools_dir=args.tools_dir,
                 engine_dir=args.engine_dir,
                 include_release=not args.no_release,
+                live_cloud=args.live_cloud,
+                live_accounts=args.live_accounts,
             )
+        elif args.subcommand == 'accounts':
+            acct_bundle = probe_accounts(
+                engine_dir=args.engine_dir,
+                tools_dir=args.tools_dir,
+                refresh=args.refresh,
+                gflow_data_dir=args.gflow_data_dir,
+            )
+            c_status = acct_bundle.pop('_cloud_status', None)
+            result = {'accounts': acct_bundle}
+            if args.refresh in ('colab', 'all') and c_status is not None:
+                result['cloud'] = c_status
         elif args.subcommand == 'install':
             if args.kind == 'workbench':
                 result = update_workbench(
@@ -1390,7 +2292,17 @@ def main(argv=None):
             )
         elif args.subcommand == 'save-settings':
             hf_val = None if args.hf_mirror is None else (args.hf_mirror == 'true')
-            result = save_settings(args.engine_dir, proxy=args.proxy, hf_mirror=hf_val)
+            comm_val = None if args.commercial_only is None else (args.commercial_only == 'true')
+            result = save_settings(
+                args.engine_dir,
+                proxy=args.proxy,
+                hf_mirror=hf_val,
+                compute_mode=args.compute_mode,
+                cloud_profile=args.cloud_profile,
+                cloud_drive_dir=args.cloud_drive_dir,
+                commercial_only=comm_val,
+                models_cache=args.models_cache,
+            )
         elif args.subcommand == 'update-workbench':
             result = update_workbench(
                 plugins_dir=args.plugins_dir,
@@ -1398,6 +2310,14 @@ def main(argv=None):
                 engine_dir=args.engine_dir,
                 ref=args.ref,
                 skip_pip=args.skip_pip,
+            )
+        elif args.subcommand == 'purge-local-ai':
+            result = purge_local_ai(
+                tools_dir=args.tools_dir,
+                engine_dir=args.engine_dir,
+                include_full=args.include_full,
+                prune_old_core=not args.no_prune_old_core,
+                dry_run=args.dry_run,
             )
         else:
             raise ValueError(f'Unsupported subcommand: {args.subcommand}')

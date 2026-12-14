@@ -14,6 +14,7 @@ metadata:
 | 当前任务 | 执行路径 |
 |---|---|
 | 独立写/改剧本、全类型策划、分镜脚本与场面调度、AI 生图/生视频提示词编写（仅交付文字方案） | 直接调用 `openedit-engine` 的 `read_guide` / `search_knowledge` 按需查阅对应指南（`reference/screenwriting-craft`、`reference/genre-playbooks`、`reference/storyboard-blocking-camera`、`reference/prompt-compilation-craft`、`reference/ai-video-prompting-and-appeal`），并可配合 `openedit prompt-craft list/compile/lint` 编译电影级运镜与质检提示词，只交付专业文稿与提示词，不扩大为建工程或渲染 |
+| 实拍转 3D 白模动作母版、单图反解或纯白盒预演（`whitebox`） | 读取引擎 `reference/whitebox-mannequin`，调用 `openedit whitebox`（`analyze`/`mannequin-prompt`/`assemble` 或 `photo-grid`/`scaffold`/`probe`/`render`/`prompt`）完成拆镜分流、0 红灯几何体检、纯离线 WebGL 渲染与无损回贴原声 |
 | 从零视频制作 / 少量图片起手做商业片、广告、宣传片（需策划+找材/Flow生镜+云端3D+后期全链路） | 先进入 [全链路视频制片模块](modules/production/GUIDE.md) 并读取引擎 `production`（已接入 `LibTV` 时默认先选匹配片型 Skill + Agent 以 `autoGenerate: false` 0 积分免费策划（已有完整剧本也照跑，当剧本压力测试），再结合实情独立判断改编、禁照搬；正式成片严禁自行用本机机械 TTS 合成旁白，优先真人或 `LibTV` 高表现力配音并留自然气口；预算门禁与预审过后再分流进 `planning` 与 [开源剪辑执行模块](modules/openedit/GUIDE.md)） |
 | 已有成片/实拍素材/脚本/参考剪辑或明确局部修改 | 先读引擎 `planning`（按分流表判断，每版同步设计剧情与剪辑、先看同款与检索知识、主动创造连接并作对照），局部修改保留已认可部分只动受影响范围，再读 [开源剪辑执行模块](modules/openedit/GUIDE.md) |
 | 多轨主剪辑、Lumetri 调色、重点词高亮与字幕、导出 | 由 **FilmCraft** 承接（`.fcproj` + `validate`/`layout-tracks`/`build`/`preview`/`export`/OTIO/FCPXML） |
@@ -22,6 +23,8 @@ metadata:
 | 明确维护 Skill/引擎/知识 | [维护模块](modules/maintenance/GUIDE.md)，读取引擎 `maintenance` 后按影响范围执行与验收 |
 
 有本机 MCP（`openedit-engine`）时，先调用 `describe_operations(include_backends=True)` 核对后端状态，只按 `planning` 的「片型与专题按需路由表」读取与当前题材匹配的 **1–2 篇**指南（`production` / `planning` / `editing` + 对应片型专题），其余长案例或专题均通过 `search_knowledge` 按需检索，不整库通读。
+
+> **轻薄本云端满血硬约束（`cloud_thin` 模式）**：当 `openedit doctor` / `cloud status` 显示当前为 `cloud_thin` 时，所有重型 AI 后期（超分、补帧、抠像、转写、分轨、深度、搜镜、VACE 重绘、3D/Blender）**必须走 Colab 云端满血模型**；**严禁**为了并行或免排队擅自附加 `--local-only` 强跑本机残血模型（引擎已做代码级硬拦截）。多章/多段素材请合并进同一批 `openedit cloud batch`（支持 `input_from_task` 云端原位串联）一次跑完。
 
 新建、整体重剪或解决创意问题时，按 `planning` 先看同款参考（区分真实连续看片与标题封面线索），用 `search_knowledge` 或 CLI `openedit knowledge "具体问题"` 检索已学创作方法并结合 `reference/creative-knowledge-techniques` 的“主动展开候选”作方案对照，再落到选段、切点、主动连接条件、J/L-cut 声桥、节奏与构图；多轨显式 `layer_order` 计划可先 `layout-tracks` 检查安全轨道复用，建议先 `build --preview-times` 或 `--draft` 核帧后再全分辨率导出与 `audit --contact-sheet` 质检。仅在核心目标冲突、不可替代素材缺失或需外部付费/外发服务（如配置自配多模态 `music-edit`）时询问用户，外发 `music-edit review` 前须核对画面与音轨版本及时间段一致；交付时按 `planning` 分别汇报内容表达与技术校验层级。
 

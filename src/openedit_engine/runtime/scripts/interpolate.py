@@ -208,6 +208,23 @@ def run_interpolate(args):
     if out_cand.exists() or out_cand.is_symlink():
         raise ValueError(f'Output directory already exists; choose a new directory: {args.out}')
 
+    import cloud_runtime
+    cloud_res = cloud_runtime.maybe_route_to_cloud(
+        'interpolate',
+        input_path=src,
+        out_dir=out_cand,
+        params={
+            'multiplier': multiplier,
+            'target_fps': target_fps,
+            'slow_factor': slow_factor,
+            'deband': bool(getattr(args, 'deband', False)),
+        },
+        model=None if str(getattr(args, 'model', 'auto')).lower() in ('auto', 'default') else args.model,
+        force_local=bool(getattr(args, 'local_only', False)),
+    )
+    if cloud_res is not None:
+        return cloud_res
+
     src_fps, src_frames = _probe_video_fps_and_frames(src, info)
     out_fps = round(float(target_fps if target_fps is not None else src_fps * multiplier), 4)
     target_frames = max(2, int(round(src_frames * (out_fps / src_fps) / slow_factor)))
@@ -288,6 +305,7 @@ def main(argv=None):
     parser.add_argument('--backend', choices=('auto', 'rife', 'minterpolate'), default='auto')
     parser.add_argument('--deband', action='store_true', help='Apply FFmpeg deband filter to reduce 8-bit anime banding')
     parser.add_argument('--gpu-id', type=int, default=0, help='Vulkan GPU device index (-1=CPU, 0=RTX 3060)')
+    parser.add_argument('--local-only', action='store_true', help='Bypass cloud_thin/hybrid auto-routing and run strictly locally')
     args = parser.parse_args(argv)
     try:
         report = run_interpolate(args)

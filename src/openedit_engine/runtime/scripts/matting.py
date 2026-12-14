@@ -562,6 +562,18 @@ def run_matting(args):
     if out_cand.exists() or out_cand.is_symlink():
         raise ValueError(f'Output directory already exists; choose a new directory: {args.out}')
 
+    import cloud_runtime
+    cloud_res = cloud_runtime.maybe_route_to_cloud(
+        'matting',
+        input_path=source,
+        out_dir=out_cand,
+        params={'keep_audio': bool(getattr(args, 'keep_audio', False))},
+        model='MatAnyone2' if getattr(args, 'backend', 'auto') == 'matanyone2' else None,
+        force_local=bool(getattr(args, 'local_only', False)),
+    )
+    if cloud_res is not None:
+        return cloud_res
+
     req_device = getattr(args, 'device', 'cpu')
     want_gpu = bool(args.gpu or req_device in ('cuda', 'auto'))
     worker_device = 'cuda' if (args.gpu or req_device == 'cuda') else ('auto' if req_device == 'auto' else 'cpu')
@@ -919,6 +931,7 @@ def main(argv=None):
     parser.add_argument('--preview-time', type=float, default=None, help='Preview capture time within slice in seconds')
     parser.add_argument('--device', choices=('cpu', 'cuda', 'auto'), default='cpu', help='Execution device (default cpu)')
     parser.add_argument('--gpu', action='store_true', help='Prefer CUDA/DirectML ORT provider or PyTorch CUDA when available')
+    parser.add_argument('--local-only', action='store_true', help='Bypass cloud_thin/hybrid auto-routing and run strictly locally')
     args = parser.parse_args(argv)
     try:
         report = run_matting(args)

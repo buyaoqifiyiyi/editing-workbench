@@ -16,7 +16,7 @@
 
 ### 第 1 阶段：母版锁相与预算门禁（防多镜漂移）
 
-0. **原图核查 + `cast-bible.json` 群演定妆 + `gflow lint`**：先 `ffprobe` 核验原图，严禁糊图直入 `i2v` 或静态假推拉；连续剧与多角色/非人题材须建 `cast-bible.json` 并为配角与**群演兵种**绑定独立 `ref_*.jpg`（禁纯靠文字硬写），跑 `openedit gflow lint` 清粉红大象负面词污染后再抽片。
+0. **原图核查 + `cast-bible.json` 群演定妆 + `gflow lint`**：先 `ffprobe` 核验原图，严禁糊图直入 `i2v` 或静态假推拉；连续剧与多角色/非人题材须建 `cast-bible.json` 并为配角与**群演兵种**绑定独立 `ref_*.jpg`（禁纯靠文字硬写），跑 `openedit gflow lint` 清粉红大象负面词污染后再抽片；需白模动作母版或纯几何预演控制片时，优先用 `openedit whitebox`（`analyze`/`mannequin-prompt`/`assemble` 或 `scaffold`/`probe`/`render`，见 [白模与白盒预演](../references/whitebox-mannequin.md)）。
 1. **视觉母版与中文包装生图分流**：
    - 无密集汉字包装时，用 `openedit gflow image`（`nano2`）在同一项目锁光影；含明确中文品名/规格时，改用对汉字还原度更高的 2K 生图渠道（如本地 `rhTV` MCP `Seedream 5.5`）出关键帧，再交 Flow（`veo-lite` / `omni-1.2`）专注 `i2v`。
    - **实景写实四约束与 1:1 汉字验真**：生图提示词写明空场无人、真实道具比例、接触阴影与桌面/水台垂直倒影、统一光温（写法与渠道边界见 [生图与编译规范](../references/prompt-compilation-craft.md)）；出图必拼 **1:1 包装汉字裁切图（`text_crops_qa.jpg`）** 逐字核对再进视频生成。人物/婚纱类生图由源照派生独立单张正/侧面定妆（禁拼版三视图防分屏框渗入），双人含头纱锚点对齐目标画幅（如 `21:9`）并做 `1:1` 头部放大严查零穿帮再跑视频。客户底图明显拉低质感或做作品集高定时，主动建议升级为极简高定棚拍场景。

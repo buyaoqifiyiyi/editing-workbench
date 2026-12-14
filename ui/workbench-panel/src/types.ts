@@ -1,0 +1,200 @@
+export type ComputeMode = 'local' | 'cloud_thin' | 'hybrid';
+export type CloudProfile = 't4-16g' | 'l4-24g' | 'a100-80g';
+export type ModelsCacheMode = 'auto' | 'hf_only' | 'drive_only' | 'refresh';
+export type AccountRefreshTarget = 'colab' | 'flow' | 'all';
+export type ActiveTab = 'overview' | 'setup';
+
+export interface CachedModelItem {
+  cache_key: string;
+  source_repo?: string | null;
+  total_bytes?: number | null;
+  file_count?: number | null;
+  cached_at?: string | null;
+  present_in_drive?: boolean;
+}
+
+export interface BackendItem {
+  id: string;
+  name: string;
+  installed: boolean;
+  version?: string | null;
+  path?: string | null;
+  warning?: string | null;
+  reason?: string | null;
+}
+
+export interface TierItem {
+  id: string;
+  display_name: string;
+  approx_size: string;
+  description: string;
+  kind?: 'local' | 'cloud';
+  total_count: number;
+  installed_count: number;
+  ready: boolean;
+  active?: boolean;
+  cloud_covered?: boolean;
+  status_label?: string;
+}
+
+export interface PersistentSession {
+  session_name?: string;
+  gpu?: string;
+  profile?: string;
+  started_at?: string;
+}
+
+export interface ExtensionItem {
+  id: string;
+  plugin_dir: string;
+  display_name: string;
+  version: string;
+  pinned_version?: string | null;
+  description: string;
+  platforms: string[];
+  auth_hint: string;
+  installed: boolean;
+  managed: boolean;
+  supported_on_current_platform?: boolean;
+  runtime_ready: boolean;
+  cloud_ready?: boolean;
+  runtime_detail?: string;
+  cloud_status?: {
+    persistent_session?: PersistentSession | null;
+    active_assignments?: number | null;
+    warnings?: string[];
+  };
+}
+
+export interface ComponentItem {
+  id: string;
+  tier: string;
+  license: string;
+  size_mb: number;
+  description: string;
+  installed: boolean;
+  path?: string | null;
+}
+
+export interface ColabAccount {
+  cli_installed: boolean;
+  cli_path?: string | null;
+  authenticated: boolean;
+  auth_source?: string | null;
+  email?: string | null;
+  auth_provider?: string | null;
+  expires_in?: string | null;
+  balance?: number | null;
+  usage_rate_per_hr?: number | null;
+  active_assignments?: number | null;
+  drive_mounted: boolean;
+  drive_ready?: boolean;
+  drive_path?: string | null;
+  drive_total_bytes?: number | null;
+  drive_used_bytes?: number | null;
+  drive_free_bytes?: number | null;
+  persistent_session?: PersistentSession | null;
+  profile?: string | null;
+  compute_mode?: ComputeMode;
+  checked_at?: string | null;
+  error?: string | null;
+}
+
+export interface FlowProfile {
+  profile: string;
+  is_default?: boolean;
+  email?: string | null;
+  authenticated?: boolean;
+  cookies_present?: boolean;
+  credits?: number | null;
+  subscription_credits?: number | null;
+  service_tier?: string | null;
+  user_paygate_tier?: string | null;
+  status?: string | null;
+}
+
+export interface FlowAccount {
+  cli_installed: boolean;
+  cli_path?: string | null;
+  cli_version?: string | null;
+  default_profile?: string | null;
+  total_credits?: number | null;
+  profiles: FlowProfile[];
+  checked_at?: string | null;
+  error?: string | null;
+}
+
+export interface AccountsState {
+  colab: ColabAccount;
+  flow: FlowAccount;
+}
+
+export interface SettingsUpdate {
+  proxy?: string;
+  hf_mirror?: boolean;
+  compute_mode?: ComputeMode;
+  cloud_profile?: CloudProfile;
+  cloud_drive_dir?: string;
+  commercial_only?: boolean;
+  models_cache?: ModelsCacheMode;
+}
+
+export interface WorkbenchState {
+  core: {
+    version: string;
+    ready: boolean;
+    backends?: BackendItem[];
+    release?: {
+      status?: string;
+      latest_tag?: string;
+    };
+  };
+  tiers?: TierItem[];
+  extensions: ExtensionItem[];
+  components?: ComponentItem[];
+  cloud?: {
+    ready?: boolean;
+    warnings?: string[];
+    capabilities?: Record<string, { cloud_ready?: boolean }>;
+    persistent_session?: PersistentSession | null;
+    layer1?: {
+      checks?: {
+        colab_cli?: boolean;
+        colab_auth?: boolean;
+        rclone_cli?: boolean;
+        rclone_remote?: boolean;
+        drive_workspace?: boolean;
+      };
+    };
+    layer2?: {
+      present?: boolean;
+      cached_models?: Record<string, CachedModelItem>;
+    };
+    live?: {
+      balance?: number | null;
+      active_assignments?: number | null;
+    } | null;
+  };
+  accounts?: AccountsState;
+  settings: SettingsUpdate;
+}
+
+export interface JobView {
+  jobId: string;
+  label: string;
+  state: string;
+  log: string;
+}
+
+export interface WorkbenchHostBridge {
+  refreshState: (opts?: { force?: boolean; liveCloud?: boolean }) => Promise<void>;
+  refreshAccounts: (target: AccountRefreshTarget) => Promise<void>;
+  saveSettings: (opts: SettingsUpdate, closeDrawer?: boolean) => Promise<void>;
+  startInstall: (kind: 'workbench' | 'tier' | 'extension' | 'component', itemId: string, label: string) => Promise<void>;
+  uninstallExtension: (itemId: string, label: string) => Promise<void>;
+  startPersistentCloud: () => Promise<void>;
+  stopAllCloud: () => Promise<void>;
+  bootstrapCloud: () => Promise<void>;
+  cleanCachedModels: (opts: { key?: string; all?: boolean }) => Promise<void>;
+  stopPoll: () => void;
+}

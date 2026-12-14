@@ -215,35 +215,93 @@ with tempfile.TemporaryDirectory(prefix='acestep-out-') as save_dir:
 
 
 def _build_colab_runner_source():
-    return r"""import json, os, shutil, subprocess, sys
+    return r"""import inspect, json, os, shutil, subprocess, sys
 from pathlib import Path
 
+os.environ['HF_HUB_DISABLE_XET'] = '1'
 spec = json.loads(Path('/content/acestep_spec.json').read_text(encoding='utf-8'))
 repo = Path('/content/ACE-Step-1.5')
 if not repo.is_dir():
     subprocess.run(['git', 'clone', '--depth', '1', 'https://github.com/ACE-Music/ACE-Step-1.5.git', str(repo)], check=True)
+if str(repo) not in sys.path:
+    sys.path.insert(0, str(repo))
+import importlib, importlib.util
+_req_mods = ('acestep', 'einops', 'soundfile', 'diffusers', 'peft', 'loguru', 'vector_quantize_pytorch', 'diskcache', 'yaml', 'modelscope')
+if any(importlib.util.find_spec(m) is None for m in _req_mods):
+    subprocess.run([
+        sys.executable, '-m', 'pip', 'install', '-q', '--upgrade-strategy', 'only-if-needed',
+        'huggingface_hub', 'transformers>=4.56.0,<4.58.0', 'accelerate', 'safetensors',
+        'einops', 'soundfile', 'scipy', 'loguru', 'vector-quantize-pytorch',
+        'diffusers>=0.37.0', 'peft', 'toml', 'diskcache', 'pyyaml', 'modelscope', 'numba',
+    ], check=True)
+    for _mk in list(sys.modules):
+        if _mk == 'diffusers' or _mk.startswith('diffusers.'):
+            sys.modules.pop(_mk, None)
+    importlib.invalidate_caches()
+    if str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))
 try:
-    import acestep  # noqa: F401
+    from diffusers.models import AutoencoderOobleck  # noqa: F401
 except ImportError:
-    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-e', str(repo)], check=True)
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--force-reinstall', '--no-deps', 'diffusers==0.37.0'], check=True)
+    for _mk in list(sys.modules):
+        if _mk == 'diffusers' or _mk.startswith('diffusers.'):
+            sys.modules.pop(_mk, None)
+    importlib.invalidate_caches()
+    from diffusers.models import AutoencoderOobleck  # noqa: F401
+
+from huggingface_hub import snapshot_download
+import soundfile as _sf
+import torchaudio as _ta
+ckpt_dir = repo / 'checkpoints'
+ckpt_dir.mkdir(parents=True, exist_ok=True)
+os.environ['ACESTEP_CHECKPOINTS_DIR'] = str(ckpt_dir)
+dit_model = spec['dit_model']
+lm_model = spec.get('lm_model')
+for sub_id, dst in ((f'ACE-Music/{dit_model}', ckpt_dir / dit_model),):
+    if not dst.exists() or not any(dst.iterdir()):
+        snapshot_download(repo_id=sub_id, local_dir=str(dst))
+if lm_model and str(lm_model).lower() != 'none':
+    lm_dst = ckpt_dir / str(lm_model)
+    if not lm_dst.exists() or not any(lm_dst.iterdir()):
+        snapshot_download(repo_id=f'ACE-Music/{lm_model}', local_dir=str(lm_dst))
+for core_sub in ('vae', 'Qwen3-Embedding-0.6B'):
+    if not (ckpt_dir / core_sub).is_dir():
+        snapshot_download(repo_id='ACE-Music/Ace-Step1.5', local_dir=str(ckpt_dir), allow_patterns=[f'{core_sub}/*'])
 
 from acestep.handler import AceStepHandler
 from acestep.llm_inference import LLMHandler
 from acestep.inference import GenerationConfig, GenerationParams, generate_music
+import torch
 
+vram_gb = (torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)) if torch.cuda.is_available() else 0.0
 dit_handler = AceStepHandler()
-init_msg, init_ok = dit_handler.initialize_service(
-    checkpoint_dir=str(repo / 'checkpoints'),
-    config_path=spec['dit_model'],
-    device='cuda',
-    use_flash_attention=False,
-    compile_model=False,
-    offload_to_cpu=True,
-)
+init_sig = inspect.signature(dit_handler.initialize_service).parameters
+init_kw = {
+    'project_root': str(repo),
+    'checkpoint_dir': str(ckpt_dir),
+    'config_path': dit_model,
+    'device': 'cuda' if torch.cuda.is_available() else 'cpu',
+    'use_flash_attention': False,
+    'compile_model': False,
+    'offload_to_cpu': vram_gb < 28.0,
+}
+init_msg, init_ok = dit_handler.initialize_service(**{k: v for k, v in init_kw.items() if k in init_sig})
 if not init_ok:
     raise RuntimeError(f'ACE-Step 1.5 Colab init failed: {init_msg}')
 
 llm_handler = LLMHandler()
+lm_active = False
+if lm_model and str(lm_model).lower() != 'none' and hasattr(llm_handler, 'initialize'):
+    try:
+        lm_sig = inspect.signature(llm_handler.initialize).parameters
+        lm_kw = {'checkpoint_dir': str(ckpt_dir), 'lm_model_path': str(lm_model), 'backend': 'pt', 'device': 'cuda', 'offload_to_cpu': vram_gb < 28.0}
+        lm_res = llm_handler.initialize(**{k: v for k, v in lm_kw.items() if k in lm_sig})
+        lm_active = bool(lm_res[1]) if isinstance(lm_res, tuple) else True
+    except Exception:
+        lm_active = False
+
+use_thinking = bool(spec.get('thinking') and lm_active)
 params_kw = dict(
     task_type='text2music',
     caption=spec['caption'],
@@ -251,8 +309,8 @@ params_kw = dict(
     instrumental=(spec['lyrics'].strip() == '[Instrumental]'),
     duration=float(spec['duration']),
     inference_steps=int(spec['steps']),
-    thinking=False,
-    use_cot_metas=False,
+    thinking=use_thinking,
+    use_cot_metas=use_thinking,
     use_cot_caption=False,
     use_cot_language=False,
 )
@@ -261,21 +319,43 @@ if spec.get('bpm') is not None:
 if spec.get('seed') is not None:
     params_kw['seed'] = int(spec['seed'])
 seed_val = spec.get('seed')
-res = generate_music(
-    dit_handler,
-    llm_handler,
-    GenerationParams(**params_kw),
-    GenerationConfig(batch_size=1, use_random_seed=(seed_val is None), seeds=[int(seed_val)] if seed_val is not None else None, audio_format='wav'),
-    save_dir='/content/acestep_out',
-)
+_orig_ta_save = getattr(_ta, 'save', None)
+def _safe_ta_save(uri, src, sample_rate, *args, **kwargs):
+    try:
+        if _orig_ta_save is not None:
+            return _orig_ta_save(uri, src, sample_rate, *args, **kwargs)
+    except Exception:
+        pass
+    arr = src.detach().cpu().float().numpy()
+    if arr.ndim == 2:
+        arr = arr.T
+    _sf.write(str(uri), arr, int(sample_rate))
+_ta.save = _safe_ta_save
+try:
+    res = generate_music(
+        dit_handler,
+        llm_handler,
+        GenerationParams(**params_kw),
+        GenerationConfig(batch_size=1, use_random_seed=(seed_val is None), seeds=[int(seed_val)] if seed_val is not None else None, audio_format='wav'),
+        save_dir='/content/acestep_out',
+    )
+finally:
+    if _orig_ta_save is not None:
+        _ta.save = _orig_ta_save
 if not getattr(res, 'success', True):
     raise RuntimeError(f'ACE-Step 1.5 failed: {getattr(res, "error", None) or res}')
 audios = getattr(res, 'audios', None) or []
 gen_path = audios[0].get('path') if audios and isinstance(audios[0], dict) else None
+if (not gen_path or not Path(gen_path).is_file()) and audios and isinstance(audios[0], dict) and audios[0].get('tensor') is not None:
+    arr = audios[0]['tensor'].detach().cpu().float().numpy()
+    if arr.ndim == 2:
+        arr = arr.T
+    _sf.write('/content/acestep_tensor.wav', arr, int(audios[0].get('sample_rate') or 48000))
+    gen_path = '/content/acestep_tensor.wav'
 if not gen_path or not Path(gen_path).is_file():
     raise RuntimeError(f'ACE-Step 1.5 produced no audio file: {res}')
 shutil.copy2(gen_path, '/content/acestep_raw.wav')
-print(json.dumps({'status': 'passed', 'raw_output': str(gen_path)}))
+print(json.dumps({'status': 'passed', 'raw_output': str(gen_path), 'lm_active': lm_active}))
 """
 
 
@@ -299,6 +379,7 @@ def _run_local_generation(acestep_py, spec, raw_audio_path, timeout):
 
 def _run_colab_generation(cli_path, spec, raw_audio_path, gpu, timeout):
     env = colab_sr._load_env_overrides()
+    session_name = f'oe-mgen-{os.getpid()}'[:24]
     with tempfile.TemporaryDirectory(prefix='openedit-acestep-colab-') as tmp_dir:
         tmp = Path(tmp_dir)
         spec_json = tmp / 'acestep_spec.json'
@@ -307,18 +388,22 @@ def _run_colab_generation(cli_path, spec, raw_audio_path, gpu, timeout):
         remote_py.write_text(_build_colab_runner_source(), encoding='utf-8')
         started = False
         try:
-            colab_sr._run_colab(cli_path, ['start', '--gpu', gpu], env=env, timeout=180)
+            colab_sr._run_colab(cli_path, ['new', '-s', session_name, '--gpu', gpu], env=env, timeout=180)
             started = True
-            colab_sr._run_colab(cli_path, ['upload', str(spec_json), '/content/acestep_spec.json'], env=env, timeout=60)
-            colab_sr._run_colab(cli_path, ['run', str(remote_py)], env=env, timeout=timeout)
-            colab_sr._run_colab(cli_path, ['download', '/content/acestep_raw.wav', str(raw_audio_path)], env=env, timeout=180)
+            colab_sr._run_colab(cli_path, ['upload', '-s', session_name, str(spec_json), 'content/acestep_spec.json'], env=env, timeout=60)
+            colab_sr._run_colab(cli_path, ['exec', '-s', session_name, '--timeout', str(int(timeout)), '-f', str(remote_py)], env=env, timeout=int(timeout) + 60)
+            colab_sr._run_colab(cli_path, ['download', '-s', session_name, 'content/acestep_raw.wav', str(raw_audio_path)], env=env, timeout=180)
         finally:
             if started:
                 try:
-                    colab_sr._run_colab(cli_path, ['stop'], env=env, timeout=90, allow_exit_codes=(0, 1))
+                    colab_sr._run_colab(cli_path, ['stop', '-s', session_name], env=env, timeout=90, allow_exit_codes=(0, 1, 2))
                 except Exception:
                     pass
-    return {'backend': 'colab', 'gpu': gpu, 'cli': str(cli_path)}
+                try:
+                    colab_sr._run_colab(cli_path, ['sessions'], env=env, timeout=30, allow_exit_codes=(0, 1))
+                except Exception:
+                    pass
+    return {'backend': 'colab', 'gpu': gpu, 'session': session_name, 'cli': str(cli_path)}
 
 
 def cmd_status(_args):
@@ -500,6 +585,8 @@ def cmd_generate(args):
         'steps': steps,
         'seed': seed,
         'dit_model': args.dit_model,
+        'lm_model': getattr(args, 'lm_model', None),
+        'thinking': bool(getattr(args, 'thinking', False)),
         'checkpoints_dir': str(_default_checkpoints_dir()),
         'use_cuda': True,
     }
@@ -641,6 +728,8 @@ def main(argv=None):
     p_gen.add_argument('--seed', type=int, default=None)
     p_gen.add_argument('--steps', type=int, default=8)
     p_gen.add_argument('--dit-model', default='acestep-v15-turbo')
+    p_gen.add_argument('--lm-model', default=None, help='Optional ACE-Step 5Hz LM model (e.g. acestep-5Hz-lm-4B for Colab XL)')
+    p_gen.add_argument('--thinking', action='store_true', help='Enable 5Hz LM CoT thinking mode when LM is loaded')
     p_gen.add_argument('--backend', choices=('auto', 'local', 'colab'), default='auto')
     p_gen.add_argument('--gpu', choices=colab_sr.COLAB_GPUS, default='T4')
     p_gen.add_argument('--master', choices=('none', *audio_master.PRESETS.keys()), default='none')

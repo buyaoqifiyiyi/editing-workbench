@@ -29,6 +29,7 @@ OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时�
 | **本机 3D 渲染 / Blender 技能** | [产品宣传片实战](../references/product-promo.md) | [本机 Blender 指南](../references/blender.md) | — |
 | **剧本开发 / 全类型策划** | [全片型剧本写作](../references/screenwriting-craft.md) | [全类型片呈现](../references/genre-playbooks.md) | — |
 | **分镜调度 / 2D绘制 / 提示词编译** | [分镜与场面调度](../references/storyboard-blocking-camera.md) | [提示词编译与生图](../references/prompt-compilation-craft.md) | — |
+| **3D 白模动作母版 / 白盒预演** | [白模与白盒预演](../references/whitebox-mannequin.md) | [Google Flow 指南](../references/gflow.md) | — |
 
 ## 分流（唯一维护位置）
 

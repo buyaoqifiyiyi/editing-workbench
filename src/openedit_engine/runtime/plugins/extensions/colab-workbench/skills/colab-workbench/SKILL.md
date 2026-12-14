@@ -3,19 +3,29 @@ name: colab-workbench
 description: Google Colab GPU extension for OpenEdit Video Workbench (`colab-3d` and `colab-sr`). Use for cloud Hunyuan3D-2mini mesh generation, Blender 5.2 HDRI rendering, and Real-ESRGAN/SeedVR2 super-resolution.
 ---
 
-# Google Colab 云端 GPU（`colab-3d` / `colab-sr`）按需扩展
+# Google Colab 云端 GPU（轻薄本高显存模式 + `colab-3d` / `colab-sr`）
 
-本扩展配合 `openedit-engine` 的 `colab-3d`、`colab-sr` 操作与指南使用。
+本扩展配合 `openedit-engine` 的 `cloud`、`colab-3d`、`colab-sr`、`music-gen` 操作与指南使用。
 
-## 1. 首次授权与状态核验（0 算力）
+## 1. 三层零算力完整性检测与防漏费（0 算力）
 
-- 检查 CLI 与代理：`openedit colab-sr status --live` 或 `openedit colab-3d usage`。
-- 首次使用须由用户在终端手动配置代理后执行一次 `colab usage` 完成 OAuth2 授权。
+- **静态 + 清单探针（<100ms，0 算力）**：`openedit cloud status`（或 `openedit doctor`）检查本地 `colab` + 系统凭据 + `rclone` + `OpenEditCloud/cloud-manifest.json`。
+- **在线实时核验（0 算力点）**：`openedit cloud status --live` 查询实时算力点余额、`active_assignments` 与 Drive 配额。
+- **常驻工作会话（反复修改不重拉权重）**：`openedit cloud start` 开启并缓存常驻 GPU 会话（`oe-work`），之后 `openedit cloud run` / `batch` 会自动复用该会话、保留已拉权重，加 `--ephemeral` 可强制一次性关机；收工后运行 `openedit cloud stop` 或在面板点 **「关机停表」**。
+- **新用户一键初始化**：`openedit cloud bootstrap --live`（自动安装配置 `colab` 与 `rclone`、同步 Linux 版 FilmCraft/EffectCraft 至云盘并创建 `OpenEditCloud/` 清单；未装 Google Drive 桌面端也可纯靠 `rclone` 生效）。
+- **初始化/刷新云端清单 / 清理懒缓存权重**：`openedit cloud init-manifest --live`、`openedit cloud cache-clean --keys <name>`（或 `--all`）。
+- **轻薄本透明自动转云（`cloud_thin` 模式）**：开启轻薄本云端模式后，本地日常命令（`matting`、`transcribe`、`separate`、`depth`、`shot-search`、`interpolate`）无需改命令，默认自动转入 Colab 满血算完并把结果落回本地 `--out`。**严禁**在 `cloud_thin` 模式下为了并行或免排队附加 `--local-only` 强跑本机残血模型（引擎已做代码级硬拦截；多段素材请合入同一批 `openedit cloud batch` 并利用 `input_from_task` 云端原位串联；仅当切换算力模式为 `hybrid`/`local` 或显式设置环境变量 `OPENEDIT_ALLOW_THIN_LOCAL_OVERRIDE=1` 时才允许本机调试）。
+- **一键止损**：`openedit cloud stop-all`（确保 `active_assignments: 0`）。
 - **开卡前必报备**：每次实际创建 Colab GPU 实例前，先核对剩余算力并取得用户明确同意。
 
-## 2. 两条核心流水线
+## 2. 核心云端流水线（统一批处理 + 30TB 云盘权重懒缓存）
 
-- **云端超分（`colab-sr`）**：先用 `--start` / `--duration` 裁出所需干净片段（严禁对已烧录字幕成片超分，上传受 `--max-upload-mb` 保护），超分后自动无损混流本地音轨。
-- **图生 3D 与云端渲染（`colab-3d`）**：先本地 `matting --backend birefnet` 抠单主体 → `colab-3d shape` 出 `.glb` → `colab-3d render --mode preview` 先看图再全渲（多段统一同一 `Poly Haven` HDRI）。
-- **防漏费铁律**：所有任务完成后务必确认 `openedit colab-3d usage` 返回 `active_assignments: 0`（无残留活动会话）。
-- 完整参数与防断流实战细则请通过 `openedit-engine` 调用 `read_guide("reference/colab-3d")` 与 `read_guide("reference/colab-sr")`。
+- **轻薄本高显存统一入口（`openedit cloud run / batch`）**：支持 `--models-cache {auto,hf_only,drive_only,refresh}`（默认 `auto`：首次从 HuggingFace 拉取后自动缓存在 30TB Drive `OpenEditCloud/models/`，后续开机直从 Google 内网恢复，本机硬盘 0 占用），默认强制仅限商用安全模型（MIT / Apache-2.0 / GPL-3.0）。
+- **全能视频编辑 & 修穿帮（`--task vace`）**：基于 `Wan2.1-VACE`（`1.3B` / `14B`，Apache-2.0），支持 `flf2v`（首尾帧过渡桥接，`params.end_frame`）、`inpaint`（去穿帮/水印，`params.mask` 或 `params.box`）、`outpaint`（横屏改竖屏扩图）与 `r2v`（`params.reference_images`）。
+- **扩散级超分与高清放大（`--task sr-upscale`）**：支持 `seedvr2_3b` / `seedvr2_7b`（Apache-2.0）与 `realesrgan_*` / `anime_*`（BSD-3-Clause），自动无损混流本地音轨。
+- **带 PBR 贴图图生 3D 与云渲染串联（`--task trellis-3d` -> `--task blender-render`）**：`trellis-3d` 基于隔离 Python 3.11 环境跑 `microsoft/TRELLIS-image-large`（MIT，预编译 CUDA 轮子从 GitHub Release 秒装并缓存在云盘），直接导出带贴图 `.glb`；配合 `blender-render`（Blender 5.2.3 Cycles OptiX，默认 `material_mode=auto` 保留 PBR 材质）可一键 `input_from_task` 出高清静帧或转盘视频。
+- **CUDA 新一代插帧（`--task rife-vfi`）**：基于 `Practical-RIFE v4.26 / v4.25`（MIT），自动切点保护与 H.264 封装，支持倍帧与慢动作升格。
+- **音素级逐字字幕与说话人分离（`--task transcribe`）**：默认在隔离环境调用 `WhisperX` 音素强制对齐输出 `words` 逐字时间轴与 `karaoke.ass`（传 `params.diarize=true` 并配置 `HF_TOKEN` 可开启说话人分离），自动降级 `transformers` 保障稳态出片。
+- **零 API 费云端 VLM 导演审片官（`--task vlm-review`）**：基于 `Qwen2.5-VL / Qwen3-VL`（Apache-2.0，16GB 显卡自动 4-bit NF4 量化），输出 `vlm_review.json`、`vlm_review.md` 与拼接联系表 `contact_sheet.jpg`。
+- **传统独立超分/白模命令（`colab-sr` / `colab-3d`）**：仍兼容保留；完整指南可通过 `openedit-engine` 调用 `read_guide("reference/colab-3d")` 与 `read_guide("reference/colab-sr")`。
+- **防漏费铁律**：所有任务完成后务必确认 `openedit cloud status --live` 返回 `active_assignments: 0`（无残留活动会话）。

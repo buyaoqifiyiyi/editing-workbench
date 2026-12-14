@@ -2729,6 +2729,15 @@ def _encode_frames(frames, fps, out_path, *, alpha=False, audio_src=None):
     core.run([ffmpeg, '-hide_banner', '-v', 'error', '-xerror', '-nostdin', '-i', str(out_path), '-f', 'null', '-'], timeout=300)
 
 
+def _create_gl_context():
+    if sys.platform.startswith('linux') and not os.environ.get('DISPLAY'):
+        try:
+            return moderngl.create_standalone_context(backend='egl')
+        except Exception:
+            pass
+    return moderngl.create_standalone_context()
+
+
 def run_transition(args):
     src_a = Path(args.from_media).resolve()
     src_b = Path(args.to_media).resolve()
@@ -2783,7 +2792,7 @@ def run_transition(args):
     rendered = []
     renderer_name = None
     gl_ver = None
-    ctx = moderngl.create_standalone_context()
+    ctx = _create_gl_context()
     prog = vbo = vao = fbo = tex_a = tex_b = tex_out = None
     try:
         renderer_name = ctx.info.get('GL_RENDERER')
@@ -2914,7 +2923,7 @@ def run_effect(args):
     rendered = []
     renderer_name = None
     gl_ver = None
-    ctx = moderngl.create_standalone_context()
+    ctx = _create_gl_context()
     prog = vbo = vao = fbo = tex_in = tex_prev = tex_next = tex_bg = tex_out = None
     try:
         renderer_name = ctx.info.get('GL_RENDERER')

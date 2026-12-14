@@ -3,92 +3,49 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
+import { renderWorkbench } from './render';
+import type {
+  AccountRefreshTarget,
+  ActiveTab,
+  JobView,
+  SettingsUpdate,
+  WorkbenchHostBridge,
+  WorkbenchState,
+} from './types';
 
-type TierItem = {
-  id: string;
-  display_name: string;
-  approx_size: string;
-  description: string;
-  total_count: number;
-  installed_count: number;
-  ready: boolean;
-};
-
-type ExtensionItem = {
-  id: string;
-  plugin_dir: string;
-  display_name: string;
-  version: string;
-  pinned_version?: string | null;
-  description: string;
-  platforms: string[];
-  auth_hint: string;
-  installed: boolean;
-  managed: boolean;
-  supported_on_current_platform?: boolean;
-  runtime_ready: boolean;
-  runtime_detail?: string;
-};
-
-type WorkbenchState = {
-  core: {
-    version: string;
-    ready: boolean;
-    release?: {
-      status?: string;
-      latest_tag?: string;
-    };
-  };
-  tiers?: TierItem[];
-  extensions: ExtensionItem[];
-  settings: {
-    proxy?: string;
-    hf_mirror?: boolean;
-  };
-};
-
-type JobView = {
-  jobId: string;
-  label: string;
-  state: string;
-  log: string;
-};
-
+const CACHE_KEY = 'openedit_wb_state_v2';
 const app = new App({ name: 'OpenEdit Video Workbench', version: '1.0.0' }, {});
 
+let activeTab: ActiveTab = 'overview';
 let settingsOpen = false;
 let busy = false;
+let savingSettings = false;
+let refreshingState = false;
+let refreshingColab = false;
+let refreshingFlow = false;
 let notice = '';
-let state: WorkbenchState | null = null;
+let state: WorkbenchState | null = loadCachedState();
 let job: JobView | null = null;
 let pollTimer: number | null = null;
 
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  attrs?: Record<string, string | boolean | (() => void)>,
-  ...children: Array<Node | string | null | undefined>
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (attrs) {
-    for (const [k, v] of Object.entries(attrs)) {
-      if (k === 'className' && typeof v === 'string') {
-        node.className = v;
-      } else if (k === 'onclick' && typeof v === 'function') {
-        node.onclick = v;
-      } else if (k === 'onchange' && typeof v === 'function') {
-        node.onchange = v;
-      } else if (typeof v === 'boolean') {
-        if (v) node.setAttribute(k, '');
-      } else if (typeof v === 'string') {
-        node.setAttribute(k, v);
-      }
-    }
+function loadCachedState(): WorkbenchState | null {
+  try {
+    const raw = window.localStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as WorkbenchState;
+    return parsed && parsed.core ? parsed : null;
+  } catch {
+    return null;
   }
-  for (const child of children) {
-    if (child == null) continue;
-    node.append(typeof child === 'string' ? document.createTextNode(child) : child);
+}
+
+function saveCachedState(next: WorkbenchState | null): void {
+  if (!next || !next.core) return;
+  try {
+    window.localStorage.setItem(CACHE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
   }
-  return node;
 }
 
 function parseResultPayload(result: unknown): Record<string, unknown> | null {
@@ -125,21 +82,83 @@ function stopPoll() {
   }
 }
 
-async function refreshState() {
-  busy = true;
-  render();
+function draw() {
+  const root = document.getElementById('root');
+  if (!root) return;
+  renderWorkbench(root, {
+    state,
+    activeTab,
+    settingsOpen,
+    busy,
+    savingSettings,
+    refreshingState,
+    refreshingColab,
+    refreshingFlow,
+    notice,
+    job,
+    onTabChange: (tab) => {
+      activeTab = tab;
+      draw();
+    },
+    onToggleSettings: () => {
+      settingsOpen = !settingsOpen;
+      draw();
+    },
+    onDismissJob: () => {
+      stopPoll();
+      job = null;
+      draw();
+    },
+    bridge,
+  });
+}
+
+async function refreshState(opts?: { force?: boolean; liveCloud?: boolean }) {
+  refreshingState = true;
+  draw();
   try {
-    const res = await app.callServerTool({ name: 'wb_state', arguments: {} });
+    const res = await app.callServerTool({
+      name: 'wb_state',
+      arguments: {
+        ...(opts?.liveCloud ? { live_cloud: true } : {}),
+        ...(opts?.force ? { force: true } : {}),
+      },
+    });
     const data = parseResultPayload(res);
     if (data && 'core' in data) {
       state = data as unknown as WorkbenchState;
+      saveCachedState(state);
       notice = '';
     }
   } catch (err) {
     notice = `刷新状态失败: ${err instanceof Error ? err.message : String(err)}`;
   } finally {
-    busy = false;
-    render();
+    refreshingState = false;
+    draw();
+  }
+}
+
+async function refreshAccounts(target: AccountRefreshTarget) {
+  if (target === 'colab' || target === 'all') refreshingColab = true;
+  if (target === 'flow' || target === 'all') refreshingFlow = true;
+  draw();
+  try {
+    const res = await app.callServerTool({
+      name: 'wb_state',
+      arguments: { live_accounts: target, force: true },
+    });
+    const data = parseResultPayload(res);
+    if (data && 'core' in data) {
+      state = data as unknown as WorkbenchState;
+      saveCachedState(state);
+      notice = '';
+    }
+  } catch (err) {
+    notice = `刷新账号信息失败: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    if (target === 'colab' || target === 'all') refreshingColab = false;
+    if (target === 'flow' || target === 'all') refreshingFlow = false;
+    draw();
   }
 }
 
@@ -152,23 +171,23 @@ async function pollJob(jobId: string, label: string) {
       const jobState = String(data.state || 'running');
       const tail = String(data.stdout_tail || data.stderr_tail || data.error || '');
       job = { jobId, label, state: jobState, log: tail || `任务状态: ${jobState}` };
-      render();
+      draw();
       if (jobState === 'running' || jobState === 'cancelling' || jobState === 'timing_out') {
         pollTimer = window.setTimeout(() => void pollJob(jobId, label), 1200);
         return;
       }
-      await refreshState();
+      await refreshState({ force: true });
     }
   } catch (err) {
     job = { jobId, label, state: 'failed', log: String(err) };
-    render();
+    draw();
   }
 }
 
-async function startInstall(kind: 'workbench' | 'tier' | 'extension', itemId: string, label: string) {
+async function startInstall(kind: 'workbench' | 'tier' | 'extension' | 'component', itemId: string, label: string) {
   busy = true;
   notice = '';
-  render();
+  draw();
   try {
     const res = await app.callServerTool({
       name: 'wb_install',
@@ -184,242 +203,219 @@ async function startInstall(kind: 'workbench' | 'tier' | 'extension', itemId: st
     if (!jobId) {
       notice = String(data?.error || '未能启动安装任务');
       busy = false;
-      render();
+      draw();
       return;
     }
     job = { jobId, label, state: String(data?.state || 'running'), log: '任务已启动，正在下载与配置...' };
     busy = false;
-    render();
+    draw();
     await pollJob(jobId, label);
   } catch (err) {
     notice = `安装启动失败: ${err instanceof Error ? err.message : String(err)}`;
     busy = false;
-    render();
+    draw();
   }
 }
 
-async function runUninstall(extId: string, label: string) {
+async function uninstallExtension(extId: string, label: string) {
   busy = true;
   notice = '';
-  render();
+  draw();
   try {
     const res = await app.callServerTool({ name: 'wb_uninstall', arguments: { item_id: extId } });
     const data = parseResultPayload(res);
     if (data && 'error' in data && data.error) notice = String(data.error);
     else {
       job = { jobId: '-', label: `移除 ${label}`, state: 'succeeded', log: JSON.stringify(data, null, 2) };
-      await refreshState();
+      await refreshState({ force: true });
     }
   } catch (err) {
     notice = `移除失败: ${err instanceof Error ? err.message : String(err)}`;
   } finally {
     busy = false;
-    render();
+    draw();
   }
 }
 
-async function saveNetworkSettings(proxyValue: string, hfMirrorValue: boolean, closeDrawer: boolean) {
-  busy = true;
+async function saveSettings(opts: SettingsUpdate, closeDrawer = false) {
+  const prevSettings = state?.settings ? { ...state.settings } : undefined;
+  if (state) {
+    state = {
+      ...state,
+      settings: { ...(state.settings || {}), ...opts },
+      accounts: state.accounts ? {
+        ...state.accounts,
+        colab: {
+          ...state.accounts.colab,
+          ...(opts.compute_mode ? { compute_mode: opts.compute_mode } : {}),
+          ...(opts.cloud_profile ? { profile: opts.cloud_profile } : {}),
+        },
+      } : undefined,
+    };
+    saveCachedState(state);
+  }
+  if (closeDrawer) settingsOpen = false;
+  savingSettings = true;
   notice = '';
-  render();
+  draw();
   try {
-    const res = await app.callServerTool({
-      name: 'wb_settings',
-      arguments: { proxy: proxyValue.trim(), hf_mirror: hfMirrorValue },
-    });
+    const res = await app.callServerTool({ name: 'wb_settings', arguments: opts as Record<string, unknown> });
     const data = parseResultPayload(res);
-    if (data && 'error' in data && data.error) notice = String(data.error);
-    else {
-      if (closeDrawer) settingsOpen = false;
-      await refreshState();
+    if (data && 'error' in data && data.error) {
+      if (state && prevSettings) state.settings = prevSettings;
+      notice = String(data.error);
+    } else {
+      await refreshState({ force: true });
     }
   } catch (err) {
+    if (state && prevSettings) state.settings = prevSettings;
     notice = `保存设置失败: ${err instanceof Error ? err.message : String(err)}`;
   } finally {
+    savingSettings = false;
+    draw();
+  }
+}
+
+async function startPersistentCloud() {
+  busy = true;
+  notice = '';
+  draw();
+  try {
+    const res = await app.callServerTool({
+      name: 'start_job',
+      arguments: { operation: 'cloud', params: { subcommand: 'start' }, timeout_seconds: 180 },
+    });
+    const data = parseResultPayload(res);
+    const jobId = data?.job_id ? String(data.job_id) : '';
+    if (!jobId) {
+      notice = String(data?.error || '未能启动常驻工作会话');
+      busy = false;
+      draw();
+      return;
+    }
+    job = { jobId, label: '开启常驻机', state: String(data?.state || 'running'), log: '正在分配 Colab GPU 常驻工作会话...' };
     busy = false;
-    render();
+    draw();
+    await pollJob(jobId, '开启常驻机');
+  } catch (err) {
+    notice = `开启常驻机失败: ${err instanceof Error ? err.message : String(err)}`;
+    busy = false;
+    draw();
   }
 }
 
-function renderTiers(s: WorkbenchState): HTMLElement {
-  const grid = el('div', { className: 'grid-2' });
-  for (const t of (s.tiers || [])) {
-    const badge = t.ready
-      ? el('span', { className: 'badge ok' }, '已装齐')
-      : el('span', { className: 'badge' }, `${t.installed_count}/${t.total_count}`);
-    const btn = t.ready
-      ? el('button', { disabled: busy, onclick: () => void startInstall('tier', t.id, t.display_name) }, '修复')
-      : el('button', { className: 'primary', disabled: busy, onclick: () => void startInstall('tier', t.id, t.display_name) }, '一步装齐');
-
-    grid.append(
-      el(
-        'div',
-        { className: 'card' },
-        el(
-          'div',
-          { className: 'card-top' },
-          el(
-            'div',
-            { className: 'card-title-row' },
-            el('span', { className: 'card-title' }, t.display_name),
-            badge,
-          ),
-          el('p', { className: 'card-desc' }, t.description),
-        ),
-        el('div', { className: 'card-foot' }, el('span', { className: 'card-desc' }, t.approx_size), btn),
-      ),
-    );
-  }
-  return grid;
-}
-
-function renderAddons(s: WorkbenchState): HTMLElement {
-  const grid = el('div', { className: 'grid-3' });
-  const addons = s.extensions.filter((ext) => ext.id !== 'hyperframes');
-  for (const ext of addons) {
-    const isReady = Boolean(ext.runtime_ready);
-    const badge = isReady ? el('span', { className: 'badge ok' }, '已就绪') : el('span', { className: 'badge' }, '未安装');
-    const btns = el('div', { className: 'actions' });
-    if (isReady) {
-      btns.append(el('button', { disabled: busy, onclick: () => void startInstall('extension', ext.id, ext.display_name) }, '同步'));
-    } else {
-      btns.append(
-        el(
-          'button',
-          {
-            className: 'primary',
-            disabled: busy || ext.supported_on_current_platform === false,
-            onclick: () => void startInstall('extension', ext.id, ext.display_name),
-          },
-          '一键安装',
-        ),
-      );
+async function stopAllCloud() {
+  busy = true;
+  notice = '';
+  draw();
+  try {
+    const res = await app.callServerTool({
+      name: 'start_job',
+      arguments: { operation: 'cloud', params: { subcommand: 'stop-all' }, timeout_seconds: 60 },
+    });
+    const data = parseResultPayload(res);
+    const jobId = data?.job_id ? String(data.job_id) : '';
+    if (!jobId) {
+      notice = String(data?.error || '未能启动全停止损任务');
+      busy = false;
+      draw();
+      return;
     }
-    if (ext.installed && ext.managed) {
-      btns.append(el('button', { className: 'danger', disabled: busy, onclick: () => void runUninstall(ext.id, ext.display_name) }, '卸载'));
+    job = { jobId, label: 'Colab 全停止损', state: String(data?.state || 'running'), log: '正在停止所有活动 Colab 实例...' };
+    busy = false;
+    draw();
+    await pollJob(jobId, 'Colab 全停止损');
+  } catch (err) {
+    notice = `全停失败: ${err instanceof Error ? err.message : String(err)}`;
+    busy = false;
+    draw();
+  }
+}
+
+async function bootstrapCloud() {
+  busy = true;
+  notice = '';
+  draw();
+  try {
+    const res = await app.callServerTool({
+      name: 'start_job',
+      arguments: { operation: 'cloud', params: { subcommand: 'bootstrap', live: true }, timeout_seconds: 300 },
+    });
+    const data = parseResultPayload(res);
+    const jobId = data?.job_id ? String(data.job_id) : '';
+    if (!jobId) {
+      notice = String(data?.error || '未能启动云端初始化任务');
+      busy = false;
+      draw();
+      return;
     }
-    grid.append(
-      el(
-        'div',
-        { className: 'card' },
-        el(
-          'div',
-          { className: 'card-top' },
-          el(
-            'div',
-            { className: 'card-title-row' },
-            el('span', { className: 'card-title' }, ext.display_name),
-            badge,
-          ),
-          el('p', { className: 'card-desc' }, ext.description),
-        ),
-        el('div', { className: 'card-foot' }, el('span', undefined), btns),
-      ),
-    );
+    job = { jobId, label: '云端一键初始化', state: String(data?.state || 'running'), log: '正在自动配置 Colab CLI、rclone 与 OpenEditCloud 目录...' };
+    busy = false;
+    draw();
+    await pollJob(jobId, '云端一键初始化');
+  } catch (err) {
+    notice = `云端初始化失败: ${err instanceof Error ? err.message : String(err)}`;
+    busy = false;
+    draw();
   }
-  return grid;
 }
 
-function render() {
-  const root = document.getElementById('root');
-  if (!root) return;
-  root.replaceChildren();
-
-  const shell = el('div', { className: 'shell' });
-  const coreBadge = state?.core?.ready ? el('span', { className: 'badge ok' }, '已就绪') : el('span', { className: 'badge warn' }, '待检查');
-  const release = state?.core?.release;
-  const hasUpdate = release?.status === 'update_available';
-  const updateBadge = hasUpdate
-    ? el('span', { className: 'badge warn' }, release?.latest_tag ? `有新版 ${release.latest_tag}` : '有新版')
-    : undefined;
-  const hfQuick = el('input', {
-    type: 'checkbox',
-    disabled: busy,
-    onchange: () => void saveNetworkSettings(state?.settings?.proxy || '', hfQuick.checked, false),
-  }) as HTMLInputElement;
-  hfQuick.checked = Boolean(state?.settings?.hf_mirror);
-
-  shell.append(
-    el(
-      'div',
-      { className: 'header' },
-      el(
-        'div',
-        { className: 'brand' },
-        el('h1', undefined, 'OpenEdit 视频工作台'),
-        coreBadge,
-        updateBadge,
-      ),
-      el(
-        'div',
-        { className: 'actions' },
-        el('label', { className: 'mirror-toggle' }, hfQuick, '国内镜像'),
-        el('button', { disabled: busy, onclick: () => { settingsOpen = !settingsOpen; render(); } }, '代理'),
-        el('button', { ...(hasUpdate ? { className: 'primary' } : {}), disabled: busy, onclick: () => void startInstall('workbench', 'core', '更新工作台') }, '更新'),
-        el('button', { disabled: busy, onclick: () => void refreshState() }, busy ? '处理中...' : '刷新'),
-      ),
-    ),
-  );
-
-  const settingsBox = el('div', { className: 'settings-panel', hidden: !settingsOpen });
-  const proxyInput = el('input', { type: 'text', placeholder: 'http://127.0.0.1:7897' }) as HTMLInputElement;
-  proxyInput.value = state?.settings?.proxy || '';
-  settingsBox.append(
-    el('label', undefined, '本地代理:', proxyInput),
-    el('button', { className: 'primary', disabled: busy, onclick: () => void saveNetworkSettings(proxyInput.value, hfQuick.checked, true) }, '保存'),
-  );
-  shell.append(settingsBox);
-  shell.append(el('div', { className: 'banner', hidden: !notice }, notice));
-
-  if (job) {
-    shell.append(
-      el(
-        'div',
-        { className: 'job-drawer' },
-        el(
-          'div',
-          { className: 'job-head' },
-          el('strong', undefined, `${job.label} · ${job.state}`),
-          el('button', { onclick: () => { stopPoll(); job = null; render(); } }, '收起日志'),
-        ),
-        el('pre', { className: 'log' }, job.log),
-      ),
-    );
+async function cleanCachedModels(opts: { key?: string; all?: boolean }) {
+  busy = true;
+  notice = '';
+  draw();
+  try {
+    const params: Record<string, unknown> = { subcommand: 'cache-clean' };
+    if (opts.all) params.all = true;
+    else if (opts.key) params.keys = opts.key;
+    const res = await app.callServerTool({
+      name: 'start_job',
+      arguments: { operation: 'cloud', params, timeout_seconds: 120 },
+    });
+    const data = parseResultPayload(res);
+    const jobId = data?.job_id ? String(data.job_id) : '';
+    if (!jobId) {
+      notice = String(data?.error || '未能启动缓存清理任务');
+      busy = false;
+      draw();
+      return;
+    }
+    job = { jobId, label: opts.all ? '清空云盘模型缓存' : `清理缓存 ${opts.key || ''}`, state: String(data?.state || 'running'), log: '正在清理 Google Drive 模型缓存...' };
+    busy = false;
+    draw();
+    await pollJob(jobId, job.label);
+  } catch (err) {
+    notice = `缓存清理失败: ${err instanceof Error ? err.message : String(err)}`;
+    busy = false;
+    draw();
   }
-
-  if (!state) {
-    shell.append(el('div', { className: 'card' }, '正在加载工作台状态...'));
-  } else {
-    shell.append(
-      el(
-        'div',
-        undefined,
-        el('div', { className: 'section-title' }, '选择档位'),
-        renderTiers(state),
-      ),
-      el(
-        'div',
-        undefined,
-        el('div', { className: 'section-title' }, '可选扩展'),
-        renderAddons(state),
-      ),
-    );
-  }
-
-  root.append(shell);
 }
+
+const bridge: WorkbenchHostBridge = {
+  refreshState,
+  refreshAccounts,
+  saveSettings,
+  startInstall,
+  uninstallExtension,
+  startPersistentCloud,
+  stopAllCloud,
+  bootstrapCloud,
+  cleanCachedModels,
+  stopPoll,
+};
 
 app.ontoolinput = () => {
-  render();
+  draw();
 };
 
 app.ontoolresult = (result) => {
   const payload = parseResultPayload(result);
   if (payload && 'core' in payload) {
     state = payload as unknown as WorkbenchState;
+    saveCachedState(state);
     notice = '';
   }
-  render();
+  draw();
 };
 
 app.onhostcontextchanged = (ctx) => {
@@ -427,11 +423,13 @@ app.onhostcontextchanged = (ctx) => {
 };
 
 async function init() {
-  render();
+  draw();
   await app.connect();
   applyContextTheme(app.getHostContext());
   if (!state) {
     await refreshState();
+  } else {
+    void refreshState();
   }
 }
 

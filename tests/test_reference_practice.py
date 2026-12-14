@@ -63,6 +63,15 @@ class ReferenceAndPracticeTests(unittest.TestCase):
         self.assertFalse(out.exists())
 
     def test_reference_pyscenedetect_detects_cuts_and_enforces_detector_thresholds(self):
+        from openedit_engine import api as _api
+        _scripts = str(_api.RUNTIME / 'scripts')
+        if _scripts not in sys.path:
+            sys.path.insert(0, _scripts)
+        import media_prep
+        try:
+            media_prep._load_pyscenedetect()
+        except ValueError:
+            raise unittest.SkipTest('optional PySceneDetect not installed')
         out = self.root / 'psd-ref'
         result = invoke(
             'reference', '--input', self.video, '--out', out,

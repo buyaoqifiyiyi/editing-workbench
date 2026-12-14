@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -61,6 +62,29 @@ class BootstrapTests(unittest.TestCase):
                 url, _, digest, repo = fetch.call_args.args
                 self.assertEqual(url, f'https://github.com/{repo}/releases/download/v{pinned}/{app}-{pinned}-windows-x64-portable.zip')
                 self.assertEqual(digest, entry['portable_sha256']['x64'])
+
+    def test_linux_craft_archive_and_safe_tar_extract(self):
+        entry = {
+            'app_id': 'filmcraft',
+            'version': '0.21.1',
+            'portable_sha256': {'linux-x64': 'deadbeef' * 8},
+        }
+        with patch.object(bootstrap_tools.sys, 'platform', 'linux'), \
+                patch.object(bootstrap_tools.platform, 'machine', return_value='x86_64'):
+            fname, digest = bootstrap_tools._craft_archive(entry)
+        self.assertEqual(fname, 'filmcraft-0.21.1-linux-x86_64.tar.gz')
+        self.assertEqual(digest, 'deadbeef' * 8)
+
+        with tempfile.TemporaryDirectory(prefix='openedit-tar-test-') as tmp:
+            root = Path(tmp)
+            evil_tar = root / 'evil.tar.gz'
+            with tarfile.open(evil_tar, 'w:gz') as tf:
+                info = tarfile.TarInfo('../escape.txt')
+                data = b'bad'
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+            with self.assertRaises(RuntimeError):
+                bootstrap_tools._extract_craft_archive(evil_tar, root / 'out')
 
     def test_catalog_integrity_and_no_personal_paths(self):
         ids = [entry['id'] for entry in bootstrap_tools.CATALOG]

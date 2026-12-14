@@ -98,6 +98,31 @@ class GflowTests(unittest.TestCase):
                 idx = res['command'].index('--model')
                 self.assertEqual(res['command'][idx + 1], model)
 
+    def test_image_v0118_retiring_nano_pro_and_expanded_aspects(self):
+        self.assertIn('nano-pro', gflow.RETIRING_MODELS)
+        self.assertEqual(len(gflow.IMAGE_ASPECTS), 14)
+        with tempfile.TemporaryDirectory() as directory:
+            out_dir = Path(directory) / 'out'
+            res = gflow.cmd_image(type('Args', (), {
+                'prompt': 'ultrawide cinema banner',
+                'out': str(out_dir),
+                'name': None,
+                'ref': [],
+                'model': 'nano-pro',
+                'aspect': '21:9',
+                'count': 1,
+                'project': None,
+                'profile': None,
+                'browser_visibility': 'headless',
+                'review_note': None,
+                'dry_run': True,
+                'cli': None,
+            })())
+            self.assertEqual(res['status'], 'dry_run')
+            self.assertTrue(any('2026-12-22' in w for w in res['warnings']))
+            idx = res['command'].index('--aspect')
+            self.assertEqual(res['command'][idx + 1], '21:9')
+
     def test_video_input_frame_quality_warns_on_low_res_and_aspect_mismatch(self):
         with tempfile.TemporaryDirectory() as directory:
             root_dir = Path(directory)

@@ -290,6 +290,18 @@ def run_depth_map(args):
     if req == 'video-depth-anything' and not is_video:
         raise ValueError('--backend video-depth-anything requires a video file (use auto or depth-anything-v2 for still images)')
 
+    import cloud_runtime
+    cloud_res = cloud_runtime.maybe_route_to_cloud(
+        'depth',
+        input_path=src,
+        out_dir=out_cand,
+        params={'max_frames': max_frames, 'dof_focus': dof_focus, 'dof_blur': dof_blur, 'parallax_layers': bool(getattr(args, 'parallax_layers', False))},
+        model='depth-anything/Video-Depth-Anything-Large' if req == 'video-depth-anything' else None,
+        force_local=bool(getattr(args, 'local_only', False)),
+    )
+    if cloud_res is not None:
+        return cloud_res
+
     frames_rgb, fps, width, height = _read_media(src, is_video=is_video, max_frames=max_frames)
     if req == 'auto':
         has_vda = bool(
@@ -398,6 +410,7 @@ def main(argv=None):
     parser.add_argument('--dof-blur', type=float, default=0.0, help='Optional Gaussian bokeh radius in [0, 30] px (default 0 = off)')
     parser.add_argument('--parallax-layers', action='store_true', help='Export ProRes 4444 fg/bg split and EffectCraft 3D parallax spec')
     parser.add_argument('--gpu', action='store_true', help='Enable CUDA GPU inference when available')
+    parser.add_argument('--local-only', action='store_true', help='Bypass cloud_thin/hybrid auto-routing and run strictly locally')
     args = parser.parse_args(argv)
     try:
         report = run_depth_map(args)

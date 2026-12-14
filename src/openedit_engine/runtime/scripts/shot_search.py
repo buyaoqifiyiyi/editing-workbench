@@ -168,6 +168,16 @@ def run_shot_search(args):
         raise ValueError(f'Output directory already exists; choose a new directory: {args.out}')
 
     if src.is_file():
+        import cloud_runtime
+        cloud_res = cloud_runtime.maybe_route_to_cloud(
+            'shot-search',
+            input_path=src,
+            out_dir=out_cand,
+            params={'queries': [query], 'top_k': top_k, 'stride': stride},
+            force_local=bool(getattr(args, 'local_only', False)),
+        )
+        if cloud_res is not None:
+            return cloud_res
         videos = [src]
     elif src.is_dir():
         videos = sorted(p for p in src.rglob('*') if p.is_file() and p.suffix.lower() in _VIDEO_EXT)[:500]
@@ -405,6 +415,7 @@ def main(argv=None):
     parser.add_argument('--backend', choices=('auto', 'siglip2', 'histogram'), default='auto')
     parser.add_argument('--gpu', action='store_true', help='Enable CUDA GPU inference when available')
     parser.add_argument('--with-motion', action='store_true', help='Attach optical-flow entry/exit motion & zoom trends to top-K matched shots')
+    parser.add_argument('--local-only', action='store_true', help='Bypass cloud_thin/hybrid auto-routing and run strictly locally')
     args = parser.parse_args(argv)
     try:
         report = run_shot_search(args)

@@ -51,11 +51,11 @@ class EngineInterfaceTests(unittest.TestCase):
                      'separate', 'tracking', 'tracking-apply', 'auto-cut', 'matting',
                      'auto-reframe', 'rough-cut', 'audio-master', 'sfx', 'sfx-search',
                      'music-structure', 'motion-analyze', 'interpolate', 'depth',
-                     'shot-search', 'shader-fx', 'stock', 'gflow', 'prompt-craft', 'colab-sr', 'colab-3d', 'mesh-avatar', 'audit', 'bootstrap', 'extensions',
+                     'shot-search', 'shader-fx', 'stock', 'gflow', 'prompt-craft', 'whitebox', 'colab-sr', 'colab-3d', 'cloud', 'mesh-avatar', 'audit', 'bootstrap', 'extensions',
                      'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover', 'craft-tools', 'craft-cli', 'craft-session', 'effectcraft-layout', 'hyperframes-catalog', 'manim', 'blender', 'sam2', 'music-gen', 'editorial-ops', 'style-profile'):
             self.assertIn(name, schemas)
         self.assertEqual(set(schemas), set(api.operations()))
-        self.assertEqual(len(schemas), 72)
+        self.assertEqual(len(schemas), 74)
         self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'project': 'cut.ecproj'}),
                          ['--backend', 'effectcraft', '--project', 'cut.ecproj'])
         self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'bridge_port': 9278}),
@@ -208,6 +208,8 @@ class EngineInterfaceTests(unittest.TestCase):
              ['image', '--prompt', 'neon street', '--out', 'img_out', '--ref', 'a.png', '--ref', 'b.png', '--model', 'nano2', '--aspect', '16:9', '--count', '2', '--dry-run']),
             ('gflow', {'subcommand': 'image', 'prompt': 'studio bottle', 'out': 'img_nano3', 'model': 'nano3', 'aspect': '16:9', 'count': 1, 'dry_run': True},
              ['image', '--prompt', 'studio bottle', '--out', 'img_nano3', '--model', 'nano3', '--aspect', '16:9', '--count', '1', '--dry-run']),
+            ('gflow', {'subcommand': 'image', 'prompt': 'ultrawide banner', 'out': 'img_21_9', 'model': 'nano-pro', 'aspect': '21:9', 'count': 1, 'dry_run': True},
+             ['image', '--prompt', 'ultrawide banner', '--out', 'img_21_9', '--model', 'nano-pro', '--aspect', '21:9', '--count', '1', '--dry-run']),
             ('gflow', {'subcommand': 'video', 'prompt': 'camera dolly', 'out': 'vid_out', 'model': 'veo-lite', 'aspect': '16:9', 'duration': 4, 'max_credits': 20, 'normalize': True, 'dry_run': True},
              ['video', '--prompt', 'camera dolly', '--out', 'vid_out', '--model', 'veo-lite', '--aspect', '16:9', '--duration', '4', '--max-credits', '20', '--normalize', '--dry-run']),
             ('gflow', {'subcommand': 'bridge', 'from_video': 'a.mp4', 'to_video': 'b.mp4', 'out': 'br_out', 'prompt': 'smooth match', 'normalize': True},
@@ -217,6 +219,14 @@ class EngineInterfaceTests(unittest.TestCase):
              ['compile', '--model', 'veo', '--medium', '2d_anime', '--camera-move', 'dolly_in', '--phase', 'preemptive', '--has-initial-frame']),
             ('prompt-craft', {'subcommand': 'lint', 'prompt': 'slow dolly in', 'model': 'veo', 'is_video': True, 'strict_camera': True},
              ['lint', '--prompt', 'slow dolly in', '--model', 'veo', '--is-video', '--strict-camera']),
+            ('whitebox', {'subcommand': 'analyze', 'input': 'src.mp4', 'out': 'wb_an', 'short_shot_threshold': 1.5, 'extract_clips': True},
+             ['analyze', '--input', 'src.mp4', '--out', 'wb_an', '--short-shot-threshold', '1.5', '--extract-clips']),
+            ('whitebox', {'subcommand': 'mannequin-prompt', 'stage': 'stage1', 'preset': 'blank_joint', 'platform': 'flow', 'subject_count': 2, 'source_duration': 14.25},
+             ['mannequin-prompt', '--stage', 'stage1', '--preset', 'blank_joint', '--platform', 'flow', '--subject-count', '2', '--source-duration', '14.25']),
+            ('whitebox', {'subcommand': 'probe', 'scene': 'scene.json', 'verbose': True},
+             ['probe', '--scene', 'scene.json', '--verbose']),
+            ('whitebox', {'subcommand': 'render', 'scene': 'scene.json', 'out': 'wb_rnd', 'mode': 'preview', 'times': '0,4,8'},
+             ['render', '--scene', 'scene.json', '--out', 'wb_rnd', '--mode', 'preview', '--times', '0,4,8']),
             ('colab-sr', {'subcommand': 'status', 'live': True}, ['status', '--live']),
             ('colab-sr', {'subcommand': 'upscale', 'input': 'blurry.mp4', 'out': 'sr_out', 'backend': 'seedvr2', 'model': 'seedvr2_3b', 'resolution': 1080, 'gpu': 'L4', 'start': 1.5, 'duration': 4.0, 'normalize': True, 'dry_run': True},
              ['upscale', '--input', 'blurry.mp4', '--out', 'sr_out', '--backend', 'seedvr2', '--model', 'seedvr2_3b', '--resolution', '1080', '--gpu', 'L4', '--start', '1.5', '--duration', '4.0', '--normalize', '--dry-run']),

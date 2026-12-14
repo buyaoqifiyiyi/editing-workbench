@@ -1,8 +1,8 @@
 {
   "name": "colab-workbench",
-  "displayName": "Colab Cloud GPU (3D & SR)",
-  "version": "1.0.0",
-  "description": "Google Colab GPU extension for OpenEdit Video Workbench: Hunyuan3D image-to-3D, Blender 5.2 cloud Cycles rendering, and Real-ESRGAN/SeedVR2 video super-resolution.",
+  "displayName": "Colab Cloud GPU (轻薄本云端算力)",
+  "version": "1.1.0",
+  "description": "Google Colab GPU extension for OpenEdit Video Workbench (cloud_thin L4/A100 mode, BiRefNet_HR, SAM 2.1 Large, ACE-Step XL, Hunyuan3D, Blender 5.2 Cycles, and Real-ESRGAN/SeedVR2).",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Check my Google Colab GPU quota and active sessions",

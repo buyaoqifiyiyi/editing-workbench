@@ -24,6 +24,7 @@ SCRIPTS = str(RUNTIME / 'scripts')
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 import audio_master  # noqa: E402
+import cloud_runtime  # noqa: E402
 import music_gen  # noqa: E402
 import offline_denoise  # noqa: E402
 import runtime_core as core  # noqa: E402
@@ -255,6 +256,34 @@ class MusicGenTests(unittest.TestCase):
         self.assertTrue(s_rep['recommended_silence_windows'])
         self.assertTrue(out_score.is_file())
 
+    def test_colab_generation_uses_real_colab_v081_commands_and_lm_flags(self):
+        dry_code, dry_rep = self._run_cli([
+            'generate', '--preset', 'epic_ancient_battle', '--dit-model', 'acestep-v15-xl-turbo',
+            '--lm-model', 'acestep-5Hz-lm-4B', '--thinking', '--backend', 'colab', '--gpu', 'A100',
+            '--out', str(self.root / 'dry_xl'), '--dry-run',
+        ])
+        self.assertEqual(dry_code, 0)
+        self.assertEqual(dry_rep['spec']['dit_model'], 'acestep-v15-xl-turbo')
+        self.assertEqual(dry_rep['spec']['lm_model'], 'acestep-5Hz-lm-4B')
+        self.assertTrue(dry_rep['spec']['thinking'])
+
+        seen_cmds = []
+
+        def _fake_colab(cli_path, args, **_kw):
+            seen_cmds.append(list(args))
+            if args[0] == 'download':
+                Path(args[-1]).write_bytes(b'RIFFdemo')
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        with patch.object(music_gen.colab_sr, '_run_colab', side_effect=_fake_colab):
+            res = music_gen._run_colab_generation(Path('colab.exe'), dry_rep['spec'], self.root / 'out.wav', 'A100', 300)
+        self.assertEqual(res['gpu'], 'A100')
+        verbs = [c[0] for c in seen_cmds]
+        self.assertEqual(verbs, ['new', 'upload', 'exec', 'download', 'stop', 'sessions'])
+        self.assertEqual(seen_cmds[0][:2], ['new', '-s'])
+        self.assertIn('--gpu', seen_cmds[0])
+        self.assertEqual(seen_cmds[0][seen_cmds[0].index('--gpu') + 1], 'A100')
+
 
 class WhisperXAlignmentTests(unittest.TestCase):
     def setUp(self):
@@ -288,17 +317,19 @@ class WhisperXAlignmentTests(unittest.TestCase):
         fake_wx_py.write_bytes(b'py')
 
         # 1. translate + align rejected
-        with self.assertRaisesRegex(ValueError, 'Omit --word-timestamps, --align'):
-            transcribe.run_transcription(SimpleNamespace(
-                input=str(wav), out=str(self.root / 'tr_bad1'), model=str(fake_model_dir),
-                language='zh', task='translate', beam_size=5, device='cpu', gpu=False,
-                compute_type=None, threads=0, no_vad=True, word_timestamps=False,
-                align=True, diarize=False, align_model=None, hf_token_env='HF_TOKEN',
-                max_seconds=None, verbose=False,
-            ))
+        with patch.object(cloud_runtime, 'maybe_route_to_cloud', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'Omit --word-timestamps, --align'):
+                transcribe.run_transcription(SimpleNamespace(
+                    input=str(wav), out=str(self.root / 'tr_bad1'), model=str(fake_model_dir),
+                    language='zh', task='translate', beam_size=5, device='cpu', gpu=False,
+                    compute_type=None, threads=0, no_vad=True, word_timestamps=False,
+                    align=True, diarize=False, align_model=None, hf_token_env='HF_TOKEN',
+                    max_seconds=None, verbose=False,
+                ))
 
         # 2. missing HF token for diarize rejected
-        with patch.object(transcribe.runtime_paths, 'discover_whisperx_python', return_value=fake_wx_py), \
+        with patch.object(cloud_runtime, 'maybe_route_to_cloud', return_value=None), \
+             patch.object(transcribe.runtime_paths, 'discover_whisperx_python', return_value=fake_wx_py), \
              patch.dict(os.environ, {'OPENEDIT_TEST_EMPTY_TOKEN': ''}, clear=False):
             with self.assertRaisesRegex(ValueError, 'HuggingFace read token'):
                 transcribe.run_transcription(SimpleNamespace(
@@ -339,7 +370,8 @@ class WhisperXAlignmentTests(unittest.TestCase):
             }
 
         out_wx = self.root / 'wx_ok'
-        with patch.object(transcribe.runtime_paths, 'discover_whisperx_python', return_value=fake_wx_py), \
+        with patch.object(cloud_runtime, 'maybe_route_to_cloud', return_value=None), \
+             patch.object(transcribe.runtime_paths, 'discover_whisperx_python', return_value=fake_wx_py), \
              patch.object(transcribe, 'load_model', return_value=(_FakeModel(), 0.05)), \
              patch.object(transcribe, '_run_whisperx_worker', side_effect=_fake_wx), \
              patch.dict(os.environ, {'OPENEDIT_TEST_HF_TOKEN': 'hf_dummy'}, clear=False):

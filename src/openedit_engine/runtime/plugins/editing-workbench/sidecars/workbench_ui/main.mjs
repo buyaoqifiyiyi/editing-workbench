@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -12,8 +12,17 @@ const PYTHON_EXE = process.env.OPENEDIT_PYTHON || (process.platform === 'win32' 
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,48}$/;
 const MAX_LOG_CHARS = 32768;
 const MAX_JOBS = 32;
+const STATE_TTL_MS = 20000;
+const INDEX_PATH = join(__dirname, 'index.html');
+const HYDRATION_MARKER = '<!--__INITIAL_STATE__-->';
 
 const jobs = new Map();
+
+let htmlCache = null;
+let htmlMtimeMs = -1;
+let cachedState = null;
+let cachedAt = 0;
+let inFlightRefresh = null;
 
 function appendLog(job, chunk) {
   const next = job.log + chunk;
@@ -28,6 +37,37 @@ function pruneJobs() {
       if (jobs.size <= MAX_JOBS) break;
     }
   }
+}
+
+function loadIndexTemplate() {
+  try {
+    const mtime = statSync(INDEX_PATH).mtimeMs;
+    if (htmlCache !== null && mtime === htmlMtimeMs) {
+      return htmlCache;
+    }
+    htmlCache = readFileSync(INDEX_PATH, 'utf-8');
+    htmlMtimeMs = mtime;
+    return htmlCache;
+  } catch {
+    return readFileSync(INDEX_PATH, 'utf-8');
+  }
+}
+
+function buildHydratedHtml() {
+  const tpl = loadIndexTemplate();
+  if (!cachedState || !tpl.includes(HYDRATION_MARKER)) {
+    return tpl.replace(HYDRATION_MARKER, '');
+  }
+  const safeJson = JSON.stringify(cachedState).replace(/</g, '\\u003c');
+  return tpl.replace(HYDRATION_MARKER, `<script>window.__INITIAL_STATE__=${safeJson};</script>`);
+}
+
+function isCacheFresh() {
+  return Boolean(cachedState && cachedState.core && (Date.now() - cachedAt) < STATE_TTL_MS);
+}
+
+function invalidateCache() {
+  cachedAt = 0;
 }
 
 async function runExtensionsCli(args, timeoutMs = 30000) {
@@ -49,17 +89,119 @@ async function runExtensionsCli(args, timeoutMs = 30000) {
   }
 }
 
+async function refreshStateCache({ liveCloud = false } = {}) {
+  if (!liveCloud && inFlightRefresh) {
+    return await inFlightRefresh;
+  }
+  const args = ['list'];
+  if (liveCloud) {
+    args.push('--live-cloud');
+  }
+  const run = runExtensionsCli(args, 35000).then((data) => {
+    if (data && data.core) {
+      cachedState = data;
+      cachedAt = Date.now();
+    }
+    return data;
+  });
+  if (!liveCloud) {
+    inFlightRefresh = run.finally(() => {
+      if (inFlightRefresh === run) {
+        inFlightRefresh = null;
+      }
+    });
+    return await inFlightRefresh;
+  }
+  return await run;
+}
+
+function mergeAccountsIntoCache(target, res) {
+  if (!cachedState || !res || !res.accounts) return;
+  cachedState.accounts = res.accounts;
+  if (res.cloud) {
+    cachedState.cloud = res.cloud;
+    const colabExt = Array.isArray(cachedState.extensions)
+      ? cachedState.extensions.find((item) => item && item.id === 'colab')
+      : null;
+    if (colabExt) {
+      colabExt.cloud_ready = Boolean(res.cloud.ready);
+      if (res.cloud.summary_line) colabExt.runtime_detail = res.cloud.summary_line;
+      colabExt.cloud_status = {
+        layer1_checks: res.cloud?.layer1?.checks,
+        manifest_present: res.cloud?.layer2?.present,
+        live: res.cloud.live,
+        warnings: res.cloud.warnings,
+        persistent_session: res.cloud.persistent_session,
+        active_assignments: res.cloud?.live?.active_assignments,
+      };
+    }
+  }
+  if (target === 'colab' || target === 'all') {
+    cachedAt = Date.now();
+  }
+}
+
+function patchSettingsIntoCache(data, savedSettings) {
+  if (!cachedState) return;
+  if (savedSettings && typeof savedSettings === 'object' && !savedSettings.error) {
+    cachedState.settings = { ...(cachedState.settings || {}), ...savedSettings };
+    if (cachedState.accounts?.colab && savedSettings.compute_mode) {
+      cachedState.accounts.colab.compute_mode = savedSettings.compute_mode;
+    }
+    if (cachedState.accounts?.colab && savedSettings.cloud_profile) {
+      cachedState.accounts.colab.profile = savedState.cloud_profile;
+    }
+  } else if (data && typeof data === 'object') {
+    cachedState.settings = { ...(cachedState.settings || {}), ...data };
+  }
+  cachedAt = 0;
+}
+
 const app = new SidecarApp();
 
-app.page('/', () => readFileSync(join(__dirname, 'index.html'), 'utf-8'));
+app.page('/', () => {
+  if (!isCacheFresh()) {
+    void refreshStateCache().catch(() => {});
+  }
+  return buildHydratedHtml();
+});
 
-app.api('/api/state', async () => {
+app.api('/api/state', async (data) => {
+  const liveCloud = data?.live_cloud === true || data?.live_cloud === 'true' || data?.live_cloud === '1';
+  const force = data?.force === true || data?.force === 'true' || data?.force === '1';
   try {
-    return await runExtensionsCli(['list'], 30000);
+    if (!liveCloud && !force && cachedState && cachedState.core) {
+      const stale = !isCacheFresh();
+      if (stale) {
+        void refreshStateCache().catch(() => {});
+      }
+      return { ...cachedState, _cached: true, _stale: stale };
+    }
+    return await refreshStateCache({ liveCloud });
   } catch (err) {
+    if (cachedState && cachedState.core && !liveCloud) {
+      return { ...cachedState, _cached: true, _stale: true };
+    }
     return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
   }
 }, 'GET');
+
+app.api('/api/accounts/refresh', async (data) => {
+  const target = typeof data?.target === 'string' ? data.target.trim().toLowerCase() : 'all';
+  if (!['colab', 'flow', 'all'].includes(target)) {
+    return { status: 'failed', error: 'Invalid refresh target' };
+  }
+  const timeoutMs = target === 'colab' ? 35000 : 75000;
+  try {
+    const res = await runExtensionsCli(['accounts', '--refresh', target], timeoutMs);
+    if (res && res.accounts) {
+      mergeAccountsIntoCache(target, res);
+    }
+    return res;
+  } catch (err) {
+    return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+  }
+}, 'POST');
 
 app.api('/api/install', async (data) => {
   const kind = ['workbench', 'tier', 'extension', 'component'].includes(data?.kind) ? data.kind : '';
@@ -96,6 +238,8 @@ app.api('/api/install', async (data) => {
   child.on('close', (code) => {
     job.returncode = typeof code === 'number' ? code : 1;
     job.state = code === 0 ? 'succeeded' : 'failed';
+    invalidateCache();
+    void refreshStateCache().catch(() => {});
   });
 
   return { job_id: jobId, state: 'running' };
@@ -114,20 +258,171 @@ app.api('/api/uninstall', async (data) => {
     return { status: 'failed', error: 'Invalid item_id' };
   }
   try {
-    return await runExtensionsCli(['uninstall', '--id', itemId], 30000);
+    const res = await runExtensionsCli(['uninstall', '--id', itemId], 30000);
+    invalidateCache();
+    void refreshStateCache().catch(() => {});
+    return res;
   } catch (err) {
     return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
   }
 }, 'POST');
 
 app.api('/api/settings', async (data) => {
-  const proxy = typeof data?.proxy === 'string' ? data.proxy.trim() : '';
-  const hfMirror = data?.hf_mirror === true || data?.hf_mirror === 'true' ? 'true' : 'false';
+  const args = ['save-settings'];
+  if (typeof data?.proxy === 'string') args.push('--proxy', data.proxy.trim());
+  if (data?.hf_mirror !== undefined) {
+    args.push('--hf-mirror', data.hf_mirror === true || data.hf_mirror === 'true' ? 'true' : 'false');
+  }
+  if (typeof data?.compute_mode === 'string' && ['local', 'cloud_thin', 'hybrid'].includes(data.compute_mode)) {
+    args.push('--compute-mode', data.compute_mode);
+  }
+  if (typeof data?.cloud_profile === 'string' && ['t4-16g', 'l4-24g', 'a100-80g'].includes(data.cloud_profile)) {
+    args.push('--cloud-profile', data.cloud_profile);
+  }
+  if (typeof data?.cloud_drive_dir === 'string') {
+    args.push('--cloud-drive-dir', data.cloud_drive_dir.trim());
+  }
+  if (data?.commercial_only !== undefined) {
+    args.push('--commercial-only', data.commercial_only === true || data.commercial_only === 'true' ? 'true' : 'false');
+  }
+  if (typeof data?.models_cache === 'string' && ['auto', 'hf_only', 'drive_only', 'refresh'].includes(data.models_cache)) {
+    args.push('--models-cache', data.models_cache);
+  }
   try {
-    return await runExtensionsCli(['save-settings', '--proxy', proxy, '--hf-mirror', hfMirror], 15000);
+    const saved = await runExtensionsCli(args, 15000);
+    if (saved && saved.status === 'failed') {
+      return saved;
+    }
+    patchSettingsIntoCache(data, saved);
+    void refreshStateCache().catch(() => {});
+    return { settings: saved, state: cachedState };
   } catch (err) {
     return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
   }
 }, 'POST');
+
+app.api('/api/cloud/start', async () => {
+  try {
+    const { stdout } = await execFileAsync(
+      PYTHON_EXE,
+      ['-I', '-m', 'openedit_engine', 'cloud', 'start'],
+      {
+        timeout: 180000,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+        env: process.env,
+      },
+    );
+    invalidateCache();
+    void refreshStateCache().catch(() => {});
+    const text = (stdout || '').trim();
+    return JSON.parse(text || '{}');
+  } catch (err) {
+    return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+  }
+}, 'POST');
+
+app.api('/api/cloud/stop', async () => {
+  try {
+    const { stdout } = await execFileAsync(
+      PYTHON_EXE,
+      ['-I', '-m', 'openedit_engine', 'cloud', 'stop'],
+      {
+        timeout: 60000,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+        env: process.env,
+      },
+    );
+    invalidateCache();
+    void refreshStateCache().catch(() => {});
+    const text = (stdout || '').trim();
+    return JSON.parse(text || '{}');
+  } catch (err) {
+    return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+  }
+}, 'POST');
+
+app.api('/api/cloud/bootstrap', () => {
+  pruneJobs();
+  const jobId = randomUUID().slice(0, 12);
+  const job = {
+    job_id: jobId,
+    state: 'running',
+    returncode: null,
+    log: '启动云端一键初始化（Colab + rclone + Linux 剪辑核心 + Manifest）...\n',
+  };
+  jobs.set(jobId, job);
+  const child = spawn(PYTHON_EXE, ['-I', '-m', 'openedit_engine', 'cloud', 'bootstrap', '--live'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+    env: process.env,
+  });
+  child.stdout?.on('data', (buf) => appendLog(job, buf.toString('utf8')));
+  child.stderr?.on('data', (buf) => appendLog(job, buf.toString('utf8')));
+  child.on('error', (err) => {
+    job.state = 'failed';
+    job.returncode = -1;
+    appendLog(job, `\n启动失败: ${err.message}\n`);
+  });
+  child.on('close', (code) => {
+    job.returncode = typeof code === 'number' ? code : 1;
+    job.state = code === 0 ? 'succeeded' : 'failed';
+    invalidateCache();
+    void refreshStateCache().catch(() => {});
+  });
+  return { job_id: jobId, state: 'running' };
+}, 'POST');
+
+app.api('/api/cloud/cache-clean', async (data) => {
+  const args = ['-I', '-m', 'openedit_engine', 'cloud', 'cache-clean'];
+  if (data?.all === true) {
+    args.push('--all');
+  } else {
+    const key = typeof data?.key === 'string' ? data.key.trim() : '';
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(key)) {
+      return { status: 'failed', error: 'Invalid cached model key' };
+    }
+    args.push('--keys', key);
+  }
+  try {
+    const { stdout } = await execFileAsync(PYTHON_EXE, args, {
+      timeout: 120000,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+      env: process.env,
+    });
+    invalidateCache();
+    void refreshStateCache().catch(() => {});
+    const text = (stdout || '').trim();
+    return JSON.parse(text || '{}');
+  } catch (err) {
+    return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+  }
+}, 'POST');
+
+app.api('/api/cloud/stop-all', async () => {
+  try {
+    const { stdout } = await execFileAsync(
+      PYTHON_EXE,
+      ['-I', '-m', 'openedit_engine', 'cloud', 'stop-all'],
+      {
+        timeout: 45000,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+        env: process.env,
+      },
+    );
+    invalidateCache();
+    void refreshStateCache().catch(() => {});
+    const text = (stdout || '').trim();
+    return JSON.parse(text || '{}');
+  } catch (err) {
+    return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+  }
+}, 'POST');
+
+// Warm up state cache immediately on sidecar launch so the very first panel open is instant.
+void refreshStateCache().catch(() => {});
 
 app.run();

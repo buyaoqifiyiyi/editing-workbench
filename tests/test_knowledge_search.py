@@ -122,9 +122,9 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             'ai-matting', 'auto-reframe', 'rough-cut', 'audio-master', 'music-structure',
             'sfx-design', 'sfx-search', 'motion-flow', 'interpolate', 'depth-parallax',
             'shot-search', 'shader-fx', 'ducking', 'offline-denoise', 'beat-editing',
-            'offline-tracking', 'project-audit', 'mesh-avatar', 'gflow-media', 'prompt-craft', 'colab-sr', 'colab-3d', 'blender-3d', 'manim-animation', 'sam2-segmentation', 'music-gen',
+            'offline-tracking', 'project-audit', 'mesh-avatar', 'gflow-media', 'prompt-craft', 'whitebox-previs', 'colab-sr', 'colab-3d', 'blender-3d', 'manim-animation', 'sam2-segmentation', 'music-gen',
         )
-        self.assertEqual(len(expected_anchors), 36)
+        self.assertEqual(len(expected_anchors), 37)
         for anchor_id in expected_anchors:
             self.assertIn(f'<a id="{anchor_id}"></a>', text)
         for q in (
@@ -158,6 +158,12 @@ class KnowledgeInterfaceTests(unittest.TestCase):
         self.assertTrue({'capabilities', 'reference/storyboard-blocking-camera', 'reference/prompt-compilation-craft'}.intersection(pc_guides), pc_guides)
         pc_hints = [h['anchor'] for r in pc for h in r.get('capability_hints', [])]
         self.assertIn('prompt-craft', pc_hints)
+        wb_guide = api.read_guide('reference/whitebox-mannequin')
+        self.assertLess(len(wb_guide.encode('utf-8')), 20000)
+        for wb_q in ('实拍转白模 红白模 球关节 whitebox', '照片反解白模 scene.json 渲染前体检 probe'):
+            wb_hits = api.search_knowledge(wb_q, 5)['results']
+            self.assertIn('reference/whitebox-mannequin', {r['guide'] for r in wb_hits}, (wb_q, wb_hits))
+            self.assertIn('whitebox-previs', [h['anchor'] for r in wb_hits for h in r.get('capability_hints', [])], wb_q)
         cs = api.search_knowledge('Colab 视频超分 SeedVR2', 5)['results']
         cs_guides = {r['guide'] for r in cs}
         self.assertTrue({'capabilities', 'reference/colab-sr'}.intersection(cs_guides), cs_guides)

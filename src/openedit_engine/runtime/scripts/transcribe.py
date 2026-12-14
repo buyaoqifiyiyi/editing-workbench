@@ -307,6 +307,22 @@ def run_transcription(args, *, allow_segment_fallback=False):
     if task == 'translate' and (want_words or use_align or use_diarize):
         raise ValueError('English translation uses segment timestamps. Omit --word-timestamps, --align, and --diarize.')
 
+    import cloud_runtime
+    cloud_res = cloud_runtime.maybe_route_to_cloud(
+        'transcribe',
+        input_path=source,
+        out_dir=out,
+        params={
+            'language': None if args.language == 'auto' else args.language,
+            'task': task,
+            'word_align': bool(use_align or want_words),
+            'diarize': bool(use_diarize),
+        },
+        force_local=bool(getattr(args, 'local_only', False)),
+    )
+    if cloud_res is not None:
+        return cloud_res
+
     whisperx_py = None
     hf_token_env = getattr(args, 'hf_token_env', 'HF_TOKEN') or 'HF_TOKEN'
     if use_align or use_diarize:
@@ -524,6 +540,7 @@ def main(argv=None):
     parser.add_argument('--hf-token-env', default='HF_TOKEN',
                         help='Environment variable name holding HF token for --diarize (default HF_TOKEN)')
     parser.add_argument('--max-seconds', type=float, default=None, help='transcribe only the first N seconds')
+    parser.add_argument('--local-only', action='store_true', help='Bypass cloud_thin/hybrid auto-routing and run strictly locally')
     parser.add_argument('--verbose', action='store_true', help='progress on stderr')
     args = parser.parse_args(argv)
     try:

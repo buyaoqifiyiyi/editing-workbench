@@ -231,4 +231,6 @@ def run(root, state, directory, *, custom_tools, rollback, min_age_hours, keep_v
             note_activation(ledger, result, core.read_json(path))
         except (OSError, ValueError) as exc:
             result['ledger_warning'] = str(exc)
+        if not custom_tools and candidates:
+            result['cloud_linux_sync'] = guard.sync_cloud_linux_tools(list(candidates), timeout=timeout)
         return result

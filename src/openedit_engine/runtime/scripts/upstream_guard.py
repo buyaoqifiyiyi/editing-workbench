@@ -1033,6 +1033,24 @@ def _select_portable_asset(app_id, version, assets):
     return portable or fallback, sums_asset
 
 
+def _select_linux_asset(app_id, version, assets):
+    exact = f'{app_id}-{version}-linux-x86_64.tar.gz'
+    prefix = f'{app_id}-'
+    suffix = '-linux-x86_64.tar.gz'
+    tarball = None
+    fallback = None
+    sums_asset = None
+    for item in assets or ():
+        name = item.get('name', '')
+        if name == exact:
+            tarball = item
+        elif name.startswith(prefix) and name.endswith(suffix) and fallback is None:
+            fallback = item
+        elif name == 'SHA256SUMS.txt':
+            sums_asset = item
+    return tarball or fallback, sums_asset
+
+
 def _expected_sha256(asset, sums_asset, repo, *, timeout=15):
     digest = asset.get('digest')
     if isinstance(digest, str):
@@ -1290,6 +1308,24 @@ def upstream_upgrade(*, state_path=None, tools_dir=None, min_age_hours=0, keep_v
             retry_failed=bool(retry_failed),
             timeout=int(timeout),
         )
+
+
+def sync_cloud_linux_tools(upgraded_apps=None, *, timeout=180):
+    """Best-effort sync of upgraded Craft Linux tarballs to Drive OpenEditCloud/linux-tools/."""
+    apps = [a for a in (upgraded_apps or ()) if a in dict(TRACKED_REPOS)]
+    if not apps:
+        return {'status': 'skipped', 'reason': 'no_upgraded_apps'}
+    try:
+        import cloud_runtime
+        sync_res = cloud_runtime.sync_linux_tools_to_drive(apps=tuple(apps), timeout=int(timeout))
+        if sync_res.get('synced') or sync_res.get('skipped'):
+            try:
+                cloud_runtime.init_manifest(live=False)
+            except Exception:
+                pass
+        return sync_res
+    except Exception as exc:
+        return {'status': 'warning', 'error': str(exc)}
 
 
 def _run_upstream_upgrade(*, tools_root, custom_tools, resolved_state, min_age_hours,
@@ -1604,11 +1640,13 @@ def _run_upstream_upgrade(*, tools_root, custom_tools, resolved_state, min_age_h
         })
         state_saved = True
 
+    cloud_linux_sync = sync_cloud_linux_tools(upgraded, timeout=timeout) if (upgraded and not custom_tools and not dry_run) else None
+
     rollback_versions = {
         app_id: [p.name for p in _list_installed_dirs(tools_root, app_id)]
         for app_id, _ in TRACKED_REPOS
     }
-    return {
+    out_payload = {
         'status': status,
         'dry_run': dry_run,
         'checked_at': checked_at,
@@ -1624,3 +1662,6 @@ def _run_upstream_upgrade(*, tools_root, custom_tools, resolved_state, min_age_h
             'warning': state_warning,
         },
     }
+    if cloud_linux_sync is not None:
+        out_payload['cloud_linux_sync'] = cloud_linux_sync
+    return out_payload

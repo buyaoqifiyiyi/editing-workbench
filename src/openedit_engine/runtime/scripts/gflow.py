@@ -16,13 +16,14 @@ import prompt_guard
 import runtime_paths
 
 RETIRING_MODELS = {
+    'nano-pro': '2026-12-22 (use nano3 or nano2 instead)',
     'omni-flash': '2026-12-07 (use omni-1.2 or omni-1.2-flash instead)',
     'veo-fast': '2026-12-07 (use veo-lite or omni-1.2 instead)',
     'veo-quality': '2026-12-07 (use veo-lite or omni-1.2 instead)',
 }
 IMAGE_MODELS = ('nano3', 'nano-3', 'nano2', 'nano21', 'nano2.1', 'nano-2.1', 'nano-pro', 'nano2-lite', 'image4', 'imagen4')
 VIDEO_MODELS = ('omni-1.2', 'omni-1.2-flash', 'omni-flash', 'veo-lite', 'veo-fast', 'veo-quality', 'veo-lite-lp')
-IMAGE_ASPECTS = ('16:9', '9:16', '1:1', '4:3', '3:4')
+IMAGE_ASPECTS = ('16:9', '9:16', '1:1', '4:3', '3:4', '8:1', '4:1', '21:9', '3:2', '5:4', '1:8', '1:4', '2:3', '4:5')
 VIDEO_ASPECTS = ('16:9', '9:16')
 DEFAULT_REVIEW_NOTE = (
     'AI-generated via user Google Flow account (gflow-cli); '

@@ -9,6 +9,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.request
 from uuid import uuid4
@@ -483,9 +484,38 @@ def _craft_archive(entry):
     if sys.platform == 'darwin':
         filename = f"{entry['app_id']}-cli-{entry['version']}-macos-universal.zip"
         return filename, entry['portable_sha256']['macos-universal']
+    if sys.platform.startswith('linux'):
+        arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'
+        key = 'linux-arm64' if arch == 'arm64' else 'linux-x64'
+        digest = (entry.get('portable_sha256') or {}).get(key)
+        if not digest:
+            raise ValueError(f"Missing pinned Linux SHA-256 ({key}) for {entry['app_id']} {entry['version']}")
+        filename = f"{entry['app_id']}-{entry['version']}-linux-{arch}.tar.gz"
+        return filename, digest
     arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x64'
     filename = f"{entry['app_id']}-{entry['version']}-windows-{arch}-portable.zip"
     return filename, entry['portable_sha256'][arch]
+
+
+def _extract_craft_archive(archive_path, extract_dir):
+    import upstream_guard
+
+    name_low = Path(archive_path).name.lower()
+    if name_low.endswith(('.tar.gz', '.tgz')):
+        dest_root = Path(extract_dir).resolve()
+        dest_root.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(archive_path, 'r:gz') as tf:
+            for member in tf.getmembers():
+                if member.issym() or member.islnk():
+                    raise RuntimeError(f'压缩包包含非法符号链接: {member.name}')
+                if not member.name or member.name.startswith(('/', '\\')) or Path(member.name).drive:
+                    raise RuntimeError(f'压缩包包含非法绝对路径: {member.name}')
+                target = (dest_root / member.name).resolve()
+                if target != dest_root and not target.is_relative_to(dest_root):
+                    raise RuntimeError(f'压缩包存在路径穿越风险: {member.name}')
+            tf.extractall(dest_root, filter='data')
+        return
+    upstream_guard._safe_extract_zip(archive_path, extract_dir)
 
 
 def _cached_craft_cli(entry, tools_root, preferred=None):
@@ -617,7 +647,7 @@ def _install_craft_release(entry, tools_dir, *, keep_archives=False, timeout=120
         zip_path = stage_root / filename
         upstream_guard._download_verified_zip(url, zip_path, expected_sha, entry['repo'], timeout=timeout)
         extract_dir = stage_root / 'extracted'
-        upstream_guard._safe_extract_zip(zip_path, extract_dir)
+        _extract_craft_archive(zip_path, extract_dir)
         staged_cli = Path(upstream_guard._find_staged_cli(extract_dir, app_id))
         if not staged_cli.stat().st_size:
             raise ValueError(f'Empty Craft CLI in {filename}')

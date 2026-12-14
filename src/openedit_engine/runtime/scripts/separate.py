@@ -215,6 +215,17 @@ def run_separation(args):
     if strategy == 'surround-center' or (strategy == 'auto' and src_ch >= 6):
         return _extract_surround_center(source, out, source_info, stems=args.stems)
 
+    import cloud_runtime
+    cloud_res = cloud_runtime.maybe_route_to_cloud(
+        'separate',
+        input_path=source,
+        out_dir=out,
+        params={'stems': args.stems},
+        force_local=bool(getattr(args, 'local_only', False)),
+    )
+    if cloud_res is not None:
+        return cloud_res
+
     model = model_path(args.model)
     session, segment, providers = session_for(
         model, device=getattr(args, 'device', 'cpu'), gpu=getattr(args, 'gpu', False),
@@ -281,6 +292,7 @@ def main(argv=None):
                         help='auto uses lossless Center-channel extraction on 5.1/7.1 surround else Demucs ONNX')
     parser.add_argument('--device', choices=('cpu', 'cuda', 'auto'), default='cpu', help='Execution device (default cpu)')
     parser.add_argument('--gpu', action='store_true', help='Prefer CUDA/DirectML ORT provider when available')
+    parser.add_argument('--local-only', action='store_true', help='Bypass cloud_thin/hybrid auto-routing and run strictly locally')
     parser.add_argument('--verbose', action='store_true', help='chunk progress on stderr')
     args = parser.parse_args(argv)
     try:

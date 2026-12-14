@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 import blender_backend
+import cloud_runtime
 import effectcraft_backend
 import filmcraft_backend
 import hyperframes_backend
@@ -15,6 +16,75 @@ import overlay_recipes
 import runtime_core as core
 import runtime_paths
 import upstream_guard
+
+
+def _build_capability_routing(
+    *,
+    compute_mode,
+    local_models,
+    sam2_ok,
+    music_local_ok,
+    whisperx_ok,
+    blender_ok,
+    core_ok,
+    cloud_status,
+):
+    cloud_caps = cloud_status.get('capabilities') or {}
+    local_ready_map = {
+        'matting': bool(
+            (local_models.get('matting') or {}).get('available')
+            or (local_models.get('rvm') or {}).get('available')
+            or (local_models.get('matanyone2') or {}).get('available')
+        ),
+        'sam2': bool(sam2_ok),
+        'music_gen': bool(music_local_ok),
+        'transcribe': bool((local_models.get('whisper') or {}).get('available') or whisperx_ok),
+        'separate': bool((local_models.get('demucs') or {}).get('available')),
+        'depth': bool((local_models.get('depth') or {}).get('available') or (local_models.get('depth_video') or {}).get('available')),
+        'shot_search': bool((local_models.get('siglip2') or {}).get('available')),
+        'interpolate': runtime_paths.discover_rife_cli() is not None,
+        'sr': False,
+        '3d': bool(blender_ok),
+        'blender_render': bool(blender_ok),
+        'vace': False,
+        'vlm_review': False,
+        'render_build': bool(core_ok),
+    }
+    routing = {}
+    for cap_id, cap_meta in cloud_caps.items():
+        l_ok = bool(local_ready_map.get(cap_id, False))
+        c_ok = bool(cap_meta.get('cloud_ready', False))
+        if l_ok and c_ok:
+            mode = 'both'
+        elif c_ok:
+            mode = 'cloud'
+        elif l_ok:
+            mode = 'local'
+        else:
+            mode = 'missing'
+
+        if compute_mode == 'cloud_thin':
+            if cap_id == 'render_build':
+                preferred = 'local' if l_ok else ('cloud' if c_ok else 'none')
+            else:
+                preferred = 'cloud' if c_ok else ('local' if l_ok else 'none')
+        elif compute_mode == 'hybrid':
+            preferred = 'cloud' if (c_ok and not l_ok) else ('local' if l_ok else ('cloud' if c_ok else 'none'))
+        else:
+            preferred = 'local' if l_ok else ('cloud' if c_ok else 'none')
+
+        routing[cap_id] = {
+            'mode': mode,
+            'preferred': preferred,
+            'local_ready': l_ok,
+            'cloud_ready': c_ok,
+            'cloud_model': cap_meta.get('model_id'),
+            'cloud_profile': cloud_status.get('profile', {}).get('id'),
+            'license': cap_meta.get('license'),
+            'commercial_safe': bool(cap_meta.get('commercial_safe')),
+            'manifest_verified': bool(cap_meta.get('manifest_verified')),
+        }
+    return routing
 
 
 def doctor():
@@ -93,11 +163,27 @@ def doctor():
     acestep_py = runtime_paths.discover_acestep_python()
     colab_exe = runtime_paths.discover_colab_cli()
     whisperx_py = runtime_paths.discover_whisperx_python()
+    local_models = runtime_paths.discover_local_models()
+    cloud_status = cloud_runtime.probe_cloud_status(live=False)
+    compute_mode = cloud_status.get('compute_mode') or 'local'
+    blender_info = blender_backend.probe_status(probe_gpu=False)
+    capability_routing = _build_capability_routing(
+        compute_mode=compute_mode,
+        local_models=local_models,
+        sam2_ok=bool(sam2_py and sam2_ckpt_ok),
+        music_local_ok=acestep_py is not None,
+        whisperx_ok=whisperx_py is not None,
+        blender_ok=bool(blender_info.get('available')),
+        core_ok=ready,
+        cloud_status=cloud_status,
+    )
 
     return {
         'python': core.py(),
         'python_version': sys.version.split()[0],
         'runtime_root': str(core.SKILL_ROOT),
+        'compute_mode': compute_mode,
+        'thin_client_active': compute_mode == 'cloud_thin',
         'backends': backends,
         'gpu': gpu,
         'gpu_acceleration': gpu_accel,
@@ -117,7 +203,7 @@ def doctor():
             'latex_available': latex_info['available'],
             'license': 'MIT',
         },
-        'blender': blender_backend.probe_status(probe_gpu=False),
+        'blender': blender_info,
         'deepfilternet': {
             'available': df_exe is not None,
             'path': str(df_exe) if df_exe else None,
@@ -131,7 +217,7 @@ def doctor():
         },
         'music_gen': {
             'available_local': acestep_py is not None,
-            'available_colab': colab_exe is not None,
+            'available_colab': bool(colab_exe is not None or cloud_status.get('ready')),
             'worker_python': str(acestep_py) if acestep_py else None,
             'license': 'MIT (ACE-Music/ACE-Step-1.5)',
         },
@@ -140,7 +226,19 @@ def doctor():
             'worker_python': str(whisperx_py) if whisperx_py else None,
             'license': 'BSD-2-Clause (alignment) + CC-BY-4.0 optional pyannote diarization',
         },
-        'local_models': runtime_paths.discover_local_models(),
+        'local_models': local_models,
+        'cloud': {
+            'ready': cloud_status.get('ready'),
+            'profile': cloud_status.get('profile'),
+            'commercial_only': cloud_status.get('commercial_only'),
+            'summary_line': cloud_status.get('summary_line'),
+            'warnings': cloud_status.get('warnings'),
+            'layer1_checks': (cloud_status.get('layer1') or {}).get('checks'),
+            'manifest_present': (cloud_status.get('layer2') or {}).get('present'),
+            'verified_models': (cloud_status.get('layer2') or {}).get('verified_models'),
+            'live': cloud_status.get('live'),
+        },
+        'capability_routing': capability_routing,
         'optional_ai_packages': optional,
         'instructions': instructions,
         'warnings': warnings,
@@ -410,7 +508,7 @@ def main(argv=None):
     c_cc.add_argument('--report', help='Write the complete check and inventory to a new JSON file and return its path')
 
     c_uc = sub.add_parser('upstream-check', help='Review upstream component releases, model files and workbench compatibility')
-    c_uc.add_argument('--components', nargs='+', choices=('craft', 'ffmpeg', 'hyperframes', 'scenes', 'gflow', 'colab', 'deepfilternet', 'models'), default=['craft'])
+    c_uc.add_argument('--components', nargs='+', choices=('craft', 'ffmpeg', 'hyperframes', 'scenes', 'gflow', 'colab', 'deepfilternet', 'models', 'cloud'), default=['craft'])
     c_uc.add_argument('--review-dir', help='Directory for persistent change assessments and validation receipts')
     c_uc.add_argument('--verify-pair', action='store_true', help='Stage official candidates and compare real renders in review directory')
     c_uc.add_argument('--state', help='Optional JSON state file for previously seen upstream tags')

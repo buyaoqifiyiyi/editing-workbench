@@ -262,6 +262,11 @@ _WHISPER_PREFERRED = (
 )
 
 
+def openedit_tools_dir():
+    """Return the local OpenEditTools root directory."""
+    return (Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'OpenEditTools').resolve()
+
+
 def models_root():
     """Return local offline models directory, or None when auto-discovery is disabled."""
     disabled = os.environ.get('OPENEDIT_NO_AUTO_MODELS', '').strip().lower()
@@ -755,6 +760,108 @@ def discover_gflow_cli(explicit=None):
 def discover_colab_cli(explicit=None):
     """Locate optional google-colab-cli executable (explicit path, OPENEDIT_COLAB_CLI, PATH, or uv tool bin)."""
     return _discover_uv_cli('colab', 'OPENEDIT_COLAB_CLI', explicit=explicit)
+
+
+def discover_rclone_cli(explicit=None):
+    """Locate optional rclone executable (explicit path, OPENEDIT_RCLONE_CLI, PATH, WinGet, or OpenEditTools)."""
+    exe_name = 'rclone.exe' if os.name == 'nt' else 'rclone'
+    for value, label in ((explicit, '--rclone-cli'), (os.environ.get('OPENEDIT_RCLONE_CLI', '').strip() or None, 'OPENEDIT_RCLONE_CLI')):
+        if value is None:
+            continue
+        text = str(value)
+        if not text or '\x00' in text:
+            raise ValueError(f'{label} must be a valid executable path')
+        cand = Path(os.path.expandvars(text)).expanduser()
+        if not cand.is_absolute():
+            raise ValueError(f'{label} must be an absolute path: {text}')
+        if not cand.is_file():
+            raise ValueError(f'{label} executable not found: {cand}')
+        return cand.resolve()
+
+    on_path = shutil.which('rclone')
+    if on_path:
+        cand = Path(on_path)
+        if cand.is_file():
+            return cand.resolve()
+
+    candidates = []
+    if os.name == 'nt':
+        local_app = Path(os.environ.get('LOCALAPPDATA') or (Path.home() / 'AppData' / 'Local'))
+        candidates.append(local_app / 'Microsoft' / 'WinGet' / 'Links' / 'rclone.exe')
+        pkg_root = local_app / 'Microsoft' / 'WinGet' / 'Packages'
+        if pkg_root.is_dir():
+            candidates.extend(sorted(pkg_root.glob('Rclone.Rclone*/*/rclone.exe'), reverse=True))
+        tools_root = local_app / 'OpenEditTools'
+        if tools_root.is_dir():
+            candidates.extend(sorted(tools_root.glob('rclone*/rclone.exe'), reverse=True))
+        candidates.append(Path.home() / '.local' / 'bin' / exe_name)
+    else:
+        local_app = Path(os.environ.get('LOCALAPPDATA') or (Path.home() / 'AppData' / 'Local'))
+        tools_root = (local_app / 'OpenEditTools') if sys.platform == 'darwin' else (Path.home() / '.local' / 'share' / 'OpenEditTools')
+        for root_cand in (tools_root, local_app / 'OpenEditTools'):
+            if root_cand.is_dir():
+                candidates.extend(sorted(root_cand.glob('rclone*/rclone'), reverse=True))
+        candidates.extend([
+            Path('/usr/local/bin/rclone'),
+            Path('/usr/bin/rclone'),
+            Path.home() / '.local' / 'bin' / 'rclone',
+        ])
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
+def discover_rclone_config(explicit=None):
+    """Return existing rclone.conf Path or the default expected path for the current platform."""
+    for raw in (explicit, os.environ.get('RCLONE_CONFIG', '').strip() or None):
+        if raw:
+            return Path(os.path.expandvars(str(raw))).expanduser().resolve()
+    candidates = []
+    if os.name == 'nt':
+        appdata = os.environ.get('APPDATA', '').strip()
+        if appdata:
+            candidates.append(Path(appdata) / 'rclone' / 'rclone.conf')
+    candidates.append(Path.home() / '.config' / 'rclone' / 'rclone.conf')
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+    return candidates[0].resolve()
+
+
+def discover_cloud_drive_dir(explicit=None, config_value=None):
+    """Locate optional local OpenEditCloud stream/mounted Google Drive folder without network I/O."""
+    for raw in (
+        explicit,
+        os.environ.get('OPENEDIT_CLOUD_DRIVE_DIR', '').strip() or None,
+        (str(config_value).strip() if config_value else None),
+    ):
+        if raw:
+            cand = Path(os.path.expandvars(str(raw))).expanduser()
+            if cand.is_dir():
+                return cand.resolve()
+            return None
+
+    if os.name == 'nt':
+        drive_letters = ['G', *list('DEFHIJKLMNOPQRSTUVWXYZ')]
+        for letter in drive_letters:
+            root = Path(f'{letter}:\\')
+            for sub in ('我的云端硬盘', 'My Drive'):
+                cand = root / sub / 'OpenEditCloud'
+                try:
+                    if cand.is_dir():
+                        return cand.resolve()
+                except OSError:
+                    continue
+    elif sys.platform == 'darwin':
+        cloud_storage = Path.home() / 'Library' / 'CloudStorage'
+        if cloud_storage.is_dir():
+            for base in sorted(cloud_storage.glob('GoogleDrive-*')):
+                for sub in ('My Drive', '我的云端硬盘'):
+                    cand = base / sub / 'OpenEditCloud'
+                    if cand.is_dir():
+                        return cand.resolve()
+    return None
 
 
 def discover_manim_cli():

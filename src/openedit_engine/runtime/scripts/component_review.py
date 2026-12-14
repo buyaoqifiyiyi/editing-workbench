@@ -41,6 +41,32 @@ OPERATIONS = {
     'allin1': 'music-structure', 'rife': 'interpolate', 'piper': 'voiceover',
     'torch_worker': 'matting, depth, music-structure',
     'blender_skills': 'blender', 'acestep': 'music-gen',
+    'rclone': 'cloud', 'cloud_seedvr2': 'cloud', 'cloud_trellis': 'cloud',
+    'cloud_practical_rife': 'cloud', 'cloud_whisperx': 'cloud',
+    'cloud_birefnet_hr': 'cloud', 'cloud_sam2': 'cloud', 'cloud_siglip2': 'cloud',
+    'cloud_whisper_v3': 'cloud', 'cloud_wan21_vace': 'cloud', 'cloud_qwen_vl': 'cloud',
+    'cloud_blender': 'cloud',
+}
+
+CLOUD_GROUP_ITEMS = (
+    'rclone', 'cloud_seedvr2', 'cloud_trellis', 'cloud_practical_rife', 'cloud_whisperx',
+    'cloud_birefnet_hr', 'cloud_sam2', 'cloud_siglip2', 'cloud_whisper_v3',
+    'cloud_wan21_vace', 'cloud_qwen_vl', 'cloud_blender',
+)
+
+_CLOUD_HF_TARGETS = {
+    'cloud_birefnet_hr': 'ZhengPeng7/BiRefNet_HR',
+    'cloud_sam2': 'facebook/sam2.1-hiera-large',
+    'cloud_siglip2': 'google/siglip2-so400m-patch16-384',
+    'cloud_whisper_v3': 'openai/whisper-large-v3',
+    'cloud_wan21_vace': 'Wan-AI/Wan2.1-VACE-1.3B-diffusers',
+    'cloud_qwen_vl': 'Qwen/Qwen2.5-VL-7B-Instruct',
+}
+
+_CLOUD_PINNED_MAP = {
+    'cloud_seedvr2': 'seedvr2',
+    'cloud_trellis': 'trellis',
+    'cloud_practical_rife': 'practical_rife',
 }
 
 
@@ -133,6 +159,45 @@ def _observe(name, timeout):
     tools = bootstrap.default_tools_dir()
     engine = bootstrap.default_engine_dir()
     entry = bootstrap.CATALOG_BY_ID.get('pyscenedetect' if name == 'scenes' else name, {})
+    if name == 'rclone':
+        release = guard._github_json('rclone/rclone', 'releases/latest', timeout=timeout)
+        if release.get('draft') or release.get('prerelease'):
+            raise ValueError('Expected stable rclone release')
+        cli = runtime_paths.discover_rclone_cli()
+        return (
+            {'revision': release['tag_name'], 'source': release['html_url'], 'notes': (release.get('body') or '')[:500]},
+            _local_cli_state(cli, 'version'),
+        )
+    if name in _CLOUD_PINNED_MAP:
+        import cloud_tasks
+        pkey = _CLOUD_PINNED_MAP[name]
+        repo_url, pinned_sha = cloud_tasks.PINNED_CLOUD_REPOS[pkey]
+        slug = repo_url.removeprefix('https://github.com/').removesuffix('.git')
+        latest = guard._github_json(slug, 'commits?per_page=1', timeout=timeout)[0]
+        return (
+            {'revision': latest['sha'], 'source': latest['html_url'], 'notes': latest['commit']['message']},
+            {'pinned_revision': pinned_sha, 'matches_pinned': latest['sha'] == pinned_sha},
+        )
+    if name == 'cloud_whisperx':
+        info = json.loads(_response('https://pypi.org/pypi/whisperx/json', timeout))
+        ver = info['info']['version']
+        return {'revision': ver, 'source': f'https://pypi.org/project/whisperx/{ver}/'}, {'cloud_env': '/content/oe_venvs/whisperx'}
+    if name in _CLOUD_HF_TARGETS:
+        repo = _CLOUD_HF_TARGETS[name]
+        info = json.loads(_response(f'https://huggingface.co/api/models/{repo}?blobs=false', timeout))
+        siblings = sorted(item['rfilename'] for item in (info.get('siblings') or []) if 'rfilename' in item)
+        return (
+            {'revision': info['sha'], 'source': f'https://huggingface.co/{repo}/commits/{info["sha"]}'},
+            {'repo': repo, 'file_count': len(siblings)},
+        )
+    if name == 'cloud_blender':
+        tags = guard._github_json('blender/blender', 'tags?per_page=15', timeout=timeout)
+        vers = [str(t.get('name') or '').lstrip('vV') for t in tags if re.match(r'^v?5\.2\.\d+$', str(t.get('name') or ''))]
+        latest_ver = max(set(vers), key=lambda v: tuple(map(int, v.split('.')))) if vers else '5.2.3'
+        return (
+            {'revision': latest_ver, 'source': f'https://github.com/blender/blender/releases/tag/v{latest_ver}'},
+            {'pinned_cloud_version': '5.2.3', 'matches_pinned': latest_ver == '5.2.3'},
+        )
     if name == 'ffmpeg':
         url = 'https://ffmpeg.org/download.html'
         versions = re.findall(r'ffmpeg-(\d+\.\d+(?:\.\d+)?)\.tar\.xz', _response(url, timeout))
@@ -295,7 +360,9 @@ def scan(groups, directory, timeout):
     names = []
     for group in dict.fromkeys(groups):
         if group == 'models':
-            names.extend(n for n in OPERATIONS if n not in ('ffmpeg', 'hyperframes', 'gsap', 'scenes', 'gflow', 'colab', 'deepfilternet'))
+            names.extend(n for n in OPERATIONS if n not in ('ffmpeg', 'hyperframes', 'gsap', 'scenes', 'gflow', 'colab', 'deepfilternet', *CLOUD_GROUP_ITEMS))
+        elif group == 'cloud':
+            names.extend(CLOUD_GROUP_ITEMS)
         else:
             names.extend(('hyperframes', 'gsap') if group == 'hyperframes' else (group,))
     ledger = Path(directory).expanduser().resolve() / 'component-review.json' if directory else None

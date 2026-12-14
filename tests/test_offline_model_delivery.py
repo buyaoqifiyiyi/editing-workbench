@@ -15,6 +15,7 @@ SCRIPTS = str(api.RUNTIME / 'scripts')
 if SCRIPTS not in sys.path:
     sys.path.insert(0, SCRIPTS)
 
+import cloud_runtime
 import music_structure_worker
 import transcribe
 
@@ -35,7 +36,8 @@ class OfflineSubtitleDelivery(unittest.TestCase):
         info = SimpleNamespace(language='zh', language_probability=1.0, duration=1.0, duration_after_vad=1.0)
         self.model = SimpleNamespace(supported_languages=['en', 'zh'],
                                      transcribe=Mock(return_value=([self.segment], info)))
-        for mock in (patch.object(transcribe, 'decode', return_value=np.zeros(transcribe.RATE)),
+        for mock in (patch.object(cloud_runtime, 'maybe_route_to_cloud', return_value=None),
+                     patch.object(transcribe, 'decode', return_value=np.zeros(transcribe.RATE)),
                      patch.object(transcribe, 'load_model', return_value=(self.model, 0.0))):
             mock.start()
             self.addCleanup(mock.stop)
