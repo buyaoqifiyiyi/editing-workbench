@@ -53,26 +53,52 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function svgIcon(pathD: string): SVGSVGElement {
+function svgIcon(paths: string | string[], size = 15, extraClass = ''): SVGSVGElement {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('width', '15');
-  svg.setAttribute('height', '15');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.6');
+  svg.setAttribute('stroke-width', '1.5');
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   svg.setAttribute('aria-hidden', 'true');
-  const p = document.createElementNS(ns, 'path');
-  p.setAttribute('d', pathD);
-  svg.append(p);
+  if (extraClass) svg.setAttribute('class', extraClass);
+  const list = Array.isArray(paths) ? paths : [paths];
+  for (const d of list) {
+    const p = document.createElementNS(ns, 'path');
+    p.setAttribute('d', d);
+    svg.append(p);
+  }
   return svg;
 }
 
 const ICON_CLOUD = 'M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A5.5 5.5 0 0 0 7.7 8.4 4 4 0 0 0 6.5 19Z';
 const ICON_SPARK = 'M12 3l2.1 5.9L20 11l-5.9 2.1L12 19l-2.1-5.9L4 11l5.9-2.1L12 3Z';
+const ICON_SETTINGS = [
+  'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z',
+  'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
+];
+const ICON_REFRESH = [
+  'M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8',
+  'M3 3v5h5',
+  'M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16',
+  'M16 16h5v5',
+];
+const ICON_ARROW_RIGHT = ['M5 12h14', 'm12 5 7 7-7 7'];
+const ICON_CHEVRON_DOWN = 'm6 9 6 6 6-6';
+
+function statusPhrase(text: string, tone: 'ok' | 'warn' | 'muted' = 'muted', pulse = false): HTMLElement {
+  const dotClass = pulse ? 'status-dot pulse' : (tone === 'ok' ? 'status-dot ok' : (tone === 'warn' ? 'status-dot warn' : 'status-dot'));
+  return el(
+    'span',
+    { className: `status-phrase${tone === 'warn' ? ' is-warn' : (tone === 'ok' ? ' is-ok' : '')}` },
+    el('span', { className: dotClass }),
+    text,
+  );
+}
 
 function formatBytes(bytes: number | null | undefined): string {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return '--';
@@ -177,17 +203,17 @@ function renderColabCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   const cliInstalled = Boolean(colab?.cli_installed || colabExt?.runtime_ready);
   const ready = Boolean(cliInstalled && authenticated && (colab?.drive_mounted || colabExt?.cloud_ready));
 
-  let statusBadge: HTMLElement;
+  let statusNode: HTMLElement;
   if (!cliInstalled) {
-    statusBadge = el('span', { className: 'badge' }, '未安装');
+    statusNode = statusPhrase('未安装', 'muted');
   } else if (!authenticated) {
-    statusBadge = el('span', { className: 'badge warn' }, '待授权');
+    statusNode = statusPhrase('待授权', 'warn');
   } else if (pSess) {
-    statusBadge = el('span', { className: 'badge warn' }, el('span', { className: 'status-dot pulse' }), `常驻计费中 · ${pSess.gpu || 'GPU'}`);
+    statusNode = statusPhrase(`常驻计费中 · ${pSess.gpu || 'GPU'}`, 'warn', true);
   } else if (typeof activeCount === 'number' && activeCount > 0) {
-    statusBadge = el('span', { className: 'badge warn' }, el('span', { className: 'status-dot pulse' }), `运行中 ${activeCount} 台`);
+    statusNode = statusPhrase(`运行中 ${activeCount} 台`, 'warn', true);
   } else {
-    statusBadge = el('span', { className: 'badge ok' }, el('span', { className: 'status-dot ok' }), '待机 · 0 实例');
+    statusNode = statusPhrase('待机 · 0 实例', 'ok');
   }
 
   const emailText = colab?.email || (authenticated ? '已登录 Google OAuth（点刷新读取邮箱）' : '尚未连接 Colab 账号');
@@ -207,29 +233,55 @@ function renderColabCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
     ? `已用 ${formatBytes(colab.drive_used_bytes)}`
     : (colab?.drive_path ? colab.drive_path : (colab?.drive_mounted ? 'G 盘已就绪' : '按需连接 Drive API'));
 
-  const metrics = el(
+  let driveBar: HTMLElement | null = null;
+  if (
+    typeof colab?.drive_total_bytes === 'number'
+    && colab.drive_total_bytes > 0
+    && typeof colab.drive_used_bytes === 'number'
+    && colab.drive_used_bytes >= 0
+  ) {
+    const rawPct = (colab.drive_used_bytes / colab.drive_total_bytes) * 100;
+    const widthPct = colab.drive_used_bytes > 0 ? Math.min(100, Math.max(2, rawPct)) : 0;
+    driveBar = el(
+      'div',
+      { className: 'drive-bar', role: 'progressbar', 'aria-label': 'Google Drive 已用空间', 'aria-valuenow': String(Math.round(rawPct)), 'aria-valuemin': '0', 'aria-valuemax': '100' },
+      el('div', { className: 'drive-bar-fill', style: `width:${widthPct.toFixed(2)}%` }),
+    );
+  }
+
+  const hero = el(
     'div',
-    { className: 'metrics-row' },
+    { className: 'hero-metric' },
+    el('span', { className: 'metric-label' }, '算力余额'),
     el(
       'div',
-      { className: 'metric' },
-      el('span', { className: 'metric-label' }, '算力余额'),
-      el('span', { className: 'metric-val' }, balVal != null ? formatNumber(balVal, 2) : '--'),
-      el('span', { className: 'metric-hint' }, 'Compute Units'),
+      { className: 'hero-value-line' },
+      el('span', { className: 'hero-val' }, balVal != null ? formatNumber(balVal, 2) : '--'),
+      el('span', { className: 'hero-unit' }, 'Compute Units'),
     ),
+  );
+
+  const detailBand = el(
+    'div',
+    { className: 'detail-band' },
     el(
       'div',
-      { className: 'metric' },
-      el('span', { className: 'metric-label' }, '活动实例'),
-      el('span', { className: 'metric-val' }, instVal),
-      el('span', { className: 'metric-hint', title: instHint }, instHint),
-    ),
-    el(
-      'div',
-      { className: 'metric' },
-      el('span', { className: 'metric-label' }, 'Google Drive'),
-      el('span', { className: 'metric-val' }, driveTotal),
-      el('span', { className: 'metric-hint', title: driveHint }, driveHint),
+      { className: 'sub-metrics' },
+      el(
+        'div',
+        { className: 'sub-metric' },
+        el('span', { className: 'metric-label' }, '活动实例'),
+        el('span', { className: 'sub-val' }, instVal),
+        el('span', { className: 'sub-hint', title: instHint }, instHint),
+      ),
+      el(
+        'div',
+        { className: 'sub-metric' },
+        el('span', { className: 'metric-label' }, 'Google Drive'),
+        el('span', { className: 'sub-val' }, driveTotal),
+        el('span', { className: 'sub-hint', title: driveHint }, driveHint),
+        driveBar,
+      ),
     ),
   );
 
@@ -337,17 +389,18 @@ function renderColabCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         el(
           'div',
           { className: 'acct-identity' },
-          el('div', { className: 'acct-icon' }, svgIcon(ICON_CLOUD)),
+          el('div', { className: 'acct-icon' }, svgIcon(ICON_CLOUD, 16)),
           el(
             'div',
             { className: 'acct-titles' },
-            el('div', { className: 'acct-name-row' }, el('span', { className: 'acct-name' }, 'Google Colab')),
+            el('span', { className: 'acct-name' }, 'Google Colab'),
             el('span', { className: 'acct-sub', title: subParts.join(' · ') }, subParts.join(' · ')),
           ),
         ),
-        statusBadge,
+        statusNode,
       ),
-      metrics,
+      hero,
+      detailBand,
       onboardBox,
       colab?.error ? el('div', { className: 'card-inline-warn' }, colab.error) : null,
     ),
@@ -367,13 +420,13 @@ function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   const profiles = flow?.profiles || [];
   const totalCredits = flow?.total_credits;
 
-  const badge = !cliInstalled
-    ? el('span', { className: 'badge' }, '未安装')
+  const statusNode = !cliInstalled
+    ? statusPhrase('未安装', 'muted')
     : (flow?.error
-      ? el('span', { className: 'badge warn' }, '需注意')
+      ? statusPhrase('需注意', 'warn')
       : (profiles.some((p) => p.authenticated || p.cookies_present)
-        ? el('span', { className: 'badge ok' }, `${profiles.length || 1} 账号就绪`)
-        : el('span', { className: 'badge warn' }, '待登录')));
+        ? statusPhrase(`${profiles.length || 1} 账号就绪`, 'ok')
+        : statusPhrase('待登录', 'warn')));
 
   const cliText = cliInstalled
     ? `gflow ${flow?.cli_version || gflowExt?.version || ''} · 默认 ${flow?.default_profile || '未指定'}`
@@ -381,22 +434,13 @@ function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
 
   const hero = el(
     'div',
-    { className: 'flow-hero' },
+    { className: 'hero-metric' },
+    el('span', { className: 'metric-label' }, '总可用积分'),
     el(
       'div',
-      null,
-      el('span', { className: 'metric-label' }, 'Flow 总可用积分'),
-      el(
-        'div',
-        null,
-        el('span', { className: 'flow-hero-val' }, totalCredits != null ? formatNumber(totalCredits) : '--'),
-        el('span', { className: 'flow-hero-unit' }, totalCredits != null ? 'Credits' : '点右侧刷新积分'),
-      ),
-    ),
-    el(
-      'span',
-      { className: 'badge' },
-      profiles.length > 0 ? `${profiles.length} 个 Profile` : '无本地账号',
+      { className: 'hero-value-line' },
+      el('span', { className: 'hero-val' }, totalCredits != null ? formatNumber(totalCredits) : '--'),
+      el('span', { className: 'hero-unit' }, totalCredits != null ? 'Credits' : '点右侧刷新积分'),
     ),
   );
 
@@ -427,7 +471,7 @@ function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
             el(
               'span',
               { className: `profile-tag${p.is_default ? ' default' : ''}` },
-              p.is_default ? `${p.profile} · 默认` : p.profile,
+              p.is_default ? '默认' : p.profile,
             ),
           ),
           el('span', { className: `profile-right${typeof p.credits === 'number' ? '' : ' muted'}` }, rightText),
@@ -435,6 +479,8 @@ function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
       );
     }
   }
+
+  const detailBand = el('div', { className: 'detail-band' }, listNode);
 
   const actions = el('div', { className: 'actions' });
   if (cliInstalled) {
@@ -475,18 +521,18 @@ function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         el(
           'div',
           { className: 'acct-identity' },
-          el('div', { className: 'acct-icon' }, svgIcon(ICON_SPARK)),
+          el('div', { className: 'acct-icon' }, svgIcon(ICON_SPARK, 16)),
           el(
             'div',
             { className: 'acct-titles' },
-            el('div', { className: 'acct-name-row' }, el('span', { className: 'acct-name' }, 'Google Flow')),
+            el('span', { className: 'acct-name' }, 'Google Flow'),
             el('span', { className: 'acct-sub', title: cliText }, cliText),
           ),
         ),
-        badge,
+        statusNode,
       ),
       hero,
-      listNode,
+      detailBand,
       flow?.error ? el('div', { className: 'card-inline-warn' }, flow.error) : null,
     ),
     el(
@@ -518,24 +564,52 @@ function renderSummaryStrip(s: WorkbenchState, ctx: RenderContext): HTMLElement 
   const extsReady = s.extensions.filter((e) => e.id !== 'hyperframes' && e.runtime_ready).length;
   const extsTotal = s.extensions.filter((e) => e.id !== 'hyperframes').length;
 
-  return el(
+  const ledger = el(
     'div',
-    { className: 'summary-strip' },
+    { className: 'ledger-items' },
     el(
       'div',
-      { className: 'summary-items' },
-      el('span', null, el('span', { className: 'summary-strong' }, `核心 (${installedCount}/${backends.length || 3})`), `: ${verText}`),
-      caps.length > 0 ? el('span', null, el('span', { className: 'summary-strong' }, '云端模型'), `: ${cloudReadyCaps}/${caps.length}`) : null,
-      cachedItems.length > 0 ? el('span', null, el('span', { className: 'summary-strong' }, '云盘缓存'), `: ${cachedItems.length} 项 (${formatBytes(cachedTotalBytes)})`) : null,
-      el('span', null, el('span', { className: 'summary-strong' }, '扩展'), `: ${extsReady}/${extsTotal}`),
+      { className: 'ledger-item' },
+      el('span', { className: 'ledger-label' }, '核心引擎'),
+      el('span', { className: 'ledger-val' }, `${installedCount}/${backends.length || 3}`),
+      verText ? el('span', { className: 'ledger-sub' }, verText) : null,
     ),
+    caps.length > 0
+      ? el(
+        'div',
+        { className: 'ledger-item' },
+        el('span', { className: 'ledger-label' }, '云端模型'),
+        el('span', { className: 'ledger-val' }, `${cloudReadyCaps}/${caps.length}`),
+      )
+      : null,
+    cachedItems.length > 0
+      ? el(
+        'div',
+        { className: 'ledger-item' },
+        el('span', { className: 'ledger-label' }, '云盘缓存'),
+        el('span', { className: 'ledger-val' }, `${cachedItems.length} 项 (${formatBytes(cachedTotalBytes)})`),
+      )
+      : null,
+    el(
+      'div',
+      { className: 'ledger-item' },
+      el('span', { className: 'ledger-label' }, '扩展插件'),
+      el('span', { className: 'ledger-val' }, `${extsReady}/${extsTotal}`),
+    ),
+  );
+
+  return el(
+    'footer',
+    { className: 'summary-strip' },
+    ledger,
     el(
       'button',
       {
         className: 'link-btn',
         onclick: () => ctx.onTabChange('setup'),
       },
-      '管理安装与组件 →',
+      '管理安装与组件',
+      el('span', { className: 'link-arrow' }, svgIcon(ICON_ARROW_RIGHT, 13)),
     ),
   );
 }
@@ -546,16 +620,16 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   const release = s.core?.release;
   const hasUpdate = release?.status === 'update_available';
 
-  // Tiers list (compact rows)
+  // Tiers list (frameless hairline rows)
   const tierRows = el('div', { className: 'row-list' });
   for (const t of (s.tiers || [])) {
-    let badge: HTMLElement;
+    let status: HTMLElement;
     let btn: HTMLElement;
     if (t.id === 'cloud-gpu') {
       const active = computeMode === 'cloud_thin';
-      badge = t.ready
-        ? el('span', { className: 'badge ok' }, active ? '当前使用中' : '云端就绪')
-        : el('span', { className: 'badge warn' }, `${t.installed_count}/${t.total_count}`);
+      status = t.ready
+        ? statusPhrase(active ? '当前使用中' : '云端就绪', 'ok')
+        : statusPhrase(`${t.installed_count}/${t.total_count}`, 'warn');
       if (t.ready && !active) {
         btn = el('button', { className: 'primary', disabled: ctx.busy, onclick: () => void ctx.bridge.saveSettings({ compute_mode: 'cloud_thin' }, false) }, '切换此档');
       } else if (t.ready) {
@@ -564,12 +638,12 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         btn = el('button', { className: 'primary', disabled: ctx.busy, onclick: () => void ctx.bridge.startInstall('tier', t.id, t.display_name) }, '启用云端档');
       }
     } else if (computeMode === 'cloud_thin' && t.cloud_covered) {
-      badge = el('span', { className: 'badge ok' }, t.status_label || '云端接管');
+      status = statusPhrase(t.status_label || '云端接管', 'ok');
       btn = el('button', { disabled: ctx.busy, onclick: () => void ctx.bridge.startInstall('tier', t.id, t.display_name) }, t.ready ? '修复本机' : '仍装本机');
     } else {
-      badge = t.ready
-        ? el('span', { className: 'badge ok' }, t.status_label || '已装齐')
-        : el('span', { className: 'badge' }, `${t.installed_count}/${t.total_count}`);
+      status = t.ready
+        ? statusPhrase(t.status_label || '已装齐', 'ok')
+        : statusPhrase(`${t.installed_count}/${t.total_count}`, 'muted');
       btn = el(
         'button',
         { ...(t.ready ? {} : { className: 'primary' }), disabled: ctx.busy, onclick: () => void ctx.bridge.startInstall('tier', t.id, t.display_name) },
@@ -584,7 +658,7 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         el(
           'div',
           { className: 'row-main' },
-          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, t.display_name), badge, el('span', { className: 'row-size' }, t.approx_size)),
+          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, t.display_name), status, el('span', { className: 'row-size' }, t.approx_size)),
           el('p', { className: 'row-desc' }, t.description),
         ),
         btn,
@@ -594,8 +668,8 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
 
   wrap.append(
     el(
-      'div',
-      { className: 'section-card' },
+      'section',
+      { className: 'setup-section' },
       el(
         'div',
         { className: 'section-head' },
@@ -619,9 +693,9 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   for (const ext of s.extensions.filter((e) => e.id !== 'hyperframes')) {
     const isColab = ext.id === 'colab';
     const isReady = isColab ? Boolean(ext.cloud_ready ?? ext.runtime_ready) : Boolean(ext.runtime_ready);
-    const badge = isReady
-      ? el('span', { className: 'badge ok' }, '已就绪')
-      : el('span', { className: 'badge' }, ext.runtime_ready ? '待配置' : '未安装');
+    const status = isReady
+      ? statusPhrase('已就绪', 'ok')
+      : statusPhrase(ext.runtime_ready ? '待配置' : '未安装', ext.runtime_ready ? 'warn' : 'muted');
 
     const btns = el('div', { className: 'actions' });
     if (ext.runtime_ready) {
@@ -650,8 +724,8 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         el(
           'div',
           null,
-          el('div', { className: 'row-title-line', style: 'justify-content:space-between' }, el('span', { className: 'row-title' }, ext.display_name), badge),
-          el('p', { className: 'row-desc', style: 'margin-top:4px' }, ext.description),
+          el('div', { className: 'row-title-line', style: 'justify-content:space-between' }, el('span', { className: 'row-title' }, ext.display_name), status),
+          el('p', { className: 'row-desc', style: 'margin-top:6px' }, ext.description),
         ),
         btns,
       ),
@@ -660,14 +734,14 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
 
   wrap.append(
     el(
-      'div',
-      { className: 'section-card' },
+      'section',
+      { className: 'setup-section' },
       el('div', { className: 'section-head' }, el('h2', { className: 'section-title' }, '可选能力扩展')),
       extGrid,
     ),
   );
 
-  // Google Drive Lazy-Cached Models Card
+  // Google Drive Lazy-Cached Models
   const cachedModels = Object.values(s.cloud?.layer2?.cached_models || {});
   const cachedTotalBytes = cachedModels.reduce((acc, m) => acc + (typeof m.total_bytes === 'number' ? m.total_bytes : 0), 0);
   const cacheRows = el('div', { className: 'row-list' });
@@ -688,7 +762,7 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
               'div',
               { className: 'row-title-line' },
               el('span', { className: 'row-title' }, cm.cache_key),
-              el('span', { className: `badge${cm.present_in_drive !== false ? ' ok' : ''}` }, cm.present_in_drive !== false ? '云盘已就绪' : '仅清单记录'),
+              statusPhrase(cm.present_in_drive !== false ? '云盘已就绪' : '仅清单记录', cm.present_in_drive !== false ? 'ok' : 'muted'),
               el('span', { className: 'row-size' }, `${formatBytes(cm.total_bytes)} · ${cm.file_count ?? '--'} 文件`),
             ),
             el('p', { className: 'row-desc' }, cm.source_repo ? `来源: ${cm.source_repo}` : '云端共享权重缓存'),
@@ -708,8 +782,8 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   }
   wrap.append(
     el(
-      'div',
-      { className: 'section-card' },
+      'section',
+      { className: 'setup-section' },
       el(
         'div',
         { className: 'section-head' },
@@ -741,7 +815,7 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
             'div',
             { className: 'row-title-line' },
             el('span', { className: 'row-title' }, c.id),
-            el('span', { className: `badge${c.installed ? ' ok' : ''}` }, c.installed ? '已安装' : '未安装'),
+            statusPhrase(c.installed ? '已安装' : '未安装', c.installed ? 'ok' : 'muted'),
             el('span', { className: 'row-size' }, `${c.tier} · ${c.size_mb} MB · ${c.license}`),
           ),
           el('span', { className: 'row-desc' }, c.description),
@@ -751,7 +825,12 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
     const details = el(
       'details',
       { className: 'comp-details' },
-      el('summary', null, `底层开源组件清单（本机已检出 ${installed}/${comps.length} 项）`),
+      el(
+        'summary',
+        null,
+        el('span', null, `底层开源组件清单（本机已检出 ${installed}/${comps.length} 项）`),
+        el('span', { className: 'summary-chevron' }, svgIcon(ICON_CHEVRON_DOWN, 14)),
+      ),
       compTable,
     );
     wrap.append(details);
@@ -763,14 +842,15 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
 export function renderWorkbench(root: HTMLElement, ctx: RenderContext): void {
   root.replaceChildren();
   const s = ctx.state;
-  const cMode = (s?.settings?.compute_mode || 'local') as ComputeMode;
   const release = s?.core?.release;
   const hasUpdate = release?.status === 'update_available';
 
   const tabOverviewBtn = el(
     'button',
     {
-      className: `seg-btn${ctx.activeTab === 'overview' ? ' active' : ''}`,
+      role: 'tab',
+      'aria-selected': String(ctx.activeTab === 'overview'),
+      className: `tab-btn${ctx.activeTab === 'overview' ? ' active' : ''}`,
       onclick: () => ctx.onTabChange('overview'),
     },
     '工作台',
@@ -778,7 +858,9 @@ export function renderWorkbench(root: HTMLElement, ctx: RenderContext): void {
   const tabSetupBtn = el(
     'button',
     {
-      className: `seg-btn${ctx.activeTab === 'setup' ? ' active' : ''}`,
+      role: 'tab',
+      'aria-selected': String(ctx.activeTab === 'setup'),
+      className: `tab-btn${ctx.activeTab === 'setup' ? ' active' : ''}`,
       onclick: () => ctx.onTabChange('setup'),
     },
     '环境与安装',
@@ -794,28 +876,33 @@ export function renderWorkbench(root: HTMLElement, ctx: RenderContext): void {
       { className: 'brand-wrap' },
       el('span', { className: `status-dot ${coreReady ? 'ok' : (s ? 'warn' : '')}`, title: coreReady ? '核心引擎就绪' : '待检测' }),
       el('h1', null, 'OpenEdit 视频工作台'),
-      cMode !== 'local' ? el('span', { className: 'badge ok' }, cMode === 'cloud_thin' ? '轻薄本云端' : '双源混合') : null,
     ),
     el(
       'div',
       { className: 'topbar-right' },
-      el('div', { className: 'seg-group', role: 'tablist', 'aria-label': '工作台视图' }, tabOverviewBtn, tabSetupBtn),
+      el('div', { className: 'tab-bar', role: 'tablist', 'aria-label': '工作台视图' }, tabOverviewBtn, tabSetupBtn),
+      el('span', { className: 'topbar-sep', 'aria-hidden': 'true' }),
       el(
         'button',
         {
-          className: ctx.settingsOpen ? 'primary' : 'ghost',
+          className: `icon-btn${ctx.settingsOpen ? ' is-open' : ''}`,
+          'aria-label': '设置',
+          'aria-expanded': String(ctx.settingsOpen),
+          title: '设置',
           onclick: () => ctx.onToggleSettings(),
         },
-        '设置',
+        svgIcon(ICON_SETTINGS, 15),
       ),
       el(
         'button',
         {
+          className: 'icon-btn',
+          'aria-label': ctx.refreshingState ? '刷新中' : '刷新状态',
+          title: ctx.refreshingState ? '刷新中' : '刷新',
           disabled: ctx.busy || ctx.refreshingState,
           onclick: () => void ctx.bridge.refreshState({ force: true }),
         },
-        ctx.refreshingState ? el('span', { className: 'spin' }) : null,
-        ctx.refreshingState ? '刷新中' : '刷新',
+        svgIcon(ICON_REFRESH, 15, ctx.refreshingState ? 'spin-svg' : ''),
       ),
     ),
   );
@@ -828,9 +915,9 @@ export function renderWorkbench(root: HTMLElement, ctx: RenderContext): void {
   driveInput.value = s?.settings?.cloud_drive_dir || '';
   const proxyInput = el('input', { type: 'text', placeholder: 'http://127.0.0.1:7897' }) as HTMLInputElement;
   proxyInput.value = s?.settings?.proxy || '';
-  const hfCheck = el('input', { type: 'checkbox', disabled: ctx.busy || ctx.savingSettings }) as HTMLInputElement;
+  const hfCheck = el('input', { type: 'checkbox', className: 'switch-input', disabled: ctx.busy || ctx.savingSettings }) as HTMLInputElement;
   hfCheck.checked = Boolean(s?.settings?.hf_mirror);
-  const commCheck = el('input', { type: 'checkbox', disabled: ctx.busy || ctx.savingSettings }) as HTMLInputElement;
+  const commCheck = el('input', { type: 'checkbox', className: 'switch-input', disabled: ctx.busy || ctx.savingSettings }) as HTMLInputElement;
   commCheck.checked = s?.settings?.commercial_only !== false;
   const cacheSelect = el('select', { disabled: ctx.busy || ctx.savingSettings }) as HTMLSelectElement;
   const cacheOpts: Array<[ModelsCacheMode, string]> = [
@@ -845,32 +932,41 @@ export function renderWorkbench(root: HTMLElement, ctx: RenderContext): void {
   cacheSelect.value = (s?.settings?.models_cache || 'auto') as ModelsCacheMode;
 
   settingsBox.append(
-    el('label', { className: 'field' }, el('span', null, 'Google Drive 工作目录'), driveInput),
-    el('label', { className: 'field' }, el('span', null, '本地代理 (HTTP/SOCKS5)'), proxyInput),
-    el('label', { className: 'field' }, el('span', null, '云端大模型缓存策略'), cacheSelect),
     el(
       'div',
-      { className: 'settings-checks' },
-      el('label', { className: 'check-label' }, hfCheck, '国内镜像 (hf-mirror)'),
-      el('label', { className: 'check-label' }, commCheck, '仅限商用安全权重'),
+      { className: 'settings-grid' },
+      el('label', { className: 'field' }, el('span', null, 'Google Drive 工作目录'), driveInput),
+      el('label', { className: 'field' }, el('span', null, '本地代理 (HTTP/SOCKS5)'), proxyInput),
+      el('label', { className: 'field' }, el('span', null, '云端大模型缓存策略'), cacheSelect),
     ),
     el(
       'div',
-      { className: 'actions', style: 'justify-content:flex-end' },
+      { className: 'settings-foot' },
       el(
-        'button',
-        {
-          className: 'primary',
-          disabled: ctx.busy || ctx.savingSettings,
-          onclick: () => void ctx.bridge.saveSettings({
-            cloud_drive_dir: driveInput.value,
-            proxy: proxyInput.value,
-            models_cache: cacheSelect.value as ModelsCacheMode,
-            hf_mirror: hfCheck.checked,
-            commercial_only: commCheck.checked,
-          }, true),
-        },
-        '保存设置',
+        'div',
+        { className: 'settings-checks' },
+        el('label', { className: 'switch-label' }, hfCheck, el('span', null, '国内镜像 (hf-mirror)')),
+        el('label', { className: 'switch-label' }, commCheck, el('span', null, '仅限商用安全权重')),
+      ),
+      el(
+        'div',
+        { className: 'actions' },
+        el('button', { className: 'ghost', disabled: ctx.busy || ctx.savingSettings, onclick: () => ctx.onToggleSettings() }, '取消'),
+        el(
+          'button',
+          {
+            className: 'primary',
+            disabled: ctx.busy || ctx.savingSettings,
+            onclick: () => void ctx.bridge.saveSettings({
+              cloud_drive_dir: driveInput.value,
+              proxy: proxyInput.value,
+              models_cache: cacheSelect.value as ModelsCacheMode,
+              hf_mirror: hfCheck.checked,
+              commercial_only: commCheck.checked,
+            }, true),
+          },
+          '保存设置',
+        ),
       ),
     ),
   );
@@ -889,7 +985,7 @@ export function renderWorkbench(root: HTMLElement, ctx: RenderContext): void {
           'div',
           { className: 'job-head' },
           el('strong', null, `${ctx.job.label} · ${ctx.job.state}`),
-          el('button', { onclick: () => ctx.onDismissJob() }, '收起日志'),
+          el('button', { className: 'ghost', onclick: () => ctx.onDismissJob() }, '收起日志'),
         ),
         el('pre', { className: 'log' }, ctx.job.log),
       ),
@@ -897,7 +993,7 @@ export function renderWorkbench(root: HTMLElement, ctx: RenderContext): void {
   }
 
   if (!s) {
-    shell.append(el('div', { className: 'section-card' }, '正在准备视频工作台...'));
+    shell.append(el('div', { className: 'empty-state' }, '正在准备视频工作台...'));
   } else if (ctx.activeTab === 'setup') {
     shell.append(renderSetupTab(s, ctx));
   } else {
