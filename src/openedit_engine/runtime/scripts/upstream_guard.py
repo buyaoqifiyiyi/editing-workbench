@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -759,8 +760,7 @@ def _github_json(repo, endpoint, *, timeout):
                 raise OSError(f'Incomplete GitHub response for {repo}/{endpoint}') from exc
 
 
-def _fetch_github_latest_release(repo, *, timeout=15):
-    data = _github_json(repo, 'releases/latest', timeout=timeout)
+def _normalize_release_payload(data):
     raw_body = (data.get('body') or '').strip()
     if len(raw_body) > 1500:
         raw_body = raw_body[:1500].rstrip() + '...'
@@ -782,6 +782,17 @@ def _fetch_github_latest_release(repo, *, timeout=15):
         'body_excerpt': raw_body,
         'assets': assets,
     }
+
+
+def _fetch_github_latest_release(repo, *, timeout=15):
+    data = _github_json(repo, 'releases/latest', timeout=timeout)
+    return _normalize_release_payload(data)
+
+
+def _fetch_github_release_by_tag(repo, tag, *, timeout=15):
+    encoded_tag = urllib.parse.quote(str(tag), safe='')
+    data = _github_json(repo, f'releases/tags/{encoded_tag}', timeout=timeout)
+    return _normalize_release_payload(data)
 
 
 def _classify_update(local_version, latest_version):
@@ -1310,14 +1321,16 @@ def upstream_upgrade(*, state_path=None, tools_dir=None, min_age_hours=0, keep_v
         )
 
 
-def sync_cloud_linux_tools(upgraded_apps=None, *, timeout=180):
+def sync_cloud_linux_tools(upgraded_apps=None, *, target_tags=None, timeout=180):
     """Best-effort sync of upgraded Craft Linux tarballs to Drive OpenEditCloud/linux-tools/."""
     apps = [a for a in (upgraded_apps or ()) if a in dict(TRACKED_REPOS)]
     if not apps:
         return {'status': 'skipped', 'reason': 'no_upgraded_apps'}
     try:
         import cloud_runtime
-        sync_res = cloud_runtime.sync_linux_tools_to_drive(apps=tuple(apps), timeout=int(timeout))
+        sync_res = cloud_runtime.sync_linux_tools_to_drive(
+            apps=tuple(apps), target_tags=target_tags, timeout=int(timeout),
+        )
         if sync_res.get('synced') or sync_res.get('skipped'):
             try:
                 cloud_runtime.init_manifest(live=False)
@@ -1640,7 +1653,16 @@ def _run_upstream_upgrade(*, tools_root, custom_tools, resolved_state, min_age_h
         })
         state_saved = True
 
-    cloud_linux_sync = sync_cloud_linux_tools(upgraded, timeout=timeout) if (upgraded and not custom_tools and not dry_run) else None
+    upgraded_tags = {
+        app_id: (verified_versions.get(app_id) or {}).get('tag')
+        for app_id in upgraded
+        if (verified_versions.get(app_id) or {}).get('tag')
+    }
+    cloud_linux_sync = (
+        sync_cloud_linux_tools(upgraded, target_tags=upgraded_tags, timeout=timeout)
+        if (upgraded and not custom_tools and not dry_run)
+        else None
+    )
 
     rollback_versions = {
         app_id: [p.name for p in _list_installed_dirs(tools_root, app_id)]

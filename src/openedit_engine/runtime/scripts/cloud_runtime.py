@@ -1165,9 +1165,10 @@ def sync_linux_tools_to_drive(
     tools_dir=None,
     drive_dir=None,
     apps=('filmcraft', 'effectcraft'),
+    target_tags=None,
     timeout=180,
 ):
-    """Fetch latest verified Linux x86_64 Craft tarballs from GitHub Releases into OpenEditCloud/linux-tools/."""
+    """Fetch verified Linux x86_64 Craft tarballs from GitHub Releases into OpenEditCloud/linux-tools/."""
     import upstream_guard
 
     eng = _resolve_engine_dir(engine_dir)
@@ -1203,7 +1204,11 @@ def sync_linux_tools_to_drive(
         for app_id in wanted:
             repo = repo_map[app_id]
             try:
-                rel = upstream_guard._fetch_github_latest_release(repo, timeout=min(int(timeout), 30))
+                pinned_tag = (target_tags or {}).get(app_id)
+                if pinned_tag:
+                    rel = upstream_guard._fetch_github_release_by_tag(repo, pinned_tag, timeout=min(int(timeout), 30))
+                else:
+                    rel = upstream_guard._fetch_github_latest_release(repo, timeout=min(int(timeout), 30))
                 tag = str(rel.get('tag_name') or '').lstrip('vV')
                 asset, sums_asset = upstream_guard._select_linux_asset(app_id, tag, rel.get('assets'))
                 if not asset or not asset.get('download_url'):

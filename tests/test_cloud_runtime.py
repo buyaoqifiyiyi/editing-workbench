@@ -1232,6 +1232,71 @@ class CloudRuntimeTests(unittest.TestCase):
             self.assertIn('os.kill(old_pid, 0)', launch_srcs[0])
             self.assertIn('if pid_p.is_file() and not done_p.is_file():', launch_srcs[0])
 
+    def test_sync_linux_tools_pins_exact_tag_and_cloud_review_includes_trellis2_qwen3vl(self):
+        import component_review
+        import upstream_guard
+
+        # 1. component_review covers cloud_trellis2 & cloud_qwen3_vl (14 cloud items total)
+        self.assertIn('cloud_trellis2', component_review.CLOUD_GROUP_ITEMS)
+        self.assertIn('cloud_qwen3_vl', component_review.CLOUD_GROUP_ITEMS)
+        self.assertEqual(len(component_review.CLOUD_GROUP_ITEMS), 14)
+        self.assertEqual(component_review._CLOUD_PINNED_MAP.get('cloud_trellis2'), 'trellis2')
+        self.assertEqual(component_review._CLOUD_HF_TARGETS.get('cloud_qwen3_vl'), 'Qwen/Qwen3-VL-8B-Instruct')
+
+        with patch.object(component_review.guard, '_github_json', return_value=[{
+            'sha': 'abc123', 'html_url': 'https://github.com/microsoft/TRELLIS.2/commit/abc123', 'commit': {'message': 'msg'},
+        }]):
+            up_t2, loc_t2 = component_review._observe('cloud_trellis2', 5)
+        self.assertEqual(up_t2['revision'], 'abc123')
+        self.assertIn('pinned_revision', loc_t2)
+
+        with patch.object(component_review, '_response', return_value=json.dumps({
+            'sha': 'hf999', 'siblings': [{'rfilename': 'config.json'}],
+        })):
+            up_q3, loc_q3 = component_review._observe('cloud_qwen3_vl', 5)
+        self.assertEqual(up_q3['revision'], 'hf999')
+        self.assertEqual(loc_q3['repo'], 'Qwen/Qwen3-VL-8B-Instruct')
+
+        # 2. sync_linux_tools_to_drive uses _fetch_github_release_by_tag when target_tags provided
+        with tempfile.TemporaryDirectory(prefix='oe-pin-tag-') as tmp:
+            root = Path(tmp)
+            eng = root / 'engine'
+            eng.mkdir()
+            drive = root / 'drive'
+            (drive / 'linux-tools').mkdir(parents=True)
+            layer1 = {
+                'ready': True,
+                'colab_cli': None,
+                'rclone_cli': None,
+                'rclone_remote': {},
+                'drive_workspace': {'path': str(drive)},
+            }
+            fake_rel = {
+                'tag_name': 'v0.21.1',
+                'assets': [
+                    {'name': 'filmcraft-0.21.1-linux-x86_64.tar.gz', 'size': 4, 'download_url': 'https://example.com/fc.tar.gz'},
+                    {'name': 'SHA256SUMS.txt', 'size': 10, 'download_url': 'https://example.com/SHA256SUMS.txt'},
+                ],
+            }
+            with patch.object(cloud_runtime, 'probe_layer1', return_value=layer1), \
+                 patch.object(upstream_guard, '_fetch_github_latest_release', side_effect=AssertionError('must not use latest')) as mock_latest, \
+                 patch.object(upstream_guard, '_fetch_github_release_by_tag', return_value=fake_rel) as mock_by_tag, \
+                 patch.object(upstream_guard, '_expected_sha256', return_value='0' * 64), \
+                 patch.object(upstream_guard, '_download_verified_zip', side_effect=lambda _u, p, *_a, **_kw: Path(p).write_bytes(b'data') or ('0' * 64)):
+                res = cloud_runtime.sync_linux_tools_to_drive(
+                    engine_dir=eng, drive_dir=drive, apps=('filmcraft',), target_tags={'filmcraft': 'v0.21.1'},
+                )
+            mock_latest.assert_not_called()
+            mock_by_tag.assert_called_once_with('storytold/filmcraft', 'v0.21.1', timeout=30)
+            self.assertIn('filmcraft', res['synced'])
+            self.assertTrue((drive / 'linux-tools' / 'filmcraft-0.21.1-linux-x86_64.tar.gz').is_file())
+
+        # 3. sync_cloud_linux_tools forwards target_tags
+        with patch.object(cloud_runtime, 'sync_linux_tools_to_drive', return_value={'synced': {'filmcraft': {}}, 'skipped': {}}) as mock_sync, \
+             patch.object(cloud_runtime, 'init_manifest', return_value={}):
+            upstream_guard.sync_cloud_linux_tools(['filmcraft'], target_tags={'filmcraft': 'v0.21.1'}, timeout=45)
+        mock_sync.assert_called_once_with(apps=('filmcraft',), target_tags={'filmcraft': 'v0.21.1'}, timeout=45)
+
 
 if __name__ == '__main__':
     unittest.main()

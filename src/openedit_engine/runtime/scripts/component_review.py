@@ -45,13 +45,13 @@ OPERATIONS = {
     'cloud_practical_rife': 'cloud', 'cloud_whisperx': 'cloud',
     'cloud_birefnet_hr': 'cloud', 'cloud_sam2': 'cloud', 'cloud_siglip2': 'cloud',
     'cloud_whisper_v3': 'cloud', 'cloud_wan21_vace': 'cloud', 'cloud_qwen_vl': 'cloud',
-    'cloud_blender': 'cloud',
+    'cloud_qwen3_vl': 'cloud', 'cloud_trellis2': 'cloud', 'cloud_blender': 'cloud',
 }
 
 CLOUD_GROUP_ITEMS = (
-    'rclone', 'cloud_seedvr2', 'cloud_trellis', 'cloud_practical_rife', 'cloud_whisperx',
+    'rclone', 'cloud_seedvr2', 'cloud_trellis', 'cloud_trellis2', 'cloud_practical_rife', 'cloud_whisperx',
     'cloud_birefnet_hr', 'cloud_sam2', 'cloud_siglip2', 'cloud_whisper_v3',
-    'cloud_wan21_vace', 'cloud_qwen_vl', 'cloud_blender',
+    'cloud_wan21_vace', 'cloud_qwen_vl', 'cloud_qwen3_vl', 'cloud_blender',
 )
 
 _CLOUD_HF_TARGETS = {
@@ -61,11 +61,13 @@ _CLOUD_HF_TARGETS = {
     'cloud_whisper_v3': 'openai/whisper-large-v3',
     'cloud_wan21_vace': 'Wan-AI/Wan2.1-VACE-1.3B-diffusers',
     'cloud_qwen_vl': 'Qwen/Qwen2.5-VL-7B-Instruct',
+    'cloud_qwen3_vl': 'Qwen/Qwen3-VL-8B-Instruct',
 }
 
 _CLOUD_PINNED_MAP = {
     'cloud_seedvr2': 'seedvr2',
     'cloud_trellis': 'trellis',
+    'cloud_trellis2': 'trellis2',
     'cloud_practical_rife': 'practical_rife',
 }
 
