@@ -2,7 +2,7 @@ export type ComputeMode = 'local' | 'cloud_thin' | 'hybrid';
 export type CloudProfile = 't4-16g' | 'l4-24g' | 'a100-80g';
 export type ModelsCacheMode = 'auto' | 'hf_only' | 'drive_only' | 'refresh';
 export type AccountRefreshTarget = 'colab' | 'flow' | 'libtv' | 'all';
-export type LoginProvider = 'colab' | 'gflow' | 'libtv';
+export type LoginProvider = 'colab' | 'gflow' | 'gflow-cli' | 'libtv';
 export type ActiveTab = 'overview' | 'setup';
 
 export interface CachedModelItem {
@@ -90,6 +90,9 @@ export interface ExtensionItem {
   configured?: boolean;
   authenticated?: boolean;
   cloud_ready?: boolean;
+  ego_installed?: boolean;
+  ego_version?: string | null;
+  gflow_cli_installed?: boolean;
   runtime_detail?: string;
   cloud_status?: {
     persistent_session?: PersistentSession | null;
@@ -152,6 +155,13 @@ export interface FlowAccount {
   default_profile?: string | null;
   total_credits?: number | null;
   profiles: FlowProfile[];
+  ego_installed?: boolean;
+  ego_cli_installed?: boolean;
+  ego_version?: string | null;
+  ego_cli_path?: string | null;
+  ego_app_path?: string | null;
+  ego_cookies_present?: boolean;
+  ego_download_url?: string;
   checked_at?: string | null;
   error?: string | null;
 }

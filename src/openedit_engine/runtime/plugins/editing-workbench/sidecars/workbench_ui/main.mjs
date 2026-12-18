@@ -144,6 +144,25 @@ function mergeAccountsIntoCache(target, res) {
       };
     }
   }
+  if (res.accounts.flow && Array.isArray(cachedState.extensions)) {
+    const flowExt = cachedState.extensions.find((item) => item && item.id === 'gflow');
+    if (flowExt) {
+      const fl = res.accounts.flow;
+      const egoInstalled = Boolean(fl.ego_installed);
+      const cliInstalled = Boolean(fl.cli_installed);
+      flowExt.ego_installed = egoInstalled;
+      flowExt.gflow_cli_installed = cliInstalled;
+      flowExt.runtime_ready = egoInstalled || cliInstalled;
+      const verSuffix = fl.ego_version ? ` ${fl.ego_version}` : '';
+      if (egoInstalled && cliInstalled) {
+        flowExt.runtime_detail = `ego lite${verSuffix} 网页版就绪 · 已配 gflow CLI 查积分`;
+      } else if (egoInstalled) {
+        flowExt.runtime_detail = `ego lite${verSuffix} 网页版就绪（可选装 gflow CLI 查积分）`;
+      } else if (cliInstalled) {
+        flowExt.runtime_detail = '已装 gflow CLI 查积分（建议下载 ego lite 跑网页版）';
+      }
+    }
+  }
   if (res.accounts.libtv && Array.isArray(cachedState.extensions)) {
     const ltvExt = cachedState.extensions.find((item) => item && item.id === 'libtv');
     if (ltvExt) {
@@ -158,7 +177,7 @@ function mergeAccountsIntoCache(target, res) {
       }
     }
   }
-  if (target === 'colab' || target === 'libtv' || target === 'all') {
+  if (target === 'colab' || target === 'flow' || target === 'libtv' || target === 'all') {
     cachedAt = Date.now();
   }
 }
@@ -252,7 +271,7 @@ app.api('/api/open-url', (data) => {
 
 app.api('/api/auth/login', async (data) => {
   const provider = typeof data?.provider === 'string' ? data.provider.trim().toLowerCase() : '';
-  if (!['colab', 'gflow', 'libtv'].includes(provider)) {
+  if (!['colab', 'gflow', 'gflow-cli', 'libtv'].includes(provider)) {
     return { status: 'rejected', error: 'Invalid login provider' };
   }
   try {

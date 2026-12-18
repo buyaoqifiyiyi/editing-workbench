@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import stat
@@ -62,6 +63,7 @@ LIBTV_HEALTH_URL = 'https://mcp.liblib.tv/health/ready'
 LIBTV_WEB_URL = 'https://www.liblib.tv/'
 COLAB_WEB_URL = 'https://colab.research.google.com/'
 FLOW_WEB_URL = 'https://flow.google.com/'
+EGO_DOWNLOAD_URL = 'https://lite.ego.app/'
 
 TIER_SPECS = (
     {
@@ -910,6 +912,109 @@ def _probe_gflow_local_profiles(gflow_data_dir=None):
     return default_profile, profiles
 
 
+def _version_tuple(raw):
+    nums = [int(part) for part in re.findall(r'\d+', str(raw or ''))]
+    return tuple(nums)
+
+
+def _ego_cookie_file_exists(profile_dir):
+    for rel in (('Network', 'Cookies'), ('Cookies',)):
+        cand = profile_dir.joinpath(*rel)
+        try:
+            if cand.is_file() and cand.stat().st_size > 0:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _probe_ego_local(ego_user_data_dir=None, *, ego_cli=None, ego_app=None):
+    """Zero-subprocess non-secret probe of ego lite browser/CLI installation and local session presence."""
+    cli_path = ego_cli if ego_cli is not None else runtime_paths.discover_ego_browser_cli()
+    app_path = ego_app if ego_app is not None else runtime_paths.discover_ego_app_exe()
+    installed = bool(cli_path or app_path)
+
+    version = None
+    ver_file = Path.home() / '.local' / 'share' / 'ego' / 'lite_running_version'
+    if installed and ver_file.is_file():
+        try:
+            m = re.search(r'([0-9]+\.[0-9]+(?:\.[0-9A-Za-z._-]*)*)', ver_file.read_text(encoding='utf-8', errors='replace'))
+            if m:
+                version = m.group(1)
+        except OSError:
+            pass
+
+    if installed and not version and app_path is not None:
+        app_p = Path(app_path)
+        if app_p.is_file():
+            try:
+                ver_dirs = [
+                    child.name
+                    for child in app_p.parent.iterdir()
+                    if child.is_dir() and re.match(r'^\d+\.\d+\.\d+', child.name)
+                ]
+                if ver_dirs:
+                    version = max(ver_dirs, key=_version_tuple)
+            except OSError:
+                pass
+        elif app_p.is_dir():
+            plist_path = app_p / 'Contents' / 'Info.plist'
+            if plist_path.is_file():
+                try:
+                    info = plistlib.loads(plist_path.read_bytes())
+                    raw_ver = info.get('CFBundleShortVersionString') or info.get('CFBundleVersion')
+                    if isinstance(raw_ver, str) and raw_ver.strip():
+                        version = raw_ver.strip()
+                except Exception:
+                    pass
+
+    data_dirs = []
+    if ego_user_data_dir:
+        cand = Path(os.path.expandvars(str(ego_user_data_dir))).expanduser()
+        if cand.is_dir():
+            data_dirs.append(cand)
+    else:
+        if os.name == 'nt':
+            local_app = Path(os.environ.get('LOCALAPPDATA') or (Path.home() / 'AppData' / 'Local'))
+            cands = [local_app / 'Citro Labs' / 'ego lite' / 'User Data']
+        elif sys.platform == 'darwin':
+            app_sup = Path.home() / 'Library' / 'Application Support'
+            cands = [app_sup / 'Citro Labs' / 'ego lite', app_sup / 'ego lite']
+        else:
+            cfg_home = Path(os.environ.get('XDG_CONFIG_HOME') or (Path.home() / '.config'))
+            cands = [cfg_home / 'ego lite', cfg_home / 'Citro Labs' / 'ego lite']
+        for cand in cands:
+            if cand.is_dir():
+                data_dirs.append(cand)
+
+    cookies_present = False
+    for data_dir in data_dirs:
+        if _ego_cookie_file_exists(data_dir):
+            cookies_present = True
+            break
+        check_dirs = [data_dir / 'Default']
+        try:
+            check_dirs.extend(sorted(data_dir.glob('Profile *')))
+        except OSError:
+            pass
+        for prof_dir in check_dirs:
+            if prof_dir.is_dir() and _ego_cookie_file_exists(prof_dir):
+                cookies_present = True
+                break
+        if cookies_present:
+            break
+
+    return {
+        'installed': installed,
+        'cli_installed': bool(cli_path),
+        'cli_path': str(cli_path) if cli_path else None,
+        'app_path': str(app_path) if app_path else None,
+        'version': version,
+        'cookies_present': cookies_present,
+        'download_url': EGO_DOWNLOAD_URL,
+    }
+
+
 def _parse_colab_whoami(stdout_text):
     out = {'email': None, 'auth_provider': None, 'expires_in': None}
     for line in str(stdout_text or '').splitlines():
@@ -1234,6 +1339,7 @@ def probe_accounts(
     refresh='none',
     cloud_status=None,
     gflow_data_dir=None,
+    ego_user_data_dir=None,
     plugins_dir=None,
     oauth_tokens_path=None,
 ):
@@ -1346,8 +1452,11 @@ def probe_accounts(
         'error': cached_colab.get('error'),
     }
 
+    ego_info = _probe_ego_local(ego_user_data_dir)
     default_profile, local_profiles = _probe_gflow_local_profiles(gflow_data_dir)
-    cached_flow = cache.get('flow') if isinstance(cache.get('flow'), dict) else {}
+    cached_flow = dict(cache.get('flow')) if isinstance(cache.get('flow'), dict) else {}
+    if ego_info.get('installed') and cached_flow.get('error') == '未检测到 gflow CLI':
+        cached_flow['error'] = None
     reg_flow = next((e for e in load_registry()['extensions'] if e.get('id') == 'gflow'), {})
     flow_version = cached_flow.get('cli_version') or (reg_flow.get('pinned_version') if gflow_cli else None)
 
@@ -1379,7 +1488,16 @@ def probe_accounts(
     if refresh_mode in ('flow', 'all'):
         flow_error = None
         if not gflow_cli:
-            flow_error = '未检测到 gflow CLI'
+            if not ego_info.get('installed'):
+                flow_error = '未检测到 ego lite 或 gflow CLI；请先点击「下载 ego」使用网页版，或按需安装 gflow CLI 查询积分。'
+            cached_flow = {
+                'cli_version': flow_version,
+                'default_profile': default_profile or cached_flow.get('default_profile'),
+                'total_credits': cached_flow.get('total_credits'),
+                'profiles': merged_profiles,
+                'checked_at': now_iso if ego_info.get('installed') else cached_flow.get('checked_at'),
+                'error': flow_error,
+            }
         else:
             def _fetch_gflow_version():
                 try:
@@ -1472,10 +1590,13 @@ def probe_accounts(
                         'status': item.get('status') or ('ok' if item.get('authenticated') else 'error'),
                     })
                 merged_profiles = next_profiles or merged_profiles
+                resolved_total = total if isinstance(total, (int, float)) else (calc_total if has_credit_num else None)
+                if not merged_profiles and resolved_total == 0:
+                    resolved_total = None
                 cached_flow = {
                     'cli_version': flow_version,
                     'default_profile': default_profile,
-                    'total_credits': total if isinstance(total, (int, float)) else (calc_total if has_credit_num else None),
+                    'total_credits': resolved_total,
                     'profiles': merged_profiles,
                     'checked_at': now_iso,
                     'error': flow_error,
@@ -1542,6 +1663,8 @@ def probe_accounts(
         nums = [p['credits'] for p in merged_profiles if isinstance(p.get('credits'), (int, float))]
         if nums:
             total_credits = sum(nums)
+    if not merged_profiles and total_credits == 0:
+        total_credits = None
 
     flow_account = {
         'cli_installed': bool(gflow_cli),
@@ -1550,6 +1673,13 @@ def probe_accounts(
         'default_profile': default_profile or cached_flow.get('default_profile'),
         'total_credits': total_credits,
         'profiles': merged_profiles,
+        'ego_installed': bool(ego_info.get('installed')),
+        'ego_cli_installed': bool(ego_info.get('cli_installed')),
+        'ego_version': ego_info.get('version'),
+        'ego_cli_path': ego_info.get('cli_path'),
+        'ego_app_path': ego_info.get('app_path'),
+        'ego_cookies_present': bool(ego_info.get('cookies_present')),
+        'ego_download_url': ego_info.get('download_url') or EGO_DOWNLOAD_URL,
         'checked_at': cached_flow.get('checked_at'),
         'error': cached_flow.get('error'),
     }
@@ -1571,16 +1701,38 @@ def _probe_extension_runtime(
     cloud_status=None,
     node_info=None,
     plug_root=None,
+    flow_account=None,
     libtv_account=None,
     oauth_tokens_path=None,
 ):
     ext_id = entry['id']
     if ext_id == 'gflow':
         cli = _discover_cli_with_venv(runtime_paths.discover_gflow_cli, tools_root, 'gflow-cli', 'gflow')
+        if isinstance(flow_account, dict):
+            ego_installed = bool(flow_account.get('ego_installed'))
+            ego_ver = flow_account.get('ego_version')
+            ego_path = flow_account.get('ego_app_path') or flow_account.get('ego_cli_path')
+        else:
+            ego_info = _probe_ego_local()
+            ego_installed = bool(ego_info.get('installed'))
+            ego_ver = ego_info.get('version')
+            ego_path = ego_info.get('app_path') or ego_info.get('cli_path')
+        ver_suffix = f' {ego_ver}' if ego_ver else ''
+        if ego_installed and cli is not None:
+            detail = f'ego lite{ver_suffix} 网页版就绪 · 已配 gflow CLI 查积分'
+        elif ego_installed:
+            detail = f'ego lite{ver_suffix} 网页版就绪（可选装 gflow CLI 查积分）'
+        elif cli is not None:
+            detail = '已装 gflow CLI 查积分（建议下载 ego lite 跑网页版）'
+        else:
+            detail = '未安装 ego lite（点「下载 ego」装网页版，或按需装查积分 CLI）'
         return {
-            'runtime_ready': cli is not None,
-            'runtime_path': str(cli) if cli else None,
-            'runtime_detail': f'已安装: {cli}' if cli else '未安装（点「一键安装」自动配置）',
+            'runtime_ready': bool(ego_installed or cli is not None),
+            'ego_installed': ego_installed,
+            'ego_version': ego_ver,
+            'gflow_cli_installed': cli is not None,
+            'runtime_path': str(ego_path) if ego_path else (str(cli) if cli else None),
+            'runtime_detail': detail,
         }
     if ext_id == 'colab':
         cli = _discover_cli_with_venv(runtime_paths.discover_colab_cli, tools_root, 'google-colab-cli', 'colab')
@@ -2527,6 +2679,7 @@ def list_state(
     live_cloud=False,
     live_accounts='none',
     gflow_data_dir=None,
+    ego_user_data_dir=None,
 ):
     """Return full status of core workbench, on-demand extensions, AI packs, cloud mode, accounts, and settings."""
     plug_root = _resolve_plugins_dir(plugins_dir)
@@ -2593,6 +2746,7 @@ def list_state(
         refresh=live_accounts,
         cloud_status=cloud_status,
         gflow_data_dir=gflow_data_dir,
+        ego_user_data_dir=ego_user_data_dir,
         plugins_dir=plug_root,
     )
     cloud_status = accounts_bundle.pop('_cloud_status', cloud_status)
@@ -2617,6 +2771,7 @@ def list_state(
             cloud_status=cloud_status if entry['id'] == 'colab' else None,
             node_info=node_info,
             plug_root=plug_root if entry['id'] == 'libtv' else None,
+            flow_account=accounts_bundle.get('flow') if entry['id'] == 'gflow' else None,
             libtv_account=accounts_bundle.get('libtv') if entry['id'] == 'libtv' else None,
         )
         extensions_out.append({
@@ -2804,8 +2959,11 @@ def check_release(plugins_dir=None):
     }
 
 
-def _spawn_detached_cli(cmd, env):
-    flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+def _spawn_detached_cli(cmd, env, *, gui=False):
+    if os.name == 'nt':
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP if gui else subprocess.CREATE_NO_WINDOW
+    else:
+        flags = 0
     proc = subprocess.Popen(
         cmd,
         stdin=subprocess.DEVNULL,
@@ -2820,10 +2978,10 @@ def _spawn_detached_cli(cmd, env):
     return proc
 
 
-def launch_login(provider, tools_dir=None, engine_dir=None, *, gflow_data_dir=None):
-    """Open browser login page or launch CLI OAuth flow for colab, gflow, or libtv."""
+def launch_login(provider, tools_dir=None, engine_dir=None, *, gflow_data_dir=None, ego_user_data_dir=None):
+    """Open browser login page, ego lite web session, or CLI OAuth flow."""
     target = str(provider or '').strip().lower()
-    if target not in ('colab', 'gflow', 'libtv'):
+    if target not in ('colab', 'gflow', 'gflow-cli', 'libtv'):
         raise ValueError(f'Unsupported login provider: {provider!r}')
 
     tools_root = _resolve_tools_dir(tools_dir)
@@ -2874,22 +3032,48 @@ def launch_login(provider, tools_dir=None, engine_dir=None, *, gflow_data_dir=No
             ),
         }
 
-    gflow_cli = _discover_cli_with_venv(runtime_paths.discover_gflow_cli, tools_root, 'gflow-cli', 'gflow')
-    _, local_profiles = _probe_gflow_local_profiles(gflow_data_dir)
-    has_flow_session = any(p.get('authenticated') or p.get('cookies_present') for p in local_profiles)
-    if gflow_cli and not has_flow_session:
+    if target == 'gflow-cli':
+        gflow_cli = _discover_cli_with_venv(runtime_paths.discover_gflow_cli, tools_root, 'gflow-cli', 'gflow')
+        if gflow_cli:
+            try:
+                _spawn_detached_cli([str(gflow_cli), 'auth', 'login', '--browser', 'chrome'], env)
+                return {
+                    'status': 'launched',
+                    'provider': 'gflow-cli',
+                    'method': 'cli_oauth',
+                    'url': FLOW_WEB_URL,
+                    'opened': True,
+                    'message': '已拉起 Chrome 绑定 gflow CLI 登录态，完成后点击「刷新积分」即可同步多账号余额。',
+                }
+            except Exception:
+                pass
+        opened = webbrowser.open(FLOW_WEB_URL, new=2)
+        return {
+            'status': 'launched',
+            'provider': 'gflow-cli',
+            'method': 'browser',
+            'url': FLOW_WEB_URL,
+            'opened': bool(opened),
+            'message': '未检测到 gflow CLI，请先点击「装查积分 CLI」后再绑定账号查询积分。',
+        }
+
+    ego_info = _probe_ego_local(ego_user_data_dir)
+    ego_app = ego_info.get('app_path')
+    if ego_app:
+        cmd = ['open', '-a', str(ego_app), FLOW_WEB_URL] if sys.platform == 'darwin' else [str(ego_app), FLOW_WEB_URL]
         try:
-            _spawn_detached_cli([str(gflow_cli), 'auth', 'login', '--browser', 'chrome'], env)
+            _spawn_detached_cli(cmd, env, gui=True)
             return {
                 'status': 'launched',
                 'provider': 'gflow',
-                'method': 'cli_oauth',
+                'method': 'ego_browser',
                 'url': FLOW_WEB_URL,
                 'opened': True,
-                'message': '已拉起 Chrome 进行 Google Flow 登录，完成后点击「刷新积分」即可同步。',
+                'message': '已在 ego lite 浏览器打开 Google Flow，请直接登录（如需一键导入 Chrome 登录态，可在终端运行 ego-browser import --browser chrome）。',
             }
         except Exception:
             pass
+
     opened = webbrowser.open(FLOW_WEB_URL, new=2)
     return {
         'status': 'launched',
@@ -2897,11 +3081,7 @@ def launch_login(provider, tools_dir=None, engine_dir=None, *, gflow_data_dir=No
         'method': 'browser',
         'url': FLOW_WEB_URL,
         'opened': bool(opened),
-        'message': (
-            '已在浏览器打开 Google Flow；如需添加新账号配置，可在终端运行 gflow auth login --browser chrome。'
-            if gflow_cli else
-            '已在浏览器打开 Google Flow；如需在工作台管理多账号积分，请先点击「下载安装」。'
-        ),
+        'message': '已在默认浏览器打开 Google Flow；建议先点击「下载 ego」安装 ego lite（https://lite.ego.app/），以便让 Agent 直接操控网页版 Flow。',
     }
 
 
@@ -2961,8 +3141,8 @@ def main(argv=None):
     p_acct.add_argument('--tools-dir')
     p_acct.add_argument('--gflow-data-dir')
 
-    p_login = subparsers.add_parser('login', help='Open browser login or interactive OAuth flow for colab/gflow/libtv')
-    p_login.add_argument('--provider', required=True, choices=('colab', 'gflow', 'libtv'))
+    p_login = subparsers.add_parser('login', help='Open browser login, ego lite web session, or CLI OAuth flow')
+    p_login.add_argument('--provider', required=True, choices=('colab', 'gflow', 'gflow-cli', 'libtv'))
     p_login.add_argument('--tools-dir')
     p_login.add_argument('--engine-dir')
 

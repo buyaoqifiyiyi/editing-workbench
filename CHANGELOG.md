@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.5.5（2026-12-18）
+
+- **Google Flow 切换为 `ego lite` 网页版为主 + 保留 `gflow CLI` 多账号积分查询**：
+  - 后端新增 `discover_ego_browser_cli`、`discover_ego_app_exe` 与零子进程只读探测 `_probe_ego_local`，自动识别本机 `ego lite`（`ego-browser`）安装状态、版本号与本地登录会话，并同步至工作台主面板与设置页连接引导；未绑定 `gflow` 账号时自动隐藏误导性的 `0 Credits`。
+  - 主面板点击「在 ego 登录 / 打开」自动直接拉起 `ego lite` 打开 `https://flow.google.com/`（未安装时主按钮「下载 ego」直达 `https://lite.ego.app/`）；同时完整保留多账号积分展示、`刷新积分`、`gflow auth login --browser chrome` 一键绑定及 `ego-browser import --browser chrome` 一键复制命令。
+
 ## 1.5.4（2026-12-18）
 
 - **工作台接入 LibTV 扩展与全员三卡并排展示**：新增 `libtv-workbench` 托管插件模板（Remote MCP `https://mcp.liblib.tv/mcp`，安装时若检测到全局 `LibTV` 配置自动去重复用），在工作台主视图将 `Google Colab`、`Google Flow` 与 `LibTV` 并排展示，支持在线刷新 LibTV 网关与当前 VIP 权益状态（OAuth 凭证仅驻留内存，严禁落盘缓存）。

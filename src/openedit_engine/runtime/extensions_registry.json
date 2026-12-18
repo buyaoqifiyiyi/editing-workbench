@@ -5,20 +5,20 @@
     {
       "id": "gflow",
       "plugin_dir": "gflow-workbench",
-      "display_name": "Google Flow (gflow)",
+      "display_name": "Google Flow (ego 网页版 + 积分)",
       "category": "ai_generation",
-      "version": "1.0.0",
-      "description": "使用 Google Flow CLI（gflow）生成 B-roll、图片（Nano Banana 3）、透明拆层与 Veo/Omni 视频。",
+      "version": "1.1.0",
+      "description": "主力使用 ego lite 网页版（flow.google.com）跑满血 Nano Banana 3 生图/拆层与 Veo/Omni 视频，同时保留 gflow CLI 实时查询多账号可用积分。",
       "platforms": ["win32", "darwin", "linux"],
       "estimated_mb": 25,
       "template_dir": "plugins/extensions/gflow-workbench",
       "runtime_installer": "uv_tool",
       "package": "gflow-cli",
       "pinned_version": "0.118.0",
-      "auth_hint": "安装后在终端运行一次 `gflow auth login --browser chrome` 完成 Google 账号登录；如需代理，请在设置里填写并保持浏览器与 CLI 代理一致。",
-      "docs_url": "https://github.com/ffroliva/gflow-cli",
+      "auth_hint": "先下载安装 ego lite（https://lite.ego.app/）并在 ego 中登录 flow.google.com（可用 ego-browser import --browser chrome 导入登录态）；如需在面板查看多账号积分，再安装 gflow CLI 并绑定登录。",
+      "docs_url": "https://lite.ego.app/",
       "login_url": "https://flow.google.com/",
-      "download_url": "https://github.com/ffroliva/gflow-cli"
+      "download_url": "https://lite.ego.app/"
     },
     {
       "id": "colab",

@@ -1633,7 +1633,7 @@ OPERATION_SCHEMAS = {
                 'plugins_dir': _str_param('--plugins-dir'),
             },
             'login': {
-                'provider': _str_param('--provider', required=True, choices=('colab', 'gflow', 'libtv')),
+                'provider': _str_param('--provider', required=True, choices=('colab', 'gflow', 'gflow-cli', 'libtv')),
                 'tools_dir': _str_param('--tools-dir'),
                 'engine_dir': _str_param('--engine-dir'),
             },

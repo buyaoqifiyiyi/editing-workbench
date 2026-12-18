@@ -1,12 +1,12 @@
 {
   "name": "gflow-workbench",
-  "displayName": "Google Flow (gflow)",
-  "version": "1.0.0",
-  "description": "Google Flow CLI extension for OpenEdit Video Workbench: Nano Banana 3 image generation, transparent layer extraction, and Veo/Omni AI video clips.",
+  "displayName": "Google Flow (ego 网页版 + 积分)",
+  "version": "1.1.0",
+  "description": "Google Flow extension for OpenEdit Video Workbench: ego lite web-first workflow (Nano Banana 3, layers, Veo/Omni) paired with gflow CLI multi-account credit querying.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Check my Google Flow login status and credit balance",
-    "Generate a 16:9 Nano Banana 3 reference frame for the opening shot",
-    "Normalize an AI-generated clip and inspect it with openedit"
+    "Check my Google Flow ego lite session and multi-account credit balance",
+    "Open https://flow.google.com/ in ego-browser to generate a 16:9 Nano Banana 3 reference frame",
+    "Normalize an AI-generated clip from Flow and inspect it with openedit"
   ]
 }

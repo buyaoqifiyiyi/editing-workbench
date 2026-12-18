@@ -911,17 +911,150 @@ class ExtensionsTests(unittest.TestCase):
             self.assertEqual(mock_spawn.call_args.args[0], ['colab', 'usage'])
 
             with patch.object(extensions, '_discover_cli_with_venv', return_value=Path('gflow')), \
-                    patch.object(extensions, '_probe_gflow_local_profiles', return_value=(None, [])), \
                     patch.object(extensions, '_spawn_detached_cli') as mock_spawn:
-                r_flow_cli = extensions.launch_login('gflow', tools_dir=tools_dir, engine_dir=engine_dir, gflow_data_dir=gdir)
+                r_flow_cli = extensions.launch_login('gflow-cli', tools_dir=tools_dir, engine_dir=engine_dir, gflow_data_dir=gdir)
             self.assertEqual(r_flow_cli['method'], 'cli_oauth')
             self.assertEqual(mock_spawn.call_args.args[0], ['gflow', 'auth', 'login', '--browser', 'chrome'])
 
-            with patch.object(extensions, '_discover_cli_with_venv', return_value=None), \
+            fake_ego = root / 'ego-bin' / ('ego.exe' if sys.platform == 'win32' else 'ego-lite')
+            fake_ego.parent.mkdir(parents=True, exist_ok=True)
+            fake_ego.write_text('stub', encoding='utf-8')
+            with patch.object(extensions.runtime_paths, 'discover_ego_app_exe', return_value=fake_ego), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_browser_cli', return_value=None), \
+                    patch.object(extensions, '_spawn_detached_cli') as mock_spawn:
+                r_flow_ego = extensions.launch_login('gflow', tools_dir=tools_dir, engine_dir=engine_dir, ego_user_data_dir=root / 'ego-user')
+            self.assertEqual(r_flow_ego['method'], 'ego_browser')
+            expected_ego_cmd = ['open', '-a', str(fake_ego), extensions.FLOW_WEB_URL] if sys.platform == 'darwin' else [str(fake_ego), extensions.FLOW_WEB_URL]
+            self.assertEqual(mock_spawn.call_args.args[0], expected_ego_cmd)
+            self.assertTrue(mock_spawn.call_args.kwargs.get('gui'))
+
+            with patch.object(extensions.runtime_paths, 'discover_ego_app_exe', return_value=None), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_browser_cli', return_value=None), \
                     patch.object(extensions.webbrowser, 'open', return_value=True) as mock_open:
-                r_flow_web = extensions.launch_login('gflow', tools_dir=tools_dir, engine_dir=engine_dir, gflow_data_dir=gdir)
+                r_flow_web = extensions.launch_login('gflow', tools_dir=tools_dir, engine_dir=engine_dir, ego_user_data_dir=root / 'ego-user')
             self.assertEqual(r_flow_web['method'], 'browser')
             mock_open.assert_called_once_with(extensions.FLOW_WEB_URL, new=2)
+
+    def test_flow_ego_probe_credit_preservation_and_login_modes(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-ext-flow-ego-') as tmp:
+            root = Path(tmp)
+            fake_home = root / 'home'
+            tools_dir = root / 'tools'
+            engine_dir = root / 'engine'
+            plug_dir = root / 'plugins'
+            gdir = root / 'gflow-data'
+            ego_app_dir = root / 'ego-app'
+            ego_exe = ego_app_dir / 'ego.exe'
+            (ego_app_dir / '0.9.1.0').mkdir(parents=True)
+            (ego_app_dir / '0.9.2.1').mkdir(parents=True)
+            ego_exe.write_bytes(b'MZ-stub')
+            ego_cli = root / 'ego-browser'
+            ego_cli.write_text('#!/bin/sh\n', encoding='utf-8')
+
+            ego_ud = root / 'ego-user-data'
+            (ego_ud / 'Profile 1' / 'Network').mkdir(parents=True)
+            cookie_file = ego_ud / 'Profile 1' / 'Network' / 'Cookies'
+            cookie_file.write_bytes(b'')
+
+            # 1. Empty 0-byte Cookies does not mark session ready; folder version fallback works cleanly
+            with patch('openedit_engine.runtime.scripts.extensions.Path.home', return_value=fake_home), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_browser_cli', return_value=ego_cli), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_app_exe', return_value=ego_exe):
+                empty_probe = extensions._probe_ego_local(ego_ud)
+            self.assertTrue(empty_probe['installed'])
+            self.assertTrue(empty_probe['cli_installed'])
+            self.assertEqual(empty_probe['version'], '0.9.2.1')
+            self.assertFalse(empty_probe['cookies_present'])
+
+            # 2. lite_running_version + non-empty Cookies without leaking bytes
+            ver_file = fake_home / '.local' / 'share' / 'ego' / 'lite_running_version'
+            ver_file.parent.mkdir(parents=True)
+            ver_file.write_text('0.6.4.23\n', encoding='utf-8')
+            cookie_file.write_bytes(b'secret-ego-cookie-sentinel')
+
+            with patch('openedit_engine.runtime.scripts.extensions.Path.home', return_value=fake_home), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_browser_cli', return_value=ego_cli), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_app_exe', return_value=ego_exe), \
+                    patch.object(extensions.runtime_paths, 'discover_gflow_cli', return_value=None):
+                ego_only = extensions.probe_accounts(
+                    engine_dir=engine_dir,
+                    tools_dir=tools_dir,
+                    refresh='flow',
+                    gflow_data_dir=gdir,
+                    ego_user_data_dir=ego_ud,
+                    plugins_dir=plug_dir,
+                )
+            flow_ego = ego_only['flow']
+            self.assertTrue(flow_ego['ego_installed'])
+            self.assertEqual(flow_ego['ego_version'], '0.6.4.23')
+            self.assertTrue(flow_ego['ego_cookies_present'])
+            self.assertFalse(flow_ego['cli_installed'])
+            self.assertIsNone(flow_ego['total_credits'])
+            self.assertIsNone(flow_ego['error'])
+
+            raw_cache = (engine_dir / extensions.ACCOUNTS_CACHE_FILE).read_text(encoding='utf-8')
+            self.assertNotIn('secret-ego-cookie-sentinel', raw_cache)
+            self.assertNotIn('secret-ego-cookie-sentinel', json.dumps(ego_only, ensure_ascii=False))
+
+            # 3. Empty gflow profiles with total_credits=0 suppresses misleading "0 Credits"
+            def fake_empty_gflow(cmd, **_kwargs):
+                if '--version' in cmd:
+                    return type('P', (), {'returncode': 0, 'stdout': 'gflow 0.118.0\n', 'stderr': ''})()
+                return type('P', (), {'returncode': 0, 'stdout': json.dumps({'status': 'ok', 'total_credits': 0, 'profiles': []}), 'stderr': ''})()
+
+            with patch('openedit_engine.runtime.scripts.extensions.Path.home', return_value=fake_home), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_browser_cli', return_value=ego_cli), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_app_exe', return_value=ego_exe), \
+                    patch.object(extensions.runtime_paths, 'discover_gflow_cli', return_value=Path('gflow')), \
+                    patch('subprocess.run', side_effect=fake_empty_gflow):
+                unbound_cli = extensions.probe_accounts(
+                    engine_dir=engine_dir,
+                    tools_dir=tools_dir,
+                    refresh='flow',
+                    gflow_data_dir=gdir,
+                    ego_user_data_dir=ego_ud,
+                    plugins_dir=plug_dir,
+                )
+            self.assertIsNone(unbound_cli['flow']['total_credits'])
+            self.assertIsNone(unbound_cli['flow']['error'])
+
+            # 4. Real bound gflow profiles preserve multi-account total_credits alongside ego status
+            def fake_multi_gflow(cmd, **_kwargs):
+                if '--version' in cmd:
+                    return type('P', (), {'returncode': 0, 'stdout': 'gflow 0.118.0\n', 'stderr': ''})()
+                return type('P', (), {'returncode': 0, 'stdout': json.dumps({
+                    'status': 'ok',
+                    'total_credits': 25194,
+                    'profiles': [
+                        {'profile': 'default', 'is_default': True, 'email': 'a@example.com', 'authenticated': True, 'credits': 24164, 'status': 'ok'},
+                        {'profile': 'alt', 'is_default': False, 'email': 'b@example.com', 'authenticated': True, 'credits': 1030, 'status': 'ok'},
+                    ],
+                }), 'stderr': ''})()
+
+            with patch('openedit_engine.runtime.scripts.extensions.Path.home', return_value=fake_home), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_browser_cli', return_value=ego_cli), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_app_exe', return_value=ego_exe), \
+                    patch.object(extensions.runtime_paths, 'discover_gflow_cli', return_value=Path('gflow')), \
+                    patch('subprocess.run', side_effect=fake_multi_gflow):
+                multi = extensions.probe_accounts(
+                    engine_dir=engine_dir,
+                    tools_dir=tools_dir,
+                    refresh='flow',
+                    gflow_data_dir=gdir,
+                    ego_user_data_dir=ego_ud,
+                    plugins_dir=plug_dir,
+                )
+            self.assertTrue(multi['flow']['ego_installed'])
+            self.assertEqual(multi['flow']['total_credits'], 25194)
+            self.assertEqual(len(multi['flow']['profiles']), 2)
+
+            # 5. Built UI HTML includes ego download and Chrome import hints
+            panel_html = (api.RUNTIME / 'ui' / 'workbench_panel.html').read_text(encoding='utf-8')
+            sidecar_html = (api.RUNTIME / 'plugins' / 'editing-workbench' / 'sidecars' / 'workbench_ui' / 'index.html').read_text(encoding='utf-8')
+            for html_text in (panel_html, sidecar_html):
+                self.assertIn('https://lite.ego.app/', html_text)
+                self.assertIn('ego-browser import --browser chrome', html_text)
+                self.assertIn('gflow-cli', html_text)
 
 
 if __name__ == '__main__':

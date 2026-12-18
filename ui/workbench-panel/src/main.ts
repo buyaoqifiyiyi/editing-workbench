@@ -596,7 +596,8 @@ function openExternal(url: string) {
 async function launchLogin(provider: LoginProvider, fallbackUrl: string) {
   const hints: Record<LoginProvider, string> = {
     colab: '已在浏览器打开 Google Colab，完成登录后可点击「刷新余额」（本机 CLI 首次授权可在终端运行 colab usage）。',
-    gflow: '已在浏览器打开 Google Flow，如需绑定本机 CLI 会话请在终端运行 gflow auth login --browser chrome。',
+    gflow: '已尝试打开 Google Flow（推荐在 ego lite 浏览器打开 https://flow.google.com/ 并登录，或运行 ego-browser import --browser chrome 一键导入 Chrome 登录态）。',
+    'gflow-cli': '如需绑定本机 gflow CLI 查多账号积分，请在终端运行 gflow auth login --browser chrome，完成后点击「刷新积分」。',
     libtv: '已在浏览器打开 LibTV 官网，请登录账号（如未完成 Antigravity MCP OAuth 授权，在对话触发一次 LibTV 工具即可弹出授权）。',
   };
   openExternal(fallbackUrl);

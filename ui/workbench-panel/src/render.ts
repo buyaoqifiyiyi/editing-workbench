@@ -434,45 +434,95 @@ function renderColabCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
 function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   const flow = s.accounts?.flow;
   const gflowExt = s.extensions.find((e) => e.id === 'gflow');
-  const cliInstalled = Boolean(flow?.cli_installed || gflowExt?.runtime_ready);
+  const egoInstalled = Boolean(flow?.ego_installed || gflowExt?.ego_installed);
+  const egoCookies = Boolean(flow?.ego_cookies_present);
+  const egoVer = flow?.ego_version || gflowExt?.ego_version || '';
+  const egoDownloadUrl = flow?.ego_download_url || gflowExt?.download_url || 'https://lite.ego.app/';
+  const cliInstalled = Boolean(flow?.cli_installed || gflowExt?.gflow_cli_installed);
   const profiles = flow?.profiles || [];
+  const hasProfiles = profiles.length > 0;
   const totalCredits = flow?.total_credits;
+  const hasCredits = totalCredits != null && (hasProfiles || totalCredits > 0);
+  const hasAuthedProfiles = profiles.some((p) => p.authenticated || p.cookies_present);
 
-  const statusNode = !cliInstalled
-    ? statusPhrase('未安装', 'muted')
-    : (flow?.error
-      ? statusPhrase('需注意', 'warn')
-      : (profiles.some((p) => p.authenticated || p.cookies_present)
-        ? statusPhrase(`${profiles.length || 1} 账号就绪`, 'ok')
-        : statusPhrase('待登录', 'warn')));
+  const statusNode = flow?.error
+    ? statusPhrase('需注意', 'warn')
+    : (egoInstalled && hasAuthedProfiles
+      ? statusPhrase(`ego 就绪 · ${profiles.length} 账号`, 'ok')
+      : (egoInstalled && egoCookies
+        ? statusPhrase('ego 网页版就绪', 'ok')
+        : (egoInstalled
+          ? statusPhrase('待在 ego 登录', 'warn')
+          : (cliInstalled
+            ? statusPhrase('建议装 ego', 'warn')
+            : statusPhrase('未安装 ego', 'muted')))));
 
-  const cliText = cliInstalled
-    ? `gflow ${flow?.cli_version || gflowExt?.version || ''} · 默认 ${flow?.default_profile || '未指定'}`
-    : '未安装 Google Flow CLI';
+  const subHead = egoInstalled
+    ? `ego 网页版${egoVer ? ` ${egoVer}` : ''}${cliInstalled ? ` · gflow ${flow?.cli_version || ''}` : ' · flow.google.com'}`
+    : `未安装 ego lite${cliInstalled ? ` · gflow ${flow?.cli_version || ''}` : ''}`;
+
+  const heroValueNode = hasCredits
+    ? el('span', { className: 'hero-val' }, formatNumber(totalCredits))
+    : el('span', { className: 'hero-val is-text' }, egoInstalled ? 'ego 网页版' : '待装 ego');
+  const heroUnitText = hasCredits
+    ? 'Credits'
+    : (egoInstalled
+      ? (cliInstalled ? '点下方在 ego 打开 · 可绑 CLI 查积分' : '点下方在 ego 打开 · 可选装 CLI 查积分')
+      : '满血生图/拆层/Veo 推荐用 ego 网页版');
 
   const hero = el(
     'div',
     { className: 'hero-metric' },
-    el('span', { className: 'metric-label' }, '总可用积分'),
+    el('span', { className: 'metric-label' }, hasCredits ? '总可用积分' : '网页版 / 可用积分'),
+    el('div', { className: 'hero-value-line' }, heroValueNode, el('span', { className: 'hero-unit' }, heroUnitText)),
+  );
+
+  const subMetrics = el(
+    'div',
+    { className: 'sub-metrics' },
     el(
       'div',
-      { className: 'hero-value-line' },
-      el('span', { className: 'hero-val' }, totalCredits != null ? formatNumber(totalCredits) : '--'),
-      el('span', { className: 'hero-unit' }, totalCredits != null ? 'Credits' : '点右侧刷新积分'),
+      { className: 'sub-metric' },
+      el('span', { className: 'metric-label' }, 'ego lite 网页版'),
+      el('span', { className: 'sub-val' }, egoInstalled ? (egoCookies ? '已就绪' : '已安装') : '未安装'),
+      el(
+        'span',
+        { className: 'sub-hint' },
+        egoInstalled
+          ? (egoCookies ? '已检测到本地登录会话' : '点「在 ego 登录」登录 flow.google.com')
+          : '直接操作满血 Flow 网页版',
+      ),
+    ),
+    el(
+      'div',
+      { className: 'sub-metric' },
+      el('span', { className: 'metric-label' }, '积分查询 (gflow)'),
+      el('span', { className: 'sub-val' }, hasProfiles ? `${profiles.length} 账号已绑定` : (cliInstalled ? '待绑定账号' : '未安装')),
+      el(
+        'span',
+        { className: 'sub-hint' },
+        hasProfiles
+          ? `默认 ${flow?.default_profile || profiles[0]?.profile || ''}`
+          : (cliInstalled ? '绑定后显示多账号实时积分' : '可选安装，用于实时查积分'),
+      ),
+      cliInstalled && !hasProfiles
+        ? el(
+            'button',
+            {
+              className: 'inline-link-btn',
+              disabled: ctx.busy,
+              onclick: () => void ctx.bridge.launchLogin('gflow-cli', gflowExt?.login_url || 'https://flow.google.com/'),
+            },
+            '绑定 CLI 查积分',
+          )
+        : null,
     ),
   );
 
-  const listNode = el('div', { className: 'profile-list' });
-  if (profiles.length === 0) {
-    listNode.append(
-      el(
-        'div',
-        { className: 'profile-row' },
-        el('span', { className: 'profile-email' }, cliInstalled ? '尚未检测到已保存的 Flow 账号' : '安装 gflow 后可管理多账号积分'),
-        el('span', { className: 'profile-right muted' }, '--'),
-      ),
-    );
-  } else {
+  const detailBand = el('div', { className: 'detail-band' }, subMetrics);
+
+  if (profiles.length > 0) {
+    const listNode = el('div', { className: 'profile-list' });
     for (const p of profiles) {
       const label = p.email || p.profile;
       const rightText = typeof p.credits === 'number'
@@ -496,43 +546,54 @@ function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         ),
       );
     }
+    detailBand.append(listNode);
   }
 
-  const detailBand = el('div', { className: 'detail-band' }, listNode);
-
   const actions = el('div', { className: 'actions' });
-  actions.append(
-    el(
-      'button',
-      {
-        ...(!cliInstalled ? { className: 'primary' } : {}),
-        disabled: ctx.busy,
-        onclick: () => void ctx.bridge.startInstall('extension', 'gflow', 'Google Flow (gflow)'),
-      },
-      cliInstalled ? '下载/更新' : '下载安装',
-    ),
-    el(
-      'button',
-      {
-        disabled: ctx.busy,
-        onclick: () => void ctx.bridge.launchLogin('gflow', gflowExt?.login_url || 'https://flow.google.com/'),
-      },
-      '登录',
-    ),
-  );
-  if (cliInstalled) {
+  if (!egoInstalled) {
     actions.append(
       el(
         'button',
         {
-          disabled: ctx.busy || ctx.refreshingFlow,
-          onclick: () => void ctx.bridge.refreshAccounts('flow'),
+          className: 'primary',
+          disabled: ctx.busy,
+          onclick: () => ctx.bridge.openExternal(egoDownloadUrl),
         },
-        ctx.refreshingFlow ? el('span', { className: 'spin' }) : null,
-        ctx.refreshingFlow ? '读取积分中 (~20s)...' : '刷新积分',
+        '下载 ego',
+      ),
+    );
+  } else {
+    actions.append(
+      el(
+        'button',
+        {
+          disabled: ctx.busy,
+          onclick: () => void ctx.bridge.startInstall('extension', 'gflow', 'Google Flow (查积分 CLI)'),
+        },
+        cliInstalled ? '更新 CLI' : '装查积分 CLI',
       ),
     );
   }
+  actions.append(
+    el(
+      'button',
+      {
+        ...(egoInstalled && !egoCookies ? { className: 'primary' } : {}),
+        disabled: ctx.busy,
+        onclick: () => void ctx.bridge.launchLogin('gflow', gflowExt?.login_url || 'https://flow.google.com/'),
+      },
+      egoInstalled ? (egoCookies ? '在 ego 打开' : '在 ego 登录') : '网页登录',
+    ),
+    el(
+      'button',
+      {
+        disabled: ctx.busy || ctx.refreshingFlow,
+        onclick: () => void ctx.bridge.refreshAccounts('flow'),
+      },
+      ctx.refreshingFlow ? el('span', { className: 'spin' }) : null,
+      ctx.refreshingFlow ? (cliInstalled ? '读取积分中 (~20s)...' : '刷新中...') : (cliInstalled ? '刷新积分' : '刷新状态'),
+    ),
+  );
 
   return el(
     'section',
@@ -551,7 +612,7 @@ function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
             'div',
             { className: 'acct-titles' },
             el('span', { className: 'acct-name' }, 'Google Flow'),
-            el('span', { className: 'acct-sub', title: cliText }, cliText),
+            el('span', { className: 'acct-sub', title: subHead }, subHead),
           ),
         ),
         statusNode,
@@ -1059,9 +1120,13 @@ function renderCloudGuideSection(s: WorkbenchState, ctx: RenderContext, installB
   const colabCliReady = Boolean(l1Checks?.colab_cli && l1Checks?.rclone_cli);
   const colabAuthReady = Boolean(l1Checks?.colab_auth);
   const driveReady = Boolean(l1Checks?.rclone_remote);
+  const flow = s.accounts?.flow;
   const gflowExt = s.extensions.find((e) => e.id === 'gflow');
-  const gflowReady = Boolean(gflowExt?.runtime_ready);
-  const flowAuthReady = Boolean((s.accounts?.flow?.profiles || []).some((p) => p.authenticated));
+  const egoInstalled = Boolean(flow?.ego_installed || gflowExt?.ego_installed);
+  const egoCookies = Boolean(flow?.ego_cookies_present);
+  const egoDownloadUrl = flow?.ego_download_url || gflowExt?.download_url || 'https://lite.ego.app/';
+  const flowCliReady = Boolean(flow?.cli_installed || gflowExt?.gflow_cli_installed);
+  const flowAuthReady = Boolean((flow?.profiles || []).some((p) => p.authenticated));
   const libtvExt = s.extensions.find((e) => e.id === 'libtv');
   const libtvConfigured = Boolean(s.accounts?.libtv?.configured || libtvExt?.configured);
   const libtvAuthReady = Boolean((s.accounts?.libtv?.authenticated || libtvExt?.authenticated) && !s.accounts?.libtv?.expired);
@@ -1131,18 +1196,18 @@ function renderCloudGuideSection(s: WorkbenchState, ctx: RenderContext, installB
     el(
       'div',
       { className: 'guide-group' },
-      el('div', { className: 'guide-group-title' }, 'Google Flow AI 生图 / 生视频（可选）'),
+      el('div', { className: 'guide-group-title' }, 'Google Flow AI 生图 / 生视频（ego 网页版主力 + CLI 查积分）'),
       el(
         'div',
         { className: 'guide-step' },
         el(
           'div',
           { className: 'guide-step-main' },
-          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '1. 安装 Google Flow 扩展'), statusPhrase(gflowReady ? '已安装' : '未安装', gflowReady ? 'ok' : 'muted')),
-          el('p', { className: 'row-desc' }, '用于 Nano Banana 3 生图、透明拆层与 Veo/Omni 视频生成。'),
+          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '1. 下载安装 ego lite 网页版（主力通道）'), statusPhrase(egoInstalled ? '已安装' : '未安装', egoInstalled ? 'ok' : 'muted')),
+          el('p', { className: 'row-desc' }, '在 https://lite.ego.app/ 下载安装 ego lite；Agent 可通过 ego-browser 直接操控满血 Nano Banana 3 生图/拆层、分层 SVG、2K/4K 与 Veo/Omni 视频。'),
         ),
-        !gflowReady
-          ? el('button', { disabled: installBusy, onclick: () => void ctx.bridge.startInstall('extension', 'gflow', 'Google Flow') }, '一键安装')
+        !egoInstalled
+          ? el('button', { className: 'primary', disabled: installBusy, onclick: () => ctx.bridge.openExternal(egoDownloadUrl) }, '下载 ego')
           : null,
       ),
       el(
@@ -1151,15 +1216,28 @@ function renderCloudGuideSection(s: WorkbenchState, ctx: RenderContext, installB
         el(
           'div',
           { className: 'guide-step-main' },
-          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '2. 浏览器登录 Google Flow'), statusPhrase(flowAuthReady ? '已登录' : '待登录', flowAuthReady ? 'ok' : 'muted')),
-          el('p', { className: 'row-desc' }, '在终端打开 Chrome 完成 Google Flow 登录，登录态仅保存在本机。'),
+          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '2. 在 ego lite 中登录 Google Flow'), statusPhrase(egoCookies ? '已检测到会话' : (egoInstalled ? '待登录' : '待安装 ego'), egoCookies ? 'ok' : 'warn')),
+          el('p', { className: 'row-desc' }, '点击直接用 ego lite 打开 flow.google.com 登录（不是系统 Chrome）；或运行下方命令从 Chrome 一键导入现有登录态。'),
+          el('div', { className: 'cmd-row' }, el('code', { className: 'cmd-chip' }, 'ego-browser import --browser chrome'), copyCmdButton('ego-browser import --browser chrome')),
+        ),
+        el('button', { ...(egoInstalled && !egoCookies ? { className: 'primary' } : {}), disabled: installBusy, onclick: () => void ctx.bridge.launchLogin('gflow', 'https://flow.google.com/') }, '在 ego 打开 Flow'),
+      ),
+      el(
+        'div',
+        { className: 'guide-step' },
+        el(
+          'div',
+          { className: 'guide-step-main' },
+          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '3. 可选：安装 gflow CLI 实时查询多账号积分'), statusPhrase(flowAuthReady ? '已绑定' : (flowCliReady ? '已安装' : '未安装'), flowAuthReady ? 'ok' : (flowCliReady ? 'warn' : 'muted'))),
+          el('p', { className: 'row-desc' }, '保留用于 0 积分实时读取多账号可用积分，也可作为无头命令行批量生成的备选方案。'),
           el('div', { className: 'cmd-row' }, el('code', { className: 'cmd-chip' }, 'gflow auth login --browser chrome'), copyCmdButton('gflow auth login --browser chrome')),
         ),
         el(
           'div',
           { className: 'actions' },
-          el('button', { disabled: installBusy, onclick: () => void ctx.bridge.launchLogin('gflow', 'https://flow.google.com/') }, '跳转登录'),
-          el('button', { disabled: installBusy || ctx.refreshingFlow, onclick: () => void ctx.bridge.refreshAccounts('flow') }, ctx.refreshingFlow ? '刷新中...' : '刷新余额'),
+          el('button', { disabled: installBusy, onclick: () => void ctx.bridge.startInstall('extension', 'gflow', 'Google Flow (查积分 CLI)') }, flowCliReady ? '更新 CLI' : '安装 CLI'),
+          el('button', { disabled: installBusy, onclick: () => void ctx.bridge.launchLogin('gflow-cli', 'https://flow.google.com/') }, 'CLI 登录查积分'),
+          el('button', { disabled: installBusy || ctx.refreshingFlow, onclick: () => void ctx.bridge.refreshAccounts('flow') }, ctx.refreshingFlow ? '刷新中...' : '刷新积分'),
         ),
       ),
     ),
@@ -1392,33 +1470,69 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
       : statusPhrase(ext.runtime_ready || ext.configured ? '待配置' : '未安装', ext.runtime_ready || ext.configured ? 'warn' : 'muted');
 
     const btns = el('div', { className: 'actions' });
-    if (ext.runtime_ready || ext.installed || ext.configured) {
-      btns.append(el('button', { disabled: installBusy, onclick: () => void ctx.bridge.startInstall('extension', ext.id, ext.display_name) }, '下载/更新'));
-    } else {
+    if (ext.id === 'gflow') {
+      const egoOk = Boolean(ext.ego_installed || s.accounts?.flow?.ego_installed);
+      const cliOk = Boolean(ext.gflow_cli_installed || s.accounts?.flow?.cli_installed);
+      if (!egoOk) {
+        btns.append(
+          el(
+            'button',
+            {
+              className: 'primary',
+              disabled: installBusy,
+              onclick: () => ctx.bridge.openExternal(ext.download_url || s.accounts?.flow?.ego_download_url || 'https://lite.ego.app/'),
+            },
+            '下载 ego',
+          ),
+        );
+      }
       btns.append(
         el(
           'button',
           {
-            className: 'primary',
             disabled: installBusy || ext.supported_on_current_platform === false,
             onclick: () => void ctx.bridge.startInstall('extension', ext.id, ext.display_name),
           },
-          '下载安装',
+          cliOk ? '更新 CLI' : '装查积分 CLI',
         ),
-      );
-    }
-    const loginMeta = extLoginMap[ext.id];
-    if (loginMeta) {
-      btns.append(
         el(
           'button',
           {
             disabled: installBusy,
-            onclick: () => void ctx.bridge.launchLogin(loginMeta.provider, ext.login_url || loginMeta.url),
+            onclick: () => void ctx.bridge.launchLogin('gflow', ext.login_url || 'https://flow.google.com/'),
           },
-          '登录',
+          '在 ego 打开',
         ),
       );
+    } else {
+      if (ext.runtime_ready || ext.installed || ext.configured) {
+        btns.append(el('button', { disabled: installBusy, onclick: () => void ctx.bridge.startInstall('extension', ext.id, ext.display_name) }, '下载/更新'));
+      } else {
+        btns.append(
+          el(
+            'button',
+            {
+              className: 'primary',
+              disabled: installBusy || ext.supported_on_current_platform === false,
+              onclick: () => void ctx.bridge.startInstall('extension', ext.id, ext.display_name),
+            },
+            '下载安装',
+          ),
+        );
+      }
+      const loginMeta = extLoginMap[ext.id];
+      if (loginMeta) {
+        btns.append(
+          el(
+            'button',
+            {
+              disabled: installBusy,
+              onclick: () => void ctx.bridge.launchLogin(loginMeta.provider, ext.login_url || loginMeta.url),
+            },
+            '登录',
+          ),
+        );
+      }
     }
     if (ext.installed && ext.managed) {
       btns.append(el('button', { className: 'danger', disabled: installBusy, onclick: () => void ctx.bridge.uninstallExtension(ext.id, ext.display_name) }, '卸载'));

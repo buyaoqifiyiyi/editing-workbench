@@ -757,6 +757,76 @@ def discover_gflow_cli(explicit=None):
     return _discover_uv_cli('gflow', 'OPENEDIT_GFLOW_CLI', explicit=explicit)
 
 
+def discover_ego_browser_cli(explicit=None):
+    """Locate ego-browser CLI executable (explicit path, OPENEDIT_EGO_BROWSER, PATH, or ego local share)."""
+    for cand_val in (explicit, os.environ.get('OPENEDIT_EGO_BROWSER', '').strip() or None):
+        if cand_val:
+            cand = Path(os.path.expandvars(str(cand_val))).expanduser()
+            if cand.is_file():
+                return cand.resolve()
+
+    on_path = shutil.which('ego-browser')
+    if on_path:
+        cand = Path(on_path)
+        if cand.is_file():
+            return cand.resolve()
+
+    if os.name == 'nt':
+        candidates = (
+            Path.home() / '.local' / 'share' / 'ego' / 'active_version_dir' / 'ego-browser.exe',
+            Path.home() / '.local' / 'bin' / 'ego-browser.exe',
+        )
+    else:
+        candidates = (
+            Path.home() / '.local' / 'bin' / 'ego-browser',
+            Path.home() / '.local' / 'share' / 'ego' / 'active_version_dir' / 'ego-browser',
+            Path('/usr/local/bin/ego-browser'),
+        )
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
+def discover_ego_app_exe(explicit=None):
+    """Locate ego lite GUI browser binary or macOS .app bundle without launching it."""
+    for cand_val in (explicit, os.environ.get('OPENEDIT_EGO_EXE', '').strip() or None):
+        if cand_val:
+            cand = Path(os.path.expandvars(str(cand_val))).expanduser()
+            if cand.is_file() or (sys.platform == 'darwin' and cand.is_dir()):
+                return cand.resolve()
+
+    if os.name == 'nt':
+        local_app = Path(os.environ.get('LOCALAPPDATA') or (Path.home() / 'AppData' / 'Local'))
+        prog_files = Path(os.environ.get('ProgramFiles', r'C:\Program Files'))
+        prog_x86 = Path(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)'))
+        for cand in (
+            local_app / 'Citro Labs' / 'ego lite' / 'Application' / 'ego.exe',
+            prog_files / 'Citro Labs' / 'ego lite' / 'Application' / 'ego.exe',
+            prog_x86 / 'Citro Labs' / 'ego lite' / 'Application' / 'ego.exe',
+        ):
+            if cand.is_file():
+                return cand.resolve()
+        return None
+
+    if sys.platform == 'darwin':
+        for cand in (
+            Path('/Applications/ego lite.app'),
+            Path.home() / 'Applications' / 'ego lite.app',
+        ):
+            if cand.is_dir():
+                return cand.resolve()
+        return None
+
+    for name in ('ego-lite', 'ego'):
+        found = shutil.which(name)
+        if found:
+            cand = Path(found)
+            if cand.is_file():
+                return cand.resolve()
+    return None
+
+
 def discover_colab_cli(explicit=None):
     """Locate optional google-colab-cli executable (explicit path, OPENEDIT_COLAB_CLI, PATH, or uv tool bin)."""
     return _discover_uv_cli('colab', 'OPENEDIT_COLAB_CLI', explicit=explicit)

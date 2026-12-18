@@ -753,6 +753,32 @@ button.link-btn:hover:not(:disabled) .link-arrow {
   flex-direction: column;
 }
 
+.sub-metrics + .profile-list {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+button.inline-link-btn {
+  width: fit-content;
+  margin-top: 3px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+button.inline-link-btn:hover:not(:disabled) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--fg-1);
+}
+
 .profile-row {
   display: flex;
   align-items: center;
