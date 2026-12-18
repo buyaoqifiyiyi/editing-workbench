@@ -1,4 +1,4 @@
-"""AdaptiveDetector integration for media_prep / shot_search (PySceneDetect 0.7.3)."""
+"""AdaptiveDetector integration for media_prep / shot_search (PySceneDetect 0.7.4)."""
 from pathlib import Path
 import sys
 import tempfile

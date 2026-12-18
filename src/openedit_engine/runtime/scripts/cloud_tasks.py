@@ -128,7 +128,7 @@ CLOUD_TASK_CATALOG = {
     },
     'blender-render': {
         'cap_key': 'blender_render',
-        'default_model': 'blender-5.2.3-cycles-optix',
+        'default_model': 'blender-5.2.6-cycles-optix',
         'license': 'GPL-3.0 + CC0 HDRI',
         'commercial_safe': True,
         'min_vram_gb': 8,
@@ -3234,13 +3234,13 @@ def _run_blender_render(item, in_file, out_dir):
         subprocess.run(['apt-get', 'update', '-qq'], check=True)
         subprocess.run(['apt-get', 'install', '-y', '-qq', 'libxi6', 'libxrender1', 'libxxf86vm1', 'libxfixes3', 'libxkbcommon0', 'libsm6', 'libgl1', 'libegl1'], check=True)
 
-    blender_url = 'https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz'
-    blender_dir = Path('/content/oe_tools/blender-5.2.3')
+    blender_url = 'https://download.blender.org/release/Blender5.2/blender-5.2.6-linux-x64.tar.xz'
+    blender_dir = Path('/content/oe_tools/blender-5.2.6')
     blender_bin = blender_dir / 'blender'
     if not blender_bin.is_file():
-        tbz = Path('/tmp/blender-5.2.3-linux-x64.tar.xz')
+        tbz = Path('/tmp/blender-5.2.6-linux-x64.tar.xz')
         _model_cache.ensure_drive_file(
-            'linux-tools/blender-5.2.3-linux-x64.tar.xz', tbz,
+            'linux-tools/blender-5.2.6-linux-x64.tar.xz', tbz,
             lambda lp: subprocess.run(['curl', '-fL', '--retry', '3', '-o', str(lp), blender_url], check=True),
         )
         blender_dir.mkdir(parents=True, exist_ok=True)
@@ -3468,7 +3468,7 @@ with open(os.path.join(args.out_dir, "_bpy_meta.json"), "w", encoding="utf-8") a
         outputs = [out_vid.name, 'preview.png', 'render_meta.json']
     bmeta.update({'mode': mode, 'engine': engine, 'material_mode': material_mode})
     (out_dir / 'render_meta.json').write_text(json.dumps(bmeta, ensure_ascii=False, indent=2), encoding='utf-8')
-    return {'model_id': f"blender-5.2.3-{bmeta.get('cycles_device', engine).lower()}", 'preserved_materials': bmeta.get('preserved_materials'), 'outputs': outputs}
+    return {'model_id': f"blender-5.2.6-{bmeta.get('cycles_device', engine).lower()}", 'preserved_materials': bmeta.get('preserved_materials'), 'outputs': outputs}
 
 def _run_rife_vfi(item, in_file, out_dir):
     import numpy as np

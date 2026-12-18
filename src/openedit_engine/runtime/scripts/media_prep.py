@@ -443,7 +443,7 @@ def _load_pyscenedetect():
     else:
         local = Path(os.environ.get('LOCALAPPDATA') or Path.home())
         optional_root = local / 'OpenEditEngine' / 'optional'
-        candidates = [optional_root / 'pyscenedetect-0.7.3']
+        candidates = [optional_root / 'pyscenedetect-0.7.4']
         candidates += sorted(optional_root.glob('pyscenedetect-*'), reverse=True)
     for cand in candidates:
         if cand.is_dir():

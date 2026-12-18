@@ -14,7 +14,7 @@
       "template_dir": "plugins/extensions/gflow-workbench",
       "runtime_installer": "uv_tool",
       "package": "gflow-cli",
-      "pinned_version": "0.118.0",
+      "pinned_version": "0.119.0",
       "auth_hint": "先下载安装 ego lite（https://lite.ego.app/）并在 ego 中登录 flow.google.com（可用 ego-browser import --browser chrome 导入登录态）；如需在面板查看多账号积分，再安装 gflow CLI 并绑定登录。",
       "docs_url": "https://lite.ego.app/",
       "login_url": "https://flow.google.com/",

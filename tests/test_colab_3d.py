@@ -23,7 +23,7 @@ import runtime_paths  # noqa: E402
 class Colab3dTests(unittest.TestCase):
     def test_presets_and_pure_ascii_remote_scripts(self):
         presets = colab_3d.cmd_presets(None)
-        self.assertEqual(presets['blender_version'], '5.2.3')
+        self.assertEqual(presets['blender_version'], '5.2.6')
         self.assertIn('hunyuan3d_2mini', presets['shape_models'])
         self.assertIn('studio_small_09', presets['hdri_presets'])
         self.assertIn('studio_small_08', presets['hdri_presets'])
@@ -79,7 +79,7 @@ class Colab3dTests(unittest.TestCase):
         self.assertIn('Is Camera Ray', render_script)
         self.assertIn('compositing_node_group', render_script)
         self.assertIn('Fog Glow', render_script)
-        self.assertIn('blender-5.2.3-linux-x64.tar.xz', render_script)
+        self.assertIn('blender-5.2.6-linux-x64.tar.xz', render_script)
         self.assertIn('EL4CTEO/blender-skills.git', blend_skill_script)
         self.assertIn('prores_ks', blend_skill_script)
         self.assertIn('@@JSON@@', exec_script)

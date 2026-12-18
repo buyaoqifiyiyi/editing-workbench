@@ -42,8 +42,8 @@ SHAPE_MODELS = {
 
 HDRI_PRESETS = runtime_paths.HDRI_PRESETS
 
-BLENDER_VERSION = '5.2.3'
-BLENDER_URL = 'https://download.blender.org/release/Blender5.2/blender-5.2.3-linux-x64.tar.xz'
+BLENDER_VERSION = '5.2.6'
+BLENDER_URL = 'https://download.blender.org/release/Blender5.2/blender-5.2.6-linux-x64.tar.xz'
 BLENDER_SKILLS_REPO = 'https://github.com/EL4CTEO/blender-skills.git'
 BACKDROPS = ('dark', 'white', 'transparent')
 RENDER_MODES = ('preview', 'turntable', 'blend', 'custom')

@@ -172,7 +172,7 @@ CLOUD_CAPABILITIES = {
     },
     'blender_render': {
         'label': 'Blender 5.2 Cycles OptiX 云渲染',
-        'model_id': 'blender-5.2.3-cycles-optix',
+        'model_id': 'blender-5.2.6-cycles-optix',
         'min_vram_gb': 8,
         'min_profile': 't4-16g',
         'license': 'GPL-3.0 + CC0 HDRI',

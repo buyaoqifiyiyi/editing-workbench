@@ -145,7 +145,7 @@ class BootstrapTests(unittest.TestCase):
             # Pre-populate a small subset inside isolated temp dirs
             (tools_dir / 'models' / 'vad').mkdir(parents=True, exist_ok=True)
             (tools_dir / 'models' / 'vad' / 'silero_vad.onnx').write_bytes(b'vad-fixture')
-            opt_init = engine_dir / 'optional' / 'pyscenedetect-0.7.3' / 'scenedetect' / '__init__.py'
+            opt_init = engine_dir / 'optional' / 'pyscenedetect-0.7.4' / 'scenedetect' / '__init__.py'
             opt_init.parent.mkdir(parents=True, exist_ok=True)
             opt_init.write_text('# fixture', encoding='utf-8')
             sub_rep = bootstrap_tools.run_bootstrap(

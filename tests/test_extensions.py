@@ -249,17 +249,17 @@ class ExtensionsTests(unittest.TestCase):
     def test_pinned_addon_versions_and_repo_anchored_workbench_update(self):
         registry = extensions.load_registry()
         by_id = {item['id']: item for item in registry['extensions']}
-        self.assertEqual(by_id['gflow'].get('pinned_version'), '0.118.0')
+        self.assertEqual(by_id['gflow'].get('pinned_version'), '0.119.0')
         self.assertEqual(by_id['colab'].get('pinned_version'), '0.8.1')
 
         with patch('shutil.which', return_value='uv'), patch('subprocess.run') as mock_run:
             mock_run.return_value.returncode = 0
             mock_run.return_value.stdout = ''
             mock_run.return_value.stderr = ''
-            res = extensions._run_uv_tool_install('gflow-cli', {}, pinned_version='0.118.0')
+            res = extensions._run_uv_tool_install('gflow-cli', {}, pinned_version='0.119.0')
         self.assertTrue(res['installed'])
         cmd = mock_run.call_args.args[0]
-        self.assertEqual(cmd, ['uv', 'tool', 'install', '--force', 'gflow-cli==0.118.0'])
+        self.assertEqual(cmd, ['uv', 'tool', 'install', '--force', 'gflow-cli==0.119.0'])
 
         with tempfile.TemporaryDirectory(prefix='openedit-ext-upd-') as tmp:
             root = Path(tmp)
@@ -606,8 +606,8 @@ class ExtensionsTests(unittest.TestCase):
                 d = tools_dir / heavy
                 d.mkdir(parents=True)
                 (d / 'blob.bin').write_bytes(b'x' * 100)
-            (engine_dir / 'optional' / 'pyscenedetect-0.7.3').mkdir(parents=True)
-            (engine_dir / 'optional' / 'pyscenedetect-0.7.3' / 'mod.py').write_bytes(b'py')
+            (engine_dir / 'optional' / 'pyscenedetect-0.7.4').mkdir(parents=True)
+            (engine_dir / 'optional' / 'pyscenedetect-0.7.4' / 'mod.py').write_bytes(b'py')
             (engine_dir / 'config.env').write_text('OPENEDIT_COMPUTE_MODE=cloud_thin\n', encoding='utf-8')
 
             dry = extensions.purge_local_ai(tools_dir=tools_dir, engine_dir=engine_dir, dry_run=True)
@@ -619,7 +619,7 @@ class ExtensionsTests(unittest.TestCase):
             self.assertEqual(res['freed_bytes'], 505)
             for heavy in ('rife-ncnn-vulkan', 'models', 'vendors', 'venvs', 'deepfilternet', 'filmcraft-0.21.0'):
                 self.assertFalse((tools_dir / heavy).exists())
-            self.assertTrue((engine_dir / 'optional' / 'pyscenedetect-0.7.3').exists())
+            self.assertTrue((engine_dir / 'optional' / 'pyscenedetect-0.7.4').exists())
             self.assertTrue((tools_dir / 'filmcraft-0.21.1' / 'filmcraft-cli.exe').is_file())
             self.assertTrue((tools_dir / 'effectcraft-0.26.0' / 'effectcraft-cli.exe').is_file())
             self.assertTrue((tools_dir / 'rclone-v1' / 'rclone.exe').is_file())
@@ -628,7 +628,7 @@ class ExtensionsTests(unittest.TestCase):
 
             res_full = extensions.purge_local_ai(tools_dir=tools_dir, engine_dir=engine_dir, include_full=True, dry_run=False)
             self.assertEqual(res_full['status'], 'cleaned')
-            self.assertFalse((engine_dir / 'optional' / 'pyscenedetect-0.7.3').exists())
+            self.assertFalse((engine_dir / 'optional' / 'pyscenedetect-0.7.4').exists())
             self.assertFalse((tools_dir / 'hyperframes').exists())
 
     def test_recommend_setup_covers_all_hardware_tiers_and_list_state(self):

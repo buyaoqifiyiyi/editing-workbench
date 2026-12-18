@@ -60,7 +60,7 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 <a id="media-prep"></a>
 ## 媒体探测与 VFR 标准化
 
-- `inspect` 与 `reference` 基于 `ffprobe` / `ffmpeg`（已验证至 FFmpeg 9.0.2，使用现代 `-fps_mode vfr` 抽取参考帧与镜头切换候选）探测本地音视频与图片流参数、像素格式 Alpha 通道及 VFR 标志；对 `ProRes 4444`（`yuva444p12le`）带透明通道素材额外给出 **`alpha_overlay_warning`** 提示（提醒不可直接喂给 FFmpeg 8-bit `overlay` 滤镜，防直通亮度压暗）；`inspect` 支持 `--contact-sheet` 一键拼合批量缩略条带总览图，以及 `--analyze-framing` 复用 YuNet 人脸中心/头顶留白与**景别估计**（`shot_scale`: `ECU|CU|MCU|MS|WS`）、清晰度与构图美学综合分（`aesthetic_score`/`sharpness_score`）、三分法裁切推荐（`rule_of_thirds_crop`）、首尾冗余滞留修剪建议（`trim_suggestion`）、帧间硬切检测与底栏硬字幕扫雷；`reference` 同时支持显式 `--detector pyscenedetect`（基于已装 PySceneDetect 0.7.3 `ContentDetector` 提取 `scenes`/`cuts`）并在所有模式额外输出 **`editing_rhythm` 拉片节奏谱**（ASL 平均镜头时长、4 分段速率曲线、Oklab 主色三色板与景别序列）。
+- `inspect` 与 `reference` 基于 `ffprobe` / `ffmpeg`（已验证至 FFmpeg 9.0.2，使用现代 `-fps_mode vfr` 抽取参考帧与镜头切换候选）探测本地音视频与图片流参数、像素格式 Alpha 通道及 VFR 标志；对 `ProRes 4444`（`yuva444p12le`）带透明通道素材额外给出 **`alpha_overlay_warning`** 提示（提醒不可直接喂给 FFmpeg 8-bit `overlay` 滤镜，防直通亮度压暗）；`inspect` 支持 `--contact-sheet` 一键拼合批量缩略条带总览图，以及 `--analyze-framing` 复用 YuNet 人脸中心/头顶留白与**景别估计**（`shot_scale`: `ECU|CU|MCU|MS|WS`）、清晰度与构图美学综合分（`aesthetic_score`/`sharpness_score`）、三分法裁切推荐（`rule_of_thirds_crop`）、首尾冗余滞留修剪建议（`trim_suggestion`）、帧间硬切检测与底栏硬字幕扫雷；`reference` 同时支持显式 `--detector pyscenedetect`（基于已装 PySceneDetect 0.7.4 `ContentDetector` 提取 `scenes`/`cuts`）并在所有模式额外输出 **`editing_rhythm` 拉片节奏谱**（ASL 平均镜头时长、4 分段速率曲线、Oklab 主色三色板与景别序列）。
 - `normalize-media` 将手机录制的可变帧率（VFR）或 10-bit Hi10P 编码转为恒定帧率（CFR）8-bit H.264/AAC 或 ProRes；传入文件夹时自动进入**批量模式**，跳过已合规的 8-bit CFR 素材，仅转换 VFR/Hi10P 异常文件并输出可直接用于 `migrate --map` 的 `path_map` 与 `prepare-report.json`（加 `--force` 强制重编全部文件）。
 - **素材来源核查（`.provenance.json`）**：构建前优先于落盘目录强制检查同目录 sidecar `*.provenance.json`，核对 `license_verification == "agent_review_recorded"`、`review_note` 与实测 `sha256`，校验不通过立即中止生成，并在成果目录写出 `素材来源.md` 与 `素材来源.json`。
 
@@ -219,7 +219,7 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 <a id="colab-3d"></a>
 ## Google Colab 云端图生 3D 与棚拍 HDRI 渲染（colab-3d，可选）
 
-- 通过 `openedit colab-3d`（`shape`/`render`/`exec`，MCP `start_job(operation="colab-3d", ...)`）调用本机已授权的 **`google-colab-cli`**，完成“单主体参考图 → 1:1 几何外壳（`Hunyuan3D-2mini` `.glb`）→ Blender 5.2.3 LTS Cycles/EEVEE + Poly Haven CC0 棚拍柔光 HDRI 光追渲染（`preview` / `turntable` / `blend` / `custom`，支持 `--backdrop transparent` 直出 ProRes 4444 `.mov`）以及云端按需运行 `EL4CTEO/blender-skills`（`exec`）”闭环。
+- 通过 `openedit colab-3d`（`shape`/`render`/`exec`，MCP `start_job(operation="colab-3d", ...)`）调用本机已授权的 **`google-colab-cli`**，完成“单主体参考图 → 1:1 几何外壳（`Hunyuan3D-2mini` `.glb`）→ Blender 5.2.6 LTS Cycles/EEVEE + Poly Haven CC0 棚拍柔光 HDRI 光追渲染（`preview` / `turntable` / `blend` / `custom`，支持 `--backdrop transparent` 直出 ProRes 4444 `.mov`）以及云端按需运行 `EL4CTEO/blender-skills`（`exec`）”闭环。
 - **内置一致性与防漏费守卫**：自动绕开 Colab Python 3.13 的 `hf-xet` 下载死锁并 `--no-deps` 锁死兼容依赖与重启内核；使用 `Is Camera Ray` 隔离开相机背板与 360° 棚拍 HDRI 反射、`max_span` 归一化与 `Smooth(0.50, 18)` 消阶梯；全部临时会话在 `finally` 中强制执行 `colab stop` 并写入 `.provenance.json`，视频自动严格解码与可选 `--normalize`。详见 [Google Colab 云端 3D 渲染指南](colab-3d.md)。
 
 <a id="blender-3d"></a>

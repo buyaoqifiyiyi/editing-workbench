@@ -99,7 +99,7 @@ def check(root):
     ))
     assert dry_shape['status'] == 'dry_run' and dry_shape['gpu'] == 'L4'
     assert dry_render['status'] == 'dry_run' and dry_render['format'] == 'mp4'
-    assert dry_blend['status'] == 'dry_run' and dry_blend['format'] == 'mov' and dry_blend['blender_version'] == '5.2.3'
+    assert dry_blend['status'] == 'dry_run' and dry_blend['format'] == 'mov' and dry_blend['blender_version'] == '5.2.6'
     assert dry_exec['status'] == 'dry_run' and dry_exec['skill'] == 'blender-core' and dry_exec['planned_output'].endswith('.blend')
     checks.append('dry-run resolves shape, render (mp4/mov/blend), and exec defaults')
 

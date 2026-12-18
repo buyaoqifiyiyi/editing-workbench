@@ -202,10 +202,10 @@ def _observe(name, timeout):
     if name == 'cloud_blender':
         tags = guard._github_json('blender/blender', 'tags?per_page=15', timeout=timeout)
         vers = [str(t.get('name') or '').lstrip('vV') for t in tags if re.match(r'^v?5\.2\.\d+$', str(t.get('name') or ''))]
-        latest_ver = max(set(vers), key=lambda v: tuple(map(int, v.split('.')))) if vers else '5.2.3'
+        latest_ver = max(set(vers), key=lambda v: tuple(map(int, v.split('.')))) if vers else '5.2.6'
         return (
             {'revision': latest_ver, 'source': f'https://github.com/blender/blender/releases/tag/v{latest_ver}'},
-            {'pinned_cloud_version': '5.2.3', 'matches_pinned': latest_ver == '5.2.3'},
+            {'pinned_cloud_version': '5.2.6', 'matches_pinned': latest_ver == '5.2.6'},
         )
     if name == 'ffmpeg':
         url = 'https://ffmpeg.org/download.html'

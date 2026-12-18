@@ -182,7 +182,7 @@ def check(root):
             },
         },
     }
-    assert len(hyperframes_backend.list_recipes()) == 14
+    assert len(hyperframes_backend.list_recipes()) == 16
     for name, sp in specs.items():
         validated = hyperframes_backend.validate_overlay_spec(dict(sp), label=name)
         files = hyperframes_backend._build_recipe_files(
