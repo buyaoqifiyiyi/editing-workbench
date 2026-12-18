@@ -436,8 +436,10 @@ def create_server(state_dir=None, *, check_releases=True):
         cloud_drive_dir: str | None = None,
         commercial_only: StrictBool | None = None,
         models_cache: Literal['auto', 'hf_only', 'drive_only', 'refresh'] | None = None,
+        ego_ai_site: str | None = None,
+        ego_custom_sites: list[str] | None = None,
     ) -> dict[str, Any]:
-        """App-only tool: save proxy, HF mirror, and thin-client cloud settings to config.env."""
+        """App-only tool: save proxy, HF mirror, thin-client cloud, and ego web AI site settings to config.env."""
         try:
             _invalidate_state_cache()
             return await asyncio.to_thread(
@@ -449,6 +451,8 @@ def create_server(state_dir=None, *, check_releases=True):
                 cloud_drive_dir=cloud_drive_dir,
                 commercial_only=None if commercial_only is None else bool(commercial_only),
                 models_cache=models_cache,
+                ego_ai_site=ego_ai_site,
+                ego_custom_sites=ego_custom_sites,
             )
         except (ValueError, OSError) as exc:
             return {'status': 'failed', 'error': str(exc)}

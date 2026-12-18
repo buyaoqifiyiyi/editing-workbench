@@ -17,6 +17,15 @@
 <a id="第-1-阶段按片型选生镜轨母版锁相与预算门禁"></a>
 ### 第 1 阶段：按片型选生镜轨、资产确认与预算门禁
 
+#### 通用 `ego` 网页 AI 接管协议（不限平台，即梦 / 可灵 / 海螺 / Vidu / Runway / Flow / 自定义站点）
+
+当用户不使用 Google Flow，或在任意第三方 AI 生图/生视频网站使用会员账号时，Agent 通过 `ego-browser`（`ego lite`）按以下协议统一接管：
+
+1. **接管入口发现顺序**：① 若用户在对话中说明已在 `ego` 登录某网站或要求接管当前网页，先查 `ego-browser tab list` 直接附着到对应已登录标签页（或打开用户指定网址）；② 否则读取引擎 `config.env` 中用户在面板选定的常用站点 `OPENEDIT_EGO_AI_SITE`；③ 都未指定时再走默认 Google Flow / `LibTV`。
+2. **现场探测 + 分平台编译提示词**：一律通过 `ego-browser` 读取实时页面 `snapshot` 操作网页（严禁写死易失效的固定 DOM 脚本）；填写提示词前，先按目标站点模型家族（`Veo` / `Seedance` / `Kling` / `Hailuo` / `Vidu` / `Runway` / 通用自然语言）经 `openedit prompt-craft lint` 洗净负向词与禁词再提交。
+3. **人机交接与点数确认**：遇到账号登录、扫码、验证码或充值付款，立即通过 `handOff()` 交用户在 `ego` 窗口点完后再继续接管；大批量生成前先在页面核对扣费说明再提交。
+4. **回流统一进剪辑轨**：网页下载的生成素材统一落入当前项目目录，先经 `openedit normalize-media`（转为 30fps 8-bit `yuv420p` CFR）并做关键帧防穿帮核查，再进入 `FilmCraft` / `EffectCraft` 编排合成。
+
 0. **先路由范式再出图（严禁拿短剧锁帧法硬套产品片）**：开工先调 [AIGC 全片型工作流](../references/aigc-production-workflows.md) 与 `openedit prompt-craft route --genre <片型>` 定轨：
    - **连续叙事轨（短剧 / 漫剧 `continuity_first`）**：建 `cast-bible.json` 绑独立 `ref_*.jpg`（含群演兵种与时代服装转译），同场走尾帧接力（`I2V`）+ `openedit gflow lint --genre short_drama`；白模动作预演用 `openedit whitebox`。
    - **商业感官轨（美妆/食品/汽车 `motion_first` & 3C/奢品 `hybrid_precision`）**：**严禁每段先画分镜首帧再跑 `I2V`**（防死板）；流体/空镜走纯 **`T2V`**，产品交互/模特涂抹走资产 **`R2V`**（Flow `Ingredients`/Seedance `@Image`/HappyWan `reference`，图管外观文管运镜），仅密字包装特写与片尾 Hero 用 2K 母版+`I2V`/3D 或后段 `sam2`+`tracking` 回贴；过 `prompt-craft lint` 防 `Stiff I2V overlock`。

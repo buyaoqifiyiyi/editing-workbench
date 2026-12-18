@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.5.6（2026-12-18）
+
+- **新增通用 `ego` 网页 AI 接管栏与标准接管协议（支持即梦 / 可灵 / 海螺 / Vidu / Runway / Flow 及任意自定义网站）**：
+  - 主面板在三张云端卡片下方新增紧凑的 **「`ego` 网页 AI 接管」** 横条：预置 Google Flow、即梦 AI、可灵 AI、海螺 AI、Vidu、Runway 快捷入口，同时支持输入并保存任意 `https://` 生图/生视频网站（持久化到 `config.env` 的 `OPENEDIT_EGO_AI_SITE` 与 `OPENEDIT_EGO_CUSTOM_SITES`，Sidecar 新增 `POST /api/ego/open` 与 CLI `open-ego`），点击即直接用 `ego lite` 浏览器打开登录。
+  - 在制片指南与核心 `editing-workbench` Skill 补充通用 `ego` 网页 AI 接管协议：用户在任意网页登好后，Agent 可通过 `ego-browser` 直接认领已打开的标签页或首选站点，按目标平台模型家族编译并清洗提示词、现场 `snapshot` 操控、登录/验证码/付款 `handOff()` 交用户点按，下载素材统一经 `openedit normalize-media` 与防穿帮质检进入剪辑工程。
+
 ## 1.5.5（2026-12-18）
 
 - **Google Flow 切换为 `ego lite` 网页版为主 + 保留 `gflow CLI` 多账号积分查询**：

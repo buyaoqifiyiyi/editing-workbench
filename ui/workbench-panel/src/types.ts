@@ -204,6 +204,26 @@ export interface SettingsUpdate {
   cloud_drive_dir?: string;
   commercial_only?: boolean;
   models_cache?: ModelsCacheMode;
+  ego_ai_site?: string;
+  ego_custom_sites?: string[];
+}
+
+export interface EgoSitePreset {
+  id: string;
+  name: string;
+  url: string;
+  hint?: string;
+}
+
+export interface EgoWebState {
+  installed: boolean;
+  cli_installed?: boolean;
+  version?: string | null;
+  cookies_present?: boolean;
+  download_url?: string;
+  preferred_url?: string;
+  presets?: EgoSitePreset[];
+  custom_sites?: string[];
 }
 
 export interface CompanionWorkbenchItem {
@@ -272,6 +292,7 @@ export interface WorkbenchState {
     } | null;
   };
   accounts?: AccountsState;
+  ego_web?: EgoWebState;
   settings: SettingsUpdate;
 }
 
@@ -293,6 +314,7 @@ export interface WorkbenchHostBridge {
   verifyVersions: () => Promise<void>;
   runWorkbenchUpdate: () => Promise<void>;
   openExternal: (url: string) => void;
+  openInEgo: (url: string) => Promise<void>;
   launchLogin: (provider: LoginProvider, fallbackUrl: string) => Promise<void>;
   startPersistentCloud: () => Promise<void>;
   stopAllCloud: () => Promise<void>;

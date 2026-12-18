@@ -265,6 +265,11 @@ async function saveSettings(opts: SettingsUpdate, closeDrawer = false) {
           ...(opts.cloud_profile ? { profile: opts.cloud_profile } : {}),
         },
       } : undefined,
+      ego_web: state.ego_web ? {
+        ...state.ego_web,
+        ...(opts.ego_ai_site !== undefined ? { preferred_url: opts.ego_ai_site } : {}),
+        ...(Array.isArray(opts.ego_custom_sites) ? { custom_sites: opts.ego_custom_sites } : {}),
+      } : undefined,
     };
     saveCachedState(state);
   }
@@ -555,6 +560,23 @@ function openExternal(url: string) {
     });
 }
 
+async function openInEgo(url: string) {
+  notice = '';
+  draw();
+  try {
+    const data = await apiPost('/api/ego/open', { url });
+    if (typeof data?.message === 'string' && data.message.trim()) {
+      notice = data.message.trim();
+      draw();
+    }
+    if (data?.status === 'failed' || data?.status === 'rejected') {
+      openExternal(url);
+    }
+  } catch {
+    openExternal(url);
+  }
+}
+
 async function launchLogin(provider: LoginProvider, fallbackUrl: string) {
   notice = '';
   draw();
@@ -583,6 +605,7 @@ const bridge: WorkbenchHostBridge = {
   verifyVersions,
   runWorkbenchUpdate,
   openExternal,
+  openInEgo,
   launchLogin,
   startPersistentCloud,
   stopAllCloud,

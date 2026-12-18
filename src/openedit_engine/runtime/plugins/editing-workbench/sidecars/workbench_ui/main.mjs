@@ -190,7 +190,15 @@ function patchSettingsIntoCache(data, savedSettings) {
       cachedState.accounts.colab.compute_mode = savedSettings.compute_mode;
     }
     if (cachedState.accounts?.colab && savedSettings.cloud_profile) {
-      cachedState.accounts.colab.profile = savedState.cloud_profile;
+      cachedState.accounts.colab.profile = savedSettings.cloud_profile;
+    }
+    if (cachedState.ego_web) {
+      if ('ego_ai_site' in savedSettings) {
+        cachedState.ego_web.preferred_url = savedSettings.ego_ai_site || '';
+      }
+      if (Array.isArray(savedSettings.ego_custom_sites)) {
+        cachedState.ego_web.custom_sites = savedSettings.ego_custom_sites;
+      }
     }
   } else if (data && typeof data === 'object') {
     cachedState.settings = { ...(cachedState.settings || {}), ...data };
@@ -267,6 +275,24 @@ app.api('/api/open-url', (data) => {
   );
   child.unref();
   return { status: 'launched', url: parsed.href };
+}, 'POST');
+
+app.api('/api/ego/open', async (data) => {
+  const raw = typeof data?.url === 'string' ? data.url.trim() : '';
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return { status: 'rejected', error: 'Invalid URL' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { status: 'rejected', error: 'Only https:// URLs are allowed' };
+  }
+  try {
+    return await runExtensionsCli(['open-ego', '--url', parsed.href], 15000);
+  } catch (err) {
+    return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+  }
 }, 'POST');
 
 app.api('/api/auth/login', async (data) => {
@@ -365,6 +391,14 @@ app.api('/api/settings', async (data) => {
   }
   if (typeof data?.models_cache === 'string' && ['auto', 'hf_only', 'drive_only', 'refresh'].includes(data.models_cache)) {
     args.push('--models-cache', data.models_cache);
+  }
+  if (typeof data?.ego_ai_site === 'string') {
+    args.push('--ego-ai-site', data.ego_ai_site.trim());
+  }
+  if (Array.isArray(data?.ego_custom_sites)) {
+    args.push('--ego-custom-sites', data.ego_custom_sites.map((item) => String(item || '').trim()).filter(Boolean).join(','));
+  } else if (typeof data?.ego_custom_sites === 'string') {
+    args.push('--ego-custom-sites', data.ego_custom_sites.trim());
   }
   try {
     const saved = await runExtensionsCli(args, 15000);

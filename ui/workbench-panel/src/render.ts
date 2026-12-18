@@ -2,9 +2,11 @@ import type {
   ActiveTab,
   CloudProfile,
   ComputeMode,
+  EgoSitePreset,
   JobView,
   LoginProvider,
   ModelsCacheMode,
+  SettingsUpdate,
   UpdateFeedback,
   WorkbenchHostBridge,
   WorkbenchState,
@@ -775,6 +777,204 @@ function shortBackendVer(name: string, ver: string | null | undefined): string {
   return cleanVer ? `${shortName} ${cleanVer}` : shortName;
 }
 
+function siteDisplayLabel(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.hostname.replace(/^(www|app)\./i, '') || rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
+
+function sameSiteUrl(a: string | undefined | null, b: string | undefined | null): boolean {
+  const norm = (val: string | undefined | null) => String(val || '').trim().replace(/\/+$/, '').toLowerCase();
+  const na = norm(a);
+  const nb = norm(b);
+  return Boolean(na && nb && na === nb);
+}
+
+function renderEgoTakeoverStrip(s: WorkbenchState, ctx: RenderContext): HTMLElement {
+  const egoWeb = s.ego_web;
+  const egoInstalled = Boolean(egoWeb?.installed || s.accounts?.flow?.ego_installed);
+  const egoVer = egoWeb?.version || s.accounts?.flow?.ego_version || '';
+  const downloadUrl = egoWeb?.download_url || s.accounts?.flow?.ego_download_url || 'https://lite.ego.app/';
+  const preferredUrl = egoWeb?.preferred_url || s.settings?.ego_ai_site || '';
+  const presets: EgoSitePreset[] = egoWeb?.presets?.length
+    ? egoWeb.presets
+    : [
+        { id: 'flow', name: 'Google Flow', url: 'https://flow.google.com/', hint: 'Nano Banana 3 · Veo / Omni' },
+        { id: 'jimeng', name: '即梦 AI', url: 'https://jimeng.jianying.com/', hint: 'Seedream · Seedance' },
+        { id: 'kling', name: '可灵 AI', url: 'https://klingai.com/', hint: 'Kling 视频与动效' },
+        { id: 'hailuo', name: '海螺 AI', url: 'https://hailuoai.com/', hint: 'MiniMax 海螺视频' },
+        { id: 'vidu', name: 'Vidu', url: 'https://www.vidu.cn/', hint: '多主体一致视频' },
+        { id: 'runway', name: 'Runway', url: 'https://app.runwayml.com/', hint: 'Gen-4.5 · Aleph' },
+      ];
+  const customSites = egoWeb?.custom_sites || s.settings?.ego_custom_sites || [];
+
+  const statusNode = egoInstalled
+    ? statusPhrase(`ego lite${egoVer ? ` ${egoVer}` : ''} 就绪`, 'ok')
+    : statusPhrase('未安装 ego', 'warn');
+
+  const headRight = !egoInstalled
+    ? el(
+        'button',
+        {
+          className: 'primary',
+          disabled: ctx.busy,
+          onclick: () => ctx.bridge.openExternal(downloadUrl),
+        },
+        '下载 ego',
+      )
+    : copyCmdButton('ego-browser import --browser chrome', '复制 Chrome 导入命令');
+
+  const headRow = el(
+    'div',
+    { className: 'ego-strip-head' },
+    el(
+      'div',
+      { className: 'ego-strip-title-wrap' },
+      el('div', { className: 'row-title-line' }, el('span', { className: 'ego-strip-title' }, 'ego 网页 AI 接管'), statusNode),
+      el('span', { className: 'ego-strip-desc' }, '不用 Flow 也没关系：在 ego 登录任意生图/生视频网站后告诉我，即可直接接管操作'),
+    ),
+    el('div', { className: 'actions' }, headRight),
+  );
+
+  const sitesRow = el('div', { className: 'ego-sites-row' });
+  for (const item of presets) {
+    const active = sameSiteUrl(preferredUrl, item.url);
+    sitesRow.append(
+      el(
+        'button',
+        {
+          className: `site-chip${active ? ' active' : ''}`,
+          disabled: ctx.busy || ctx.savingSettings,
+          title: `${item.url}${item.hint ? ` · ${item.hint}` : ''}`,
+          onclick: () => {
+            void (async () => {
+              if (!active) {
+                await ctx.bridge.saveSettings({ ego_ai_site: item.url });
+              }
+              await ctx.bridge.openInEgo(item.url);
+            })();
+          },
+        },
+        el('span', null, item.name),
+        active ? el('span', { className: 'site-chip-tag' }, '默认') : null,
+      ),
+    );
+  }
+
+  for (const url of customSites) {
+    const active = sameSiteUrl(preferredUrl, url);
+    sitesRow.append(
+      el(
+        'div',
+        { className: `site-chip-wrap${active ? ' active' : ''}` },
+        el(
+          'button',
+          {
+            className: `site-chip${active ? ' active' : ''}`,
+            disabled: ctx.busy || ctx.savingSettings,
+            title: url,
+            onclick: () => {
+              void (async () => {
+                if (!active) {
+                  await ctx.bridge.saveSettings({ ego_ai_site: url });
+                }
+                await ctx.bridge.openInEgo(url);
+              })();
+            },
+          },
+          el('span', null, siteDisplayLabel(url)),
+          active ? el('span', { className: 'site-chip-tag' }, '默认') : null,
+        ),
+        el(
+          'button',
+          {
+            className: 'site-chip-del',
+            title: `移除 ${url}`,
+            'aria-label': `移除 ${url}`,
+            disabled: ctx.busy || ctx.savingSettings,
+            onclick: () => {
+              const nextCustoms = customSites.filter((u) => !sameSiteUrl(u, url));
+              const patch: SettingsUpdate = { ego_custom_sites: nextCustoms };
+              if (sameSiteUrl(preferredUrl, url)) {
+                patch.ego_ai_site = '';
+              }
+              void ctx.bridge.saveSettings(patch);
+            },
+          },
+          '×',
+        ),
+      ),
+    );
+  }
+
+  const customError = el('span', { className: 'ego-custom-error' });
+  const customInput = el('input', {
+    type: 'text',
+    className: 'ego-custom-input',
+    placeholder: '输入其他生图/生视频网站（如 https://www.midjourney.com/ 或 lovart.ai），回车用 ego 打开并记住',
+    disabled: ctx.busy || ctx.savingSettings,
+  }) as HTMLInputElement;
+
+  const submitCustom = () => {
+    const raw = customInput.value.trim();
+    if (!raw) return;
+    const cand = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    let parsed: URL;
+    try {
+      parsed = new URL(cand);
+    } catch {
+      customError.textContent = '请输入合法的网站域名或 https:// 网址';
+      return;
+    }
+    if (parsed.protocol !== 'https:' || !parsed.hostname) {
+      customError.textContent = '为保障浏览器安全，仅支持 https:// 网址';
+      return;
+    }
+    const normalized = parsed.href;
+    if (/[\s,"'`;]/.test(normalized)) {
+      customError.textContent = '网址中不能包含空格、逗号或引号';
+      return;
+    }
+    customError.textContent = '';
+    customInput.value = '';
+    const existsInPresets = presets.some((p) => sameSiteUrl(p.url, normalized));
+    const existsInCustom = customSites.some((u) => sameSiteUrl(u, normalized));
+    const nextCustoms = (existsInPresets || existsInCustom)
+      ? customSites
+      : [...customSites, normalized].slice(-12);
+    void (async () => {
+      await ctx.bridge.saveSettings({ ego_ai_site: normalized, ego_custom_sites: nextCustoms });
+      await ctx.bridge.openInEgo(normalized);
+    })();
+  };
+
+  customInput.onkeydown = (ev: KeyboardEvent) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      submitCustom();
+    }
+  };
+
+  const customForm = el(
+    'div',
+    { className: 'ego-custom-form' },
+    customInput,
+    el(
+      'button',
+      {
+        disabled: ctx.busy || ctx.savingSettings,
+        onclick: submitCustom,
+      },
+      '用 ego 打开并记住',
+    ),
+  );
+
+  return el('section', { className: 'ego-strip' }, headRow, sitesRow, customForm, customError);
+}
+
 function renderSummaryStrip(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   const backends = s.core?.backends || [];
   const installedCount = backends.filter((b) => b.installed).length;
@@ -1081,13 +1281,13 @@ function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTML
   );
 }
 
-function copyCmdButton(cmd: string): HTMLButtonElement {
-  const btn = el('button', { className: 'copy-cmd-btn' }, '复制命令') as HTMLButtonElement;
+function copyCmdButton(cmd: string, label = '复制命令'): HTMLButtonElement {
+  const btn = el('button', { className: 'copy-cmd-btn' }, label) as HTMLButtonElement;
   btn.onclick = () => {
     const markCopied = () => {
       btn.textContent = '已复制 ✓';
       window.setTimeout(() => {
-        btn.textContent = '复制命令';
+        btn.textContent = label;
       }, 1800);
     };
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -1829,6 +2029,7 @@ export function renderWorkbench(root: HTMLElement, ctx: RenderContext): void {
     shell.append(
       renderModeStrip(s, ctx),
       el('div', { className: 'accounts-grid' }, renderColabCard(s, ctx), renderFlowCard(s, ctx), renderLibtvCard(s, ctx)),
+      renderEgoTakeoverStrip(s, ctx),
       renderSummaryStrip(s, ctx),
     );
   }

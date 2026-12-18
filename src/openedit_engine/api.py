@@ -1621,6 +1621,13 @@ OPERATION_SCHEMAS = {
                 'cloud_drive_dir': _str_param('--cloud-drive-dir'),
                 'commercial_only': _str_param('--commercial-only', choices=('true', 'false')),
                 'models_cache': _str_param('--models-cache', choices=('auto', 'hf_only', 'drive_only', 'refresh')),
+                'ego_ai_site': _str_param('--ego-ai-site'),
+                'ego_custom_sites': _str_param('--ego-custom-sites'),
+            },
+            'open-ego': {
+                'url': _str_param('--url', required=True),
+                'tools_dir': _str_param('--tools-dir'),
+                'engine_dir': _str_param('--engine-dir'),
             },
             'purge-local-ai': {
                 'tools_dir': _str_param('--tools-dir'),

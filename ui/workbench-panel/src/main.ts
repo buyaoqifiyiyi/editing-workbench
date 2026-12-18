@@ -276,6 +276,11 @@ async function saveSettings(opts: SettingsUpdate, closeDrawer = false) {
           ...(opts.cloud_profile ? { profile: opts.cloud_profile } : {}),
         },
       } : undefined,
+      ego_web: state.ego_web ? {
+        ...state.ego_web,
+        ...(opts.ego_ai_site !== undefined ? { preferred_url: opts.ego_ai_site } : {}),
+        ...(Array.isArray(opts.ego_custom_sites) ? { custom_sites: opts.ego_custom_sites } : {}),
+      } : undefined,
     };
     saveCachedState(state);
   }
@@ -593,6 +598,12 @@ function openExternal(url: string) {
   }
 }
 
+async function openInEgo(url: string) {
+  openExternal(url);
+  notice = `已尝试打开 ${url}；请在 ego lite 中打开并登录，登录完告诉 Agent“已登录，接管即可”。`;
+  draw();
+}
+
 async function launchLogin(provider: LoginProvider, fallbackUrl: string) {
   const hints: Record<LoginProvider, string> = {
     colab: '已在浏览器打开 Google Colab，完成登录后可点击「刷新余额」（本机 CLI 首次授权可在终端运行 colab usage）。',
@@ -616,6 +627,7 @@ const bridge: WorkbenchHostBridge = {
   verifyVersions,
   runWorkbenchUpdate,
   openExternal,
+  openInEgo,
   launchLogin,
   startPersistentCloud,
   stopAllCloud,

@@ -56,6 +56,8 @@ _SETTING_KEYS = (
     'OPENEDIT_CLOUD_RCLONE_REMOTE',
     'OPENEDIT_CLOUD_COMMERCIAL_ONLY',
     'OPENEDIT_CLOUD_MODELS_CACHE',
+    'OPENEDIT_EGO_AI_SITE',
+    'OPENEDIT_EGO_CUSTOM_SITES',
 )
 _HF_MIRROR_URL = 'https://hf-mirror.com'
 LIBTV_MCP_URL = 'https://mcp.liblib.tv/mcp'
@@ -64,6 +66,14 @@ LIBTV_WEB_URL = 'https://www.liblib.tv/'
 COLAB_WEB_URL = 'https://colab.research.google.com/'
 FLOW_WEB_URL = 'https://flow.google.com/'
 EGO_DOWNLOAD_URL = 'https://lite.ego.app/'
+EGO_AI_SITE_PRESETS = (
+    {'id': 'flow', 'name': 'Google Flow', 'url': 'https://flow.google.com/', 'hint': 'Nano Banana 3 · Veo / Omni'},
+    {'id': 'jimeng', 'name': '即梦 AI', 'url': 'https://jimeng.jianying.com/', 'hint': 'Seedream · Seedance'},
+    {'id': 'kling', 'name': '可灵 AI', 'url': 'https://klingai.com/', 'hint': 'Kling 视频与动效'},
+    {'id': 'hailuo', 'name': '海螺 AI', 'url': 'https://hailuoai.com/', 'hint': 'MiniMax 海螺视频'},
+    {'id': 'vidu', 'name': 'Vidu', 'url': 'https://www.vidu.cn/', 'hint': '多主体一致视频'},
+    {'id': 'runway', 'name': 'Runway', 'url': 'https://app.runwayml.com/', 'hint': 'Gen-4.5 · Aleph'},
+)
 
 TIER_SPECS = (
     {
@@ -214,6 +224,11 @@ def read_settings(engine_dir=None):
     models_cache = (values.get('OPENEDIT_CLOUD_MODELS_CACHE') or 'auto').strip().lower()
     if models_cache not in cloud_runtime.MODELS_CACHE_MODES:
         models_cache = 'auto'
+    try:
+        ego_ai_site = _validate_https_url(values.get('OPENEDIT_EGO_AI_SITE') or '', 'OPENEDIT_EGO_AI_SITE')
+    except ValueError:
+        ego_ai_site = ''
+    ego_custom_sites = _parse_custom_sites(values.get('OPENEDIT_EGO_CUSTOM_SITES') or '', strict=False)
     return {
         'config_env_path': str(cfg_path),
         'proxy': proxy,
@@ -225,7 +240,48 @@ def read_settings(engine_dir=None):
         'cloud_rclone_remote': (values.get('OPENEDIT_CLOUD_RCLONE_REMOTE') or 'gdrive').strip() or 'gdrive',
         'commercial_only': commercial_only,
         'models_cache': models_cache,
+        'ego_ai_site': ego_ai_site,
+        'ego_custom_sites': ego_custom_sites,
     }
+
+
+def _validate_https_url(raw, label='url'):
+    cleaned = str(raw or '').strip()
+    if not cleaned:
+        return ''
+    if any(ord(ch) < 32 or ch.isspace() or ch in ('"', "'", '`', ';', ',') for ch in cleaned):
+        raise ValueError(f'{label} must be a single https:// URL without spaces, commas, or quotes')
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() != 'https' or not parsed.netloc:
+        raise ValueError(f'{label} must be a valid https:// URL')
+    return cleaned
+
+
+def _parse_custom_sites(raw, *, strict=False):
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        items = list(raw)
+    else:
+        items = str(raw).split(',')
+    out = []
+    seen = set()
+    for item in items:
+        text = str(item or '').strip()
+        if not text:
+            continue
+        try:
+            url = _validate_https_url(text, 'ego_custom_sites')
+        except ValueError:
+            if strict:
+                raise
+            continue
+        if url and url not in seen:
+            seen.add(url)
+            out.append(url)
+        if len(out) >= 12:
+            break
+    return out
 
 
 def _validate_proxy_url(proxy):
@@ -251,6 +307,8 @@ def save_settings(
     cloud_rclone_remote=None,
     commercial_only=None,
     models_cache=None,
+    ego_ai_site=None,
+    ego_custom_sites=None,
 ):
     """Atomically update non-secret workbench settings in config.env while preserving other entries."""
     eng = _resolve_engine_dir(engine_dir)
@@ -285,6 +343,10 @@ def save_settings(
         if mc not in cloud_runtime.MODELS_CACHE_MODES:
             raise ValueError(f'Invalid models_cache: {models_cache!r}; choose from {cloud_runtime.MODELS_CACHE_MODES}')
         updates['OPENEDIT_CLOUD_MODELS_CACHE'] = mc
+    if ego_ai_site is not None:
+        updates['OPENEDIT_EGO_AI_SITE'] = _validate_https_url(ego_ai_site, 'ego_ai_site')
+    if ego_custom_sites is not None:
+        updates['OPENEDIT_EGO_CUSTOM_SITES'] = ','.join(_parse_custom_sites(ego_custom_sites, strict=True))
 
     existing_lines = cfg_path.read_text(encoding='utf-8-sig').splitlines() if cfg_path.is_file() else []
     kept = []
@@ -2917,6 +2979,16 @@ def list_state(
         'companions': probe_companion_workbenches(plug_root),
         'cloud': cloud_status,
         'accounts': accounts_bundle,
+        'ego_web': {
+            'installed': bool(accounts_bundle['flow'].get('ego_installed')),
+            'cli_installed': bool(accounts_bundle['flow'].get('ego_cli_installed')),
+            'version': accounts_bundle['flow'].get('ego_version'),
+            'cookies_present': bool(accounts_bundle['flow'].get('ego_cookies_present')),
+            'download_url': EGO_DOWNLOAD_URL,
+            'preferred_url': settings.get('ego_ai_site') or '',
+            'presets': [dict(item) for item in EGO_AI_SITE_PRESETS],
+            'custom_sites': list(settings.get('ego_custom_sites') or []),
+        },
         'settings': settings,
     }
 
@@ -2976,6 +3048,46 @@ def _spawn_detached_cli(cmd, env, *, gui=False):
     )
     threading.Thread(target=proc.wait, daemon=True).start()
     return proc
+
+
+def _launch_ego_url(target_url, env, *, ego_user_data_dir=None):
+    ego_info = _probe_ego_local(ego_user_data_dir)
+    ego_app = ego_info.get('app_path')
+    if ego_app:
+        cmd = ['open', '-a', str(ego_app), target_url] if sys.platform == 'darwin' else [str(ego_app), target_url]
+        try:
+            _spawn_detached_cli(cmd, env, gui=True)
+            return True, True
+        except Exception:
+            pass
+    opened = bool(webbrowser.open(target_url, new=2))
+    return False, opened
+
+
+def open_in_ego(url, tools_dir=None, engine_dir=None, *, ego_user_data_dir=None):
+    """Open an https:// AI creation website inside ego lite (or fallback browser)."""
+    clean_url = _validate_https_url(url, 'url')
+    if not clean_url:
+        raise ValueError('url must be a valid https:// URL')
+    _resolve_tools_dir(tools_dir)
+    eng = _resolve_engine_dir(engine_dir)
+    env = _env_with_settings(eng)
+    used_ego, opened = _launch_ego_url(clean_url, env, ego_user_data_dir=ego_user_data_dir)
+    if used_ego:
+        return {
+            'status': 'launched',
+            'method': 'ego_browser',
+            'url': clean_url,
+            'opened': True,
+            'message': f'已在 ego lite 浏览器打开 {clean_url}；登录完成后在对话里告诉我“已登录，接管即可”。',
+        }
+    return {
+        'status': 'launched',
+        'method': 'browser',
+        'url': clean_url,
+        'opened': bool(opened),
+        'message': f'本机尚未安装 ego lite，已先在默认浏览器打开 {clean_url}；建议安装 ego lite（https://lite.ego.app/）以便 Agent 直接接管该网页。',
+    }
 
 
 def launch_login(provider, tools_dir=None, engine_dir=None, *, gflow_data_dir=None, ego_user_data_dir=None):
@@ -3057,24 +3169,17 @@ def launch_login(provider, tools_dir=None, engine_dir=None, *, gflow_data_dir=No
             'message': '未检测到 gflow CLI，请先点击「装查积分 CLI」后再绑定账号查询积分。',
         }
 
-    ego_info = _probe_ego_local(ego_user_data_dir)
-    ego_app = ego_info.get('app_path')
-    if ego_app:
-        cmd = ['open', '-a', str(ego_app), FLOW_WEB_URL] if sys.platform == 'darwin' else [str(ego_app), FLOW_WEB_URL]
-        try:
-            _spawn_detached_cli(cmd, env, gui=True)
-            return {
-                'status': 'launched',
-                'provider': 'gflow',
-                'method': 'ego_browser',
-                'url': FLOW_WEB_URL,
-                'opened': True,
-                'message': '已在 ego lite 浏览器打开 Google Flow，请直接登录（如需一键导入 Chrome 登录态，可在终端运行 ego-browser import --browser chrome）。',
-            }
-        except Exception:
-            pass
+    used_ego, opened = _launch_ego_url(FLOW_WEB_URL, env, ego_user_data_dir=ego_user_data_dir)
+    if used_ego:
+        return {
+            'status': 'launched',
+            'provider': 'gflow',
+            'method': 'ego_browser',
+            'url': FLOW_WEB_URL,
+            'opened': True,
+            'message': '已在 ego lite 浏览器打开 Google Flow，请直接登录（如需一键导入 Chrome 登录态，可在终端运行 ego-browser import --browser chrome）。',
+        }
 
-    opened = webbrowser.open(FLOW_WEB_URL, new=2)
     return {
         'status': 'launched',
         'provider': 'gflow',
@@ -3187,6 +3292,13 @@ def main(argv=None):
     p_set.add_argument('--cloud-drive-dir', default=None)
     p_set.add_argument('--commercial-only', choices=('true', 'false'), default=None)
     p_set.add_argument('--models-cache', choices=cloud_runtime.MODELS_CACHE_MODES, default=None)
+    p_set.add_argument('--ego-ai-site', default=None)
+    p_set.add_argument('--ego-custom-sites', default=None)
+
+    p_ego = subparsers.add_parser('open-ego', help='Open an https:// AI creation website in ego lite browser')
+    p_ego.add_argument('--url', required=True)
+    p_ego.add_argument('--tools-dir')
+    p_ego.add_argument('--engine-dir')
 
     p_purge = subparsers.add_parser('purge-local-ai', help='Purge local heavy AI packs/venvs while preserving active Core binaries')
     p_purge.add_argument('--tools-dir')
@@ -3277,6 +3389,14 @@ def main(argv=None):
                 cloud_drive_dir=args.cloud_drive_dir,
                 commercial_only=comm_val,
                 models_cache=args.models_cache,
+                ego_ai_site=args.ego_ai_site,
+                ego_custom_sites=args.ego_custom_sites,
+            )
+        elif args.subcommand == 'open-ego':
+            result = open_in_ego(
+                args.url,
+                tools_dir=args.tools_dir,
+                engine_dir=args.engine_dir,
             )
         elif args.subcommand == 'update-workbench':
             result = update_workbench(

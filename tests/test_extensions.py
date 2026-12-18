@@ -1056,6 +1056,128 @@ class ExtensionsTests(unittest.TestCase):
                 self.assertIn('ego-browser import --browser chrome', html_text)
                 self.assertIn('gflow-cli', html_text)
 
+    def test_ego_custom_sites_settings_open_in_ego_and_list_state(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-ext-ego-web-') as tmp:
+            root = Path(tmp)
+            fake_home = root / 'home'
+            tools_dir = root / 'tools'
+            engine_dir = root / 'engine'
+            plug_dir = root / 'plugins'
+            engine_dir.mkdir(parents=True)
+            cfg_path = engine_dir / 'config.env'
+            cfg_path.write_text('CUSTOM_KEEP=yes\n', encoding='utf-8')
+
+            # 1. save_settings persists preferred + deduplicated custom sites while keeping other keys
+            saved = extensions.save_settings(
+                engine_dir,
+                ego_ai_site='https://klingai.com/',
+                ego_custom_sites=[
+                    'https://www.midjourney.com/',
+                    'https://lovart.ai/',
+                    'https://www.midjourney.com/',
+                ],
+            )
+            self.assertEqual(saved['ego_ai_site'], 'https://klingai.com/')
+            self.assertEqual(saved['ego_custom_sites'], ['https://www.midjourney.com/', 'https://lovart.ai/'])
+            self.assertIn('CUSTOM_KEEP=yes', cfg_path.read_text(encoding='utf-8'))
+
+            for bad_url in (
+                'http://insecure.example.com/',
+                'javascript:alert(1)',
+                'https://bad.example.com/with space',
+                'https://bad.example.com/"quote',
+                'https://bad.example.com/,comma',
+            ):
+                with self.assertRaises(ValueError):
+                    extensions.save_settings(engine_dir, ego_ai_site=bad_url)
+                with self.assertRaises(ValueError):
+                    extensions.save_settings(engine_dir, ego_custom_sites=[bad_url])
+                with self.assertRaises(ValueError):
+                    extensions.open_in_ego(bad_url, tools_dir=tools_dir, engine_dir=engine_dir)
+
+            # 2. open_in_ego launches ego lite when present and falls back when missing
+            fake_ego = root / 'ego-app' / ('ego.exe' if sys.platform == 'win32' else 'ego-lite')
+            fake_ego.parent.mkdir(parents=True, exist_ok=True)
+            fake_ego.write_text('stub', encoding='utf-8')
+            with patch('openedit_engine.runtime.scripts.extensions.Path.home', return_value=fake_home), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_app_exe', return_value=fake_ego), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_browser_cli', return_value=None), \
+                    patch.object(extensions, '_spawn_detached_cli') as mock_spawn:
+                res_ego = extensions.open_in_ego(
+                    'https://jimeng.jianying.com/',
+                    tools_dir=tools_dir,
+                    engine_dir=engine_dir,
+                    ego_user_data_dir=root / 'ego-ud',
+                )
+            self.assertEqual(res_ego['method'], 'ego_browser')
+            expected_cmd = ['open', '-a', str(fake_ego), 'https://jimeng.jianying.com/'] if sys.platform == 'darwin' else [str(fake_ego), 'https://jimeng.jianying.com/']
+            self.assertEqual(mock_spawn.call_args.args[0], expected_cmd)
+            self.assertTrue(mock_spawn.call_args.kwargs.get('gui'))
+
+            with patch('openedit_engine.runtime.scripts.extensions.Path.home', return_value=fake_home), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_app_exe', return_value=None), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_browser_cli', return_value=None), \
+                    patch.object(extensions.webbrowser, 'open', return_value=True) as mock_open:
+                res_web = extensions.open_in_ego(
+                    'https://hailuoai.com/',
+                    tools_dir=tools_dir,
+                    engine_dir=engine_dir,
+                    ego_user_data_dir=root / 'ego-ud',
+                )
+            self.assertEqual(res_web['method'], 'browser')
+            mock_open.assert_called_once_with('https://hailuoai.com/', new=2)
+
+            # 3. list_state surfaces ego_web presets, preferred_url, and custom_sites
+            with patch('openedit_engine.runtime.scripts.extensions.Path.home', return_value=fake_home), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_app_exe', return_value=fake_ego), \
+                    patch.object(extensions.runtime_paths, 'discover_ego_browser_cli', return_value=None), \
+                    patch.object(extensions.workbench_release, 'fresh', return_value=True), \
+                    patch.object(extensions.workbench_release, 'status', return_value={'status': 'up_to_date'}), \
+                    patch.object(extensions, '_node_version_info', return_value=('node', 'v22.20.0')), \
+                    patch.object(extensions.software_detection, 'detect_hardware', return_value={'nvidia': False, 'gpus': [], 'summary': '核显 / CPU 模式'}), \
+                    patch.object(extensions.api, 'backends', return_value={'backends': []}):
+                state = extensions.list_state(
+                    plugins_dir=plug_dir,
+                    tools_dir=tools_dir,
+                    engine_dir=engine_dir,
+                    include_release=False,
+                    ego_user_data_dir=root / 'ego-ud',
+                )
+            ego_web = state['ego_web']
+            self.assertTrue(ego_web['installed'])
+            self.assertEqual(ego_web['preferred_url'], 'https://klingai.com/')
+            self.assertEqual(ego_web['custom_sites'], ['https://www.midjourney.com/', 'https://lovart.ai/'])
+            self.assertEqual([p['id'] for p in ego_web['presets']], ['flow', 'jimeng', 'kling', 'hailuo', 'vidu', 'runway'])
+
+            # Clearing settings removes both entries cleanly
+            cleared = extensions.save_settings(engine_dir, ego_ai_site='', ego_custom_sites=[])
+            self.assertEqual(cleared['ego_ai_site'], '')
+            self.assertEqual(cleared['ego_custom_sites'], [])
+
+            # 4. Built UI bundles & takeover protocol guides contain expected anchors
+            panel_html = (api.RUNTIME / 'ui' / 'workbench_panel.html').read_text(encoding='utf-8')
+            sidecar_html = (api.RUNTIME / 'plugins' / 'editing-workbench' / 'sidecars' / 'workbench_ui' / 'index.html').read_text(encoding='utf-8')
+            self.assertIn('/api/ego/open', sidecar_html)
+            for html_text in (panel_html, sidecar_html):
+                self.assertIn('ego-strip', html_text)
+                self.assertTrue(
+                    'ego 网页 AI 接管' in html_text or 'ego \\u7F51\\u9875 AI \\u63A5\\u7BA1' in html_text
+                )
+                self.assertIn('jimeng.jianying.com', html_text)
+                self.assertIn('klingai.com', html_text)
+                self.assertIn('hailuoai.com', html_text)
+
+            prod_guide = (api.RUNTIME / 'guides' / 'production.md').read_text(encoding='utf-8')
+            self.assertIn('通用 `ego` 网页 AI 接管协议', prod_guide)
+            repo_root = Path(__file__).resolve().parents[1]
+            for skill_rel in (
+                'src/openedit_engine/runtime/plugins/editing-workbench/skills/editing-workbench/SKILL.md',
+                'adapters/skills/editing-workbench/SKILL.md',
+            ):
+                skill_path = repo_root / skill_rel
+                if skill_path.is_file():
+                    self.assertIn('通用 `ego` 网页 AI 接管协议', skill_path.read_text(encoding='utf-8'))
+
 
 if __name__ == '__main__':
     unittest.main()
