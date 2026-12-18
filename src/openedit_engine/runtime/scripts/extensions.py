@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -63,28 +64,28 @@ TIER_SPECS = (
     },
     {
         'id': 'ai',
-        'display_name': '标准 AI 档 (推荐日常)',
+        'display_name': '标准 AI 档',
         'approx_size': '~2.7 GB',
         'description': '含基础档 + 补帧、降噪、抠像、字幕、分轨、节拍、搜镜等常用离线 AI。',
         'kind': 'local',
     },
     {
         'id': 'full',
-        'display_name': '标准完全体 (推荐团队)',
+        'display_name': '标准完全体',
         'approx_size': '~2.9 GB',
         'description': '含 AI 档 + HyperFrames 数据动画 + 28 套 Blender 3D 技能库。',
         'kind': 'local',
     },
     {
         'id': 'gpu-heavy',
-        'display_name': '满血 GPU 档 (6GB+ 独显)',
+        'display_name': '满血 GPU 档 (8GB+ 独显)',
         'approx_size': '~15.4 GB',
         'description': '含完全体 + ACE-Step 1.5 本机免费配乐 + MatAnyone 2 精抠 + 时域深度 + allin1。',
         'kind': 'local',
     },
     {
         'id': 'cloud-gpu',
-        'display_name': '云端高显存档 (轻薄本 · Colab 24G/80G)',
+        'display_name': '云端高显存档 (Colab 24G/80G)',
         'approx_size': '~20 MB (云端接管 15GB+)',
         'description': '本机仅留 550 MB 剪辑核心，大显存 AI（BiRefNet_HR / SAM 2.1 Large / ACE-Step XL / SeedVR2）全部按需卸载到 Colab + 30TB Drive。',
         'kind': 'cloud',
@@ -1471,6 +1472,164 @@ def install_component(component_id, tools_dir=None, engine_dir=None, *, hf_mirro
     return report
 
 
+def recommend_setup(hardware, *, cloud_ready=False):
+    """Recommend compute_mode + installation tier based on detected PC hardware and Colab readiness."""
+    hw = hardware or {}
+    nvidia = bool(hw.get('nvidia'))
+    vram_gb = hw.get('vram_gb')
+    apple_silicon = bool(hw.get('apple_silicon'))
+    ram_gb = hw.get('ram_gb')
+    disk_free_gb = hw.get('disk_free_gb')
+
+    constrained = (
+        (disk_free_gb is not None and disk_free_gb < 6.0)
+        or (ram_gb is not None and ram_gb < 12.0)
+    )
+    if constrained:
+        if cloud_ready:
+            return {
+                'hardware_class': 'constrained',
+                'tier_id': 'cloud-gpu',
+                'compute_mode': 'cloud_thin',
+                'use_gpu': False,
+                'cloud_ready': True,
+                'title': '轻薄本云端 + 云端高显存档',
+                'reason': '本机磁盘余量或内存偏紧且已配置 Colab，建议仅保留核心引擎，重型 AI 全交云端执行。',
+            }
+        return {
+            'hardware_class': 'constrained',
+            'tier_id': 'core',
+            'compute_mode': 'local',
+            'use_gpu': False,
+            'cloud_ready': False,
+            'title': '仅本机 + 基础档 (Core)',
+            'reason': '本机磁盘余量不足 6 GB 或内存低于 12 GB，先保持轻量化核心剪辑环境最稳妥。',
+        }
+
+    high_gpu = (
+        nvidia
+        and vram_gb is not None
+        and vram_gb >= 7.5
+        and (disk_free_gb is None or disk_free_gb >= 20.0)
+    )
+    if high_gpu:
+        if cloud_ready:
+            return {
+                'hardware_class': 'high_gpu',
+                'tier_id': 'gpu-heavy',
+                'compute_mode': 'hybrid',
+                'use_gpu': True,
+                'cloud_ready': True,
+                'title': '双源混合 + 满血 GPU 档',
+                'reason': f'检测到 {vram_gb:.1f} GB 显存 NVIDIA 独显且磁盘充裕，日常全走本机免费加速，24G+ 超重任务自动走云端。',
+            }
+        return {
+            'hardware_class': 'high_gpu',
+            'tier_id': 'gpu-heavy',
+            'compute_mode': 'local',
+            'use_gpu': True,
+            'cloud_ready': False,
+            'title': '仅本机 + 满血 GPU 档 (CUDA)',
+            'reason': f'检测到 {vram_gb:.1f} GB 显存 NVIDIA 独显且磁盘充裕，可直接本机免费跑满精抠、配乐、时域深度等重型 AI。',
+        }
+
+    mid_gpu = (
+        nvidia
+        and (vram_gb is None or vram_gb >= 5.5)
+        and (disk_free_gb is None or disk_free_gb >= 8.0)
+    )
+    capable_apple = (
+        apple_silicon
+        and (ram_gb is None or ram_gb >= 15.0)
+        and (disk_free_gb is None or disk_free_gb >= 8.0)
+    )
+    if mid_gpu or capable_apple:
+        hw_class = 'mid_gpu' if nvidia else 'apple_silicon'
+        use_gpu = bool(nvidia)
+        low_disk_for_heavy = (
+            nvidia and vram_gb is not None and vram_gb >= 7.5
+            and disk_free_gb is not None and disk_free_gb < 20.0
+        )
+        if low_disk_for_heavy:
+            reason_prefix = f'虽为 {vram_gb:.1f} GB 独显但工具盘剩余 {disk_free_gb:.1f} GB (< 20 GB)，先装 2.9 GB 标准完全体更稳妥；'
+        elif nvidia:
+            vram_txt = f'{vram_gb:.1f} GB 显存 NVIDIA 独显' if vram_gb is not None else 'NVIDIA 独显'
+            reason_prefix = f'检测到 {vram_txt}，装 2.9 GB 标准完全体可流畅跑离线 AI、HyperFrames 与 Blender 3D；'
+        else:
+            ram_txt = f'{ram_gb:.0f} GB 统一内存 ' if ram_gb is not None else ''
+            reason_prefix = f'检测到 {ram_txt}Apple Silicon，标准完全体兼顾离线 AI、HyperFrames 与 3D 渲染；'
+
+        if cloud_ready:
+            return {
+                'hardware_class': hw_class,
+                'tier_id': 'full',
+                'compute_mode': 'hybrid',
+                'use_gpu': use_gpu,
+                'cloud_ready': True,
+                'title': '双源混合 + 标准完全体',
+                'reason': reason_prefix + '已接入 Colab，高显存精抠/超分可协同交给云端。',
+            }
+        return {
+            'hardware_class': hw_class,
+            'tier_id': 'full',
+            'compute_mode': 'local',
+            'use_gpu': use_gpu,
+            'cloud_ready': False,
+            'title': '仅本机 + 标准完全体',
+            'reason': reason_prefix + '常用离线剪辑与包装能力均可直接在本机完成。',
+        }
+
+    if cloud_ready:
+        return {
+            'hardware_class': 'light_local',
+            'tier_id': 'cloud-gpu',
+            'compute_mode': 'cloud_thin',
+            'use_gpu': False,
+            'cloud_ready': True,
+            'title': '轻薄本云端 + 云端高显存档',
+            'reason': '本机无高显存独显且已配好 Colab，建议本机仅留核心引擎，AI 算力全部卸载到云端。',
+        }
+    return {
+        'hardware_class': 'light_local',
+        'tier_id': 'ai',
+        'compute_mode': 'local',
+        'use_gpu': False,
+        'cloud_ready': False,
+        'title': '仅本机 + 标准 AI 档',
+        'reason': '当前为核显或入门显存配置，建议安装 2.7 GB 标准 AI 档覆盖补帧、降噪、字幕与节拍分析，轻量流畅。',
+    }
+
+
+def _optional_extra_requirements(extras):
+    """Extract pip requirement specs for given extras from installed package metadata."""
+    try:
+        raw_reqs = importlib.metadata.requires('openedit-engine') or []
+    except importlib.metadata.PackageNotFoundError:
+        return []
+    wanted = set(extras)
+    collected = []
+    seen = set()
+    for req in raw_reqs:
+        if ';' not in req:
+            continue
+        pkg_part, marker_part = req.split(';', 1)
+        match = re.search(r'\bextra\s*==\s*["\']([^"\']+)["\']', marker_part)
+        if not match or match.group(1) not in wanted:
+            continue
+        cleaned_marker = re.sub(
+            r'\s*\band\s*\bextra\s*==\s*["\'][^"\']+["\']|\bextra\s*==\s*["\'][^"\']+["\']\s*(?:and\b)?',
+            '',
+            marker_part,
+        ).strip()
+        if not cleaned_marker or re.fullmatch(r'[()\s]+', cleaned_marker):
+            cleaned_marker = ''
+        spec = f'{pkg_part.strip()}; {cleaned_marker}' if cleaned_marker else pkg_part.strip()
+        if spec and spec not in seen:
+            seen.add(spec)
+            collected.append(spec)
+    return collected
+
+
 def install_tier(
     tier,
     tools_dir=None,
@@ -1478,7 +1637,7 @@ def install_tier(
     *,
     plugins_dir=None,
     hf_mirror=False,
-    gpu=False,
+    gpu=None,
     skip_pip=False,
 ):
     """One-step tiered installation matching README: Python extras + bootstrap_tools tier or cloud-gpu mode."""
@@ -1531,17 +1690,30 @@ def install_tier(
             'cloud': cloud_status,
         }
 
+    use_gpu = (
+        (bool(software_detection.detect_gpu().get('nvidia')) if gpu is None else bool(gpu))
+        if tier != 'core' else False
+    )
     pip_result = {'status': 'skipped'}
     if tier != 'core' and not skip_pip:
         missing_mods = [m for m in _OPTIONAL_AI_MODULES if importlib.util.find_spec(m) is None]
         if missing_mods:
             repo_root = Path(__file__).resolve().parents[4]
-            extras = '.[all,gpu]' if gpu else '.[all]'
-            target_spec = extras if (repo_root / 'pyproject.toml').is_file() else ('openedit-engine[all,gpu]' if gpu else 'openedit-engine[all]')
-            cwd = str(repo_root) if (repo_root / 'pyproject.toml').is_file() else None
+            extras = ('all', 'gpu') if use_gpu else ('all',)
+            if (repo_root / 'pyproject.toml').is_file():
+                pip_targets = ['.[all,gpu]' if use_gpu else '.[all]']
+                cwd = str(repo_root)
+            else:
+                extra_reqs = _optional_extra_requirements(extras)
+                if extra_reqs:
+                    pip_targets = extra_reqs
+                else:
+                    extras_tag = 'all,gpu' if use_gpu else 'all'
+                    pip_targets = [f'openedit-engine[{extras_tag}] @ {WORKBENCH_ARCHIVE_URL_TEMPLATE.format(repo=WORKBENCH_REPO, ref="main")}']
+                cwd = None
             env = _env_with_settings(engine_root, hf_mirror=hf_mirror)
             proc = subprocess.run(
-                [sys.executable, '-I', '-m', 'pip', 'install', target_spec],
+                [sys.executable, '-I', '-m', 'pip', 'install', *pip_targets],
                 cwd=cwd,
                 env=env,
                 capture_output=True,
@@ -1554,10 +1726,10 @@ def install_tier(
             )
             if proc.returncode != 0:
                 err_tail = (proc.stderr or proc.stdout or '').strip()[-600:]
-                raise RuntimeError(f'pip install {target_spec} failed (exit {proc.returncode}): {err_tail}')
-            pip_result = {'status': 'installed', 'installed_missing': missing_mods}
+                raise RuntimeError(f'pip install {" ".join(pip_targets)} failed (exit {proc.returncode}): {err_tail}')
+            pip_result = {'status': 'installed', 'installed_missing': missing_mods, 'gpu': use_gpu}
         else:
-            pip_result = {'status': 'already_installed'}
+            pip_result = {'status': 'already_installed', 'gpu': use_gpu}
 
     env_backup = os.environ.copy()
     try:
@@ -1577,6 +1749,7 @@ def install_tier(
     return {
         'status': boot['status'],
         'tier': tier,
+        'gpu': use_gpu,
         'pip': pip_result,
         'bootstrap': boot,
     }
@@ -1949,8 +2122,9 @@ def list_state(
         )
         backend_report = api.backends()
         node_info = _node_version_info()
+        hardware_info = software_detection.detect_hardware(tools_dir=tools_root)
     else:
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        with ThreadPoolExecutor(max_workers=4) as pool:
             cloud_fut = pool.submit(
                 cloud_runtime.probe_cloud_status,
                 engine_dir=engine_root,
@@ -1960,12 +2134,15 @@ def list_state(
             )
             backends_fut = pool.submit(api.backends)
             node_fut = pool.submit(_node_version_info)
+            hw_fut = pool.submit(software_detection.detect_hardware, tools_dir=tools_root)
             cloud_status = cloud_fut.result()
             backend_report = backends_fut.result()
             node_info = node_fut.result()
+            hardware_info = hw_fut.result()
 
     core_dir = plug_root / CORE_PLUGIN_DIR
     core_manifest = core_dir / 'plugin.json'
+    core_plugin_version = _read_core_plugin_version(core_manifest)
     core_marker = _read_managed_marker(core_dir) if core_dir.is_dir() else None
     backends_summary = []
     for item in backend_report['backends']:
@@ -2051,7 +2228,9 @@ def list_state(
     l1_checks = (cloud_status.get('layer1') or {}).get('checks') or {}
     cloud_ready = bool(cloud_status.get('ready'))
     compute_mode = settings.get('compute_mode') or 'local'
+    recommendation = recommend_setup(hardware_info, cloud_ready=cloud_ready)
     for spec in TIER_SPECS:
+        is_recommended = spec['id'] == recommendation['tier_id']
         if spec['id'] == 'cloud-gpu':
             cloud_checks = {
                 'core': core_ready,
@@ -2073,6 +2252,7 @@ def list_state(
                 'installed_count': installed_cnt,
                 'ready': is_ready,
                 'active': compute_mode == 'cloud_thin',
+                'recommended': is_recommended,
                 'cloud_covered': is_ready,
                 'effective_mode': 'cloud' if is_ready else 'missing',
                 'status_label': '当前云端档' if (is_ready and compute_mode == 'cloud_thin') else ('云端就绪' if is_ready else f'{installed_cnt}/{len(cloud_checks)}'),
@@ -2110,6 +2290,7 @@ def list_state(
             'total_count': len(t_entries),
             'installed_count': installed_cnt,
             'ready': local_ready,
+            'recommended': is_recommended,
             'cloud_covered': cloud_covered,
             'effective_mode': eff_mode,
             'status_label': status_label,
@@ -2134,6 +2315,9 @@ def list_state(
     return {
         'core': {
             'version': __version__,
+            'plugin_version': core_plugin_version,
+            'editable_checkout': _is_editable_repo_checkout(),
+            'releases_url': workbench_release.RELEASES,
             'platform': sys.platform,
             'python': sys.executable,
             'plugins_dir': str(plug_root),
@@ -2145,12 +2329,52 @@ def list_state(
             'release': release_info,
         },
         'tiers': tiers_out,
+        'hardware': hardware_info,
+        'recommendation': recommendation,
         'extensions': extensions_out,
         'components': components_out,
         'companions': probe_companion_workbenches(plug_root),
         'cloud': cloud_status,
         'accounts': accounts_bundle,
         'settings': settings,
+    }
+
+
+def _read_core_plugin_version(core_manifest):
+    if not core_manifest.is_file():
+        return None
+    try:
+        ver = json.loads(core_manifest.read_text(encoding='utf-8')).get('version')
+        return str(ver).strip() if ver else None
+    except (OSError, ValueError):
+        return None
+
+
+def check_release(plugins_dir=None):
+    """Synchronously check GitHub Releases for the workbench and write the local receipt."""
+    plug_root = _resolve_plugins_dir(plugins_dir)
+    core_manifest = plug_root / CORE_PLUGIN_DIR / 'plugin.json'
+    now = time.time()
+    record = {
+        'status': 'checking',
+        'started_at': now,
+        'installed_version': __version__,
+        'url': workbench_release.RELEASES,
+    }
+    try:
+        record.update(workbench_release.check_release())
+    except Exception as exc:
+        record['status'] = 'failed'
+        record['error'] = str(exc)
+    record['finished_at'] = time.time()
+    try:
+        runtime_common.write_json_atomic(workbench_release.status_path(), record)
+    except OSError:
+        pass
+    return {
+        **record,
+        'plugin_version': _read_core_plugin_version(core_manifest),
+        'editable_checkout': _is_editable_repo_checkout(),
     }
 
 
@@ -2218,7 +2442,8 @@ def main(argv=None):
     p_install.add_argument('--engine-dir')
     p_install.add_argument('--skip-runtime', action='store_true')
     p_install.add_argument('--skip-pip', action='store_true')
-    p_install.add_argument('--gpu', action='store_true')
+    p_install.add_argument('--gpu', action='store_true', default=None)
+    p_install.add_argument('--no-gpu', action='store_false', dest='gpu')
     p_install.add_argument('--hf-mirror', action='store_true')
     p_install.add_argument('--motion-app-dir')
 
@@ -2257,6 +2482,9 @@ def main(argv=None):
     p_purge.add_argument('--include-full', action='store_true')
     p_purge.add_argument('--no-prune-old-core', action='store_true')
     p_purge.add_argument('--dry-run', action='store_true')
+
+    p_chk = subparsers.add_parser('check-release', help='Check GitHub Releases for the workbench synchronously')
+    p_chk.add_argument('--plugins-dir')
 
     args = parser.parse_args(argv)
     try:
@@ -2354,6 +2582,8 @@ def main(argv=None):
                 prune_old_core=not args.no_prune_old_core,
                 dry_run=args.dry_run,
             )
+        elif args.subcommand == 'check-release':
+            result = check_release(plugins_dir=args.plugins_dir)
         else:
             raise ValueError(f'Unsupported subcommand: {args.subcommand}')
     except Exception as exc:

@@ -514,6 +514,7 @@ class ExtensionsTests(unittest.TestCase):
                     patch.object(extensions.workbench_release, 'launch') as mock_launch, \
                     patch('subprocess.run', side_effect=AssertionError('should not run subprocess in default refresh=none')), \
                     patch.object(extensions, '_node_version_info', return_value=('node', 'v22.20.0')), \
+                    patch.object(extensions.software_detection, 'detect_hardware', return_value={'nvidia': False, 'gpus': [], 'summary': '核显 / CPU 模式'}), \
                     patch.object(extensions.api, 'backends', return_value={'backends': []}):
                 state = extensions.list_state(
                     plugins_dir=plugins_dir,
@@ -561,7 +562,10 @@ class ExtensionsTests(unittest.TestCase):
         self.assertIn('OpenEdit 视频工作台', sidecar_html)
         self.assertIn('/api/cloud/bootstrap', sidecar_html)
         self.assertIn('/api/cloud/cache-clean', sidecar_html)
+        self.assertIn('/api/release/check', sidecar_html)
         self.assertIn('onboard-strip', sidecar_html)
+        self.assertIn('ver-card', sidecar_html)
+        self.assertIn('hw-rec-card', sidecar_html)
 
     def test_purge_local_ai_keeps_active_core_and_cleans_heavy_packs(self):
         with tempfile.TemporaryDirectory(prefix='openedit-purge-test-') as tmp:
@@ -606,6 +610,150 @@ class ExtensionsTests(unittest.TestCase):
             self.assertEqual(res_full['status'], 'cleaned')
             self.assertFalse((engine_dir / 'optional' / 'pyscenedetect-0.7.3').exists())
             self.assertFalse((tools_dir / 'hyperframes').exists())
+
+    def test_recommend_setup_covers_all_hardware_tiers_and_list_state(self):
+        cases = [
+            ({'nvidia': False, 'vram_gb': None, 'apple_silicon': False, 'ram_gb': 16.0, 'disk_free_gb': 4.5}, False, 'constrained', 'core', 'local', False),
+            ({'nvidia': False, 'vram_gb': None, 'apple_silicon': False, 'ram_gb': 16.0, 'disk_free_gb': 4.5}, True, 'constrained', 'cloud-gpu', 'cloud_thin', False),
+            ({'nvidia': False, 'vram_gb': None, 'apple_silicon': False, 'ram_gb': 8.0, 'disk_free_gb': 50.0}, False, 'constrained', 'core', 'local', False),
+            ({'nvidia': False, 'vram_gb': None, 'apple_silicon': False, 'ram_gb': 8.0, 'disk_free_gb': 50.0}, True, 'constrained', 'cloud-gpu', 'cloud_thin', False),
+            ({'nvidia': True, 'vram_gb': 8.0, 'apple_silicon': False, 'ram_gb': 32.0, 'disk_free_gb': 40.0}, False, 'high_gpu', 'gpu-heavy', 'local', True),
+            ({'nvidia': True, 'vram_gb': 8.0, 'apple_silicon': False, 'ram_gb': 32.0, 'disk_free_gb': 40.0}, True, 'high_gpu', 'gpu-heavy', 'hybrid', True),
+            ({'nvidia': True, 'vram_gb': 6.0, 'apple_silicon': False, 'ram_gb': 16.0, 'disk_free_gb': 15.0}, False, 'mid_gpu', 'full', 'local', True),
+            ({'nvidia': True, 'vram_gb': 6.0, 'apple_silicon': False, 'ram_gb': 16.0, 'disk_free_gb': 15.0}, True, 'mid_gpu', 'full', 'hybrid', True),
+            ({'nvidia': False, 'vram_gb': None, 'apple_silicon': True, 'ram_gb': 16.0, 'disk_free_gb': 20.0}, False, 'apple_silicon', 'full', 'local', False),
+            ({'nvidia': False, 'vram_gb': None, 'apple_silicon': True, 'ram_gb': 16.0, 'disk_free_gb': 20.0}, True, 'apple_silicon', 'full', 'hybrid', False),
+            ({'nvidia': False, 'vram_gb': None, 'apple_silicon': False, 'ram_gb': 16.0, 'disk_free_gb': 30.0}, False, 'light_local', 'ai', 'local', False),
+            ({'nvidia': False, 'vram_gb': None, 'apple_silicon': False, 'ram_gb': 16.0, 'disk_free_gb': 30.0}, True, 'light_local', 'cloud-gpu', 'cloud_thin', False),
+        ]
+        for hw, cloud_ready, exp_class, exp_tier, exp_mode, exp_gpu in cases:
+            with self.subTest(hw_class=exp_class, cloud_ready=cloud_ready):
+                rec = extensions.recommend_setup(hw, cloud_ready=cloud_ready)
+                self.assertEqual(rec['hardware_class'], exp_class)
+                self.assertEqual(rec['tier_id'], exp_tier)
+                self.assertEqual(rec['compute_mode'], exp_mode)
+                self.assertEqual(rec['use_gpu'], exp_gpu)
+                self.assertEqual(rec['cloud_ready'], cloud_ready)
+
+        rec_low_disk = extensions.recommend_setup(
+            {'nvidia': True, 'vram_gb': 8.0, 'apple_silicon': False, 'ram_gb': 32.0, 'disk_free_gb': 12.0},
+            cloud_ready=False,
+        )
+        self.assertEqual(rec_low_disk['tier_id'], 'full')
+        self.assertEqual(rec_low_disk['compute_mode'], 'local')
+        self.assertTrue(rec_low_disk['use_gpu'])
+        self.assertIn('20 GB', rec_low_disk['reason'])
+
+        with tempfile.TemporaryDirectory(prefix='openedit-ext-hw-') as tmp:
+            root = Path(tmp)
+            plugins_dir = root / 'plugins'
+            (plugins_dir / 'editing-workbench').mkdir(parents=True)
+            (plugins_dir / 'editing-workbench' / 'plugin.json').write_text('{"version": "1.4.0"}', encoding='utf-8')
+            fake_hw = {
+                'platform': 'win32',
+                'arch': 'amd64',
+                'cpu_count': 16,
+                'nvidia': True,
+                'apple_silicon': False,
+                'gpus': ['RTX 4070, 12282 MiB, 560.0'],
+                'gpu_name': 'RTX 4070',
+                'vram_gb': 12.0,
+                'ram_gb': 32.0,
+                'disk_free_gb': 60.0,
+                'disk_path': str(root),
+                'summary': 'RTX 4070 (12.0 GB 显存) · 32 GB 内存 · 剩余 60.0 GB',
+            }
+            with patch.object(extensions.software_detection, 'detect_hardware', return_value=fake_hw):
+                st = extensions.list_state(
+                    plugins_dir=plugins_dir,
+                    tools_dir=root / 'tools',
+                    engine_dir=root / 'engine',
+                    include_release=False,
+                )
+            self.assertEqual(st['hardware'], fake_hw)
+            self.assertEqual(st['recommendation']['tier_id'], 'gpu-heavy')
+            self.assertEqual(st['core']['plugin_version'], '1.4.0')
+            self.assertIn('editable_checkout', st['core'])
+            self.assertIn('releases_url', st['core'])
+            rec_tiers = [t['id'] for t in st['tiers'] if t.get('recommended')]
+            self.assertEqual(rec_tiers, [st['recommendation']['tier_id']])
+
+    def test_check_release_and_non_editable_auto_gpu_install_tier(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-ext-rel-') as tmp:
+            root = Path(tmp)
+            plugins_dir = root / 'plugins'
+            tools_dir = root / 'tools'
+            engine_dir = root / 'engine'
+            (plugins_dir / 'editing-workbench').mkdir(parents=True)
+            (plugins_dir / 'editing-workbench' / 'plugin.json').write_text('{"version": "1.4.0"}', encoding='utf-8')
+            receipt = root / 'engine' / 'workbench-release.json'
+
+            with patch.object(extensions.workbench_release, 'status_path', return_value=receipt), \
+                    patch.object(extensions.workbench_release, 'check_release', return_value={
+                        'status': 'update_available',
+                        'latest_tag': 'v1.5.0',
+                        'url': 'https://github.com/buyaoqifiyiyi/editing-workbench/releases/tag/v1.5.0',
+                    }):
+                res_ok = extensions.check_release(plugins_dir=plugins_dir)
+            self.assertEqual(res_ok['status'], 'update_available')
+            self.assertEqual(res_ok['latest_tag'], 'v1.5.0')
+            self.assertEqual(res_ok['plugin_version'], '1.4.0')
+            self.assertTrue(receipt.is_file())
+            self.assertEqual(json.loads(receipt.read_text(encoding='utf-8'))['latest_tag'], 'v1.5.0')
+
+            with patch.object(extensions.workbench_release, 'status_path', return_value=receipt), \
+                    patch.object(extensions.workbench_release, 'check_release', side_effect=OSError('offline')):
+                res_err = extensions.check_release(plugins_dir=plugins_dir)
+            self.assertEqual(res_err['status'], 'failed')
+            self.assertIn('offline', res_err['error'])
+            self.assertEqual(res_err['plugin_version'], '1.4.0')
+
+            repo_pyproject = Path(extensions.__file__).resolve().parents[4] / 'pyproject.toml'
+            orig_is_file = Path.is_file
+
+            def fake_is_file(self_path):
+                if self_path == repo_pyproject:
+                    return False
+                return orig_is_file(self_path)
+
+            fake_requires = [
+                'Pillow==13.0.0',
+                'opentimelineio==0.18.1; extra == "all"',
+                'onnxruntime-gpu[cuda,cudnn]>=1.31.0; extra == "gpu"',
+            ]
+            with patch.object(Path, 'is_file', fake_is_file), \
+                    patch.object(extensions.importlib.util, 'find_spec', return_value=None), \
+                    patch.object(extensions.importlib.metadata, 'requires', return_value=fake_requires), \
+                    patch.object(extensions.bootstrap_tools, 'run_bootstrap', return_value={'status': 'passed'}), \
+                    patch.object(extensions.software_detection, 'detect_gpu', return_value={'nvidia': True, 'gpus': ['RTX 4060, 8188 MiB, 560']}), \
+                    patch('subprocess.run') as mock_run:
+                mock_run.return_value.returncode = 0
+                mock_run.return_value.stdout = ''
+                mock_run.return_value.stderr = ''
+                res_gpu = extensions.install_tier('ai', tools_dir=tools_dir, engine_dir=engine_dir, skip_pip=False)
+            self.assertTrue(res_gpu['gpu'])
+            self.assertTrue(res_gpu['pip']['gpu'])
+            gpu_cmd = mock_run.call_args[0][0]
+            self.assertNotIn('openedit-engine[all]', ' '.join(gpu_cmd))
+            self.assertNotIn('openedit-engine[all,gpu]', ' '.join(gpu_cmd))
+            self.assertIn('opentimelineio==0.18.1', gpu_cmd)
+            self.assertIn('onnxruntime-gpu[cuda,cudnn]>=1.31.0', gpu_cmd)
+
+            with patch.object(Path, 'is_file', fake_is_file), \
+                    patch.object(extensions.importlib.util, 'find_spec', return_value=None), \
+                    patch.object(extensions.importlib.metadata, 'requires', return_value=fake_requires), \
+                    patch.object(extensions.bootstrap_tools, 'run_bootstrap', return_value={'status': 'passed'}), \
+                    patch.object(extensions.software_detection, 'detect_gpu', return_value={'nvidia': False, 'gpus': []}), \
+                    patch('subprocess.run') as mock_run:
+                mock_run.return_value.returncode = 0
+                mock_run.return_value.stdout = ''
+                mock_run.return_value.stderr = ''
+                res_cpu = extensions.install_tier('ai', tools_dir=tools_dir, engine_dir=engine_dir, skip_pip=False)
+            self.assertFalse(res_cpu['gpu'])
+            self.assertFalse(res_cpu['pip']['gpu'])
+            cpu_cmd = mock_run.call_args[0][0]
+            self.assertIn('opentimelineio==0.18.1', cpu_cmd)
+            self.assertNotIn('onnxruntime-gpu[cuda,cudnn]>=1.31.0', cpu_cmd)
 
 
 if __name__ == '__main__':

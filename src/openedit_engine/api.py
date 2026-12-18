@@ -1629,6 +1629,9 @@ OPERATION_SCHEMAS = {
                 'no_prune_old_core': _bool_param('--no-prune-old-core'),
                 'dry_run': _bool_param('--dry-run'),
             },
+            'check-release': {
+                'plugins_dir': _str_param('--plugins-dir'),
+            },
         },
     },
     'cloud': {

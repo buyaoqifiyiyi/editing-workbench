@@ -1,10 +1,13 @@
 """Read-only local open-source tool discovery; never starts a GUI application or model."""
+import ctypes
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
+import sys
 
 from .api import RUNTIME
 
@@ -414,6 +417,159 @@ def detect_gpu():
     except (OSError, subprocess.SubprocessError):
         pass
     return {'nvidia': False, 'gpus': []}
+
+
+def _parse_nvidia_gpu_entry(line):
+    parts = [part.strip() for part in str(line or '').split(',')]
+    name = parts[0] if parts and parts[0] else None
+    vram_gb = None
+    if len(parts) > 1:
+        match = re.search(r'(\d+(?:\.\d+)?)\s*(MiB|MB|GiB|GB)\b', ','.join(parts[1:]), re.I)
+        if match:
+            val = float(match.group(1))
+            unit = match.group(2).lower()
+            vram_gb = round(val / 1024.0, 1) if unit in ('mib', 'mb') else round(val, 1)
+    return name, vram_gb
+
+
+def _detect_ram_gb():
+    try:
+        if os.name == 'nt':
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ('dwLength', ctypes.c_ulong),
+                    ('dwMemoryLoad', ctypes.c_ulong),
+                    ('ullTotalPhys', ctypes.c_ulonglong),
+                    ('ullAvailPhys', ctypes.c_ulonglong),
+                    ('ullTotalPageFile', ctypes.c_ulonglong),
+                    ('ullAvailPageFile', ctypes.c_ulonglong),
+                    ('ullTotalVirtual', ctypes.c_ulonglong),
+                    ('ullAvailVirtual', ctypes.c_ulonglong),
+                    ('ullAvailExtendedVirtual', ctypes.c_ulonglong),
+                ]
+
+            stat = _MemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                return round(stat.ullTotalPhys / (1024 ** 3), 1)
+            return None
+        if sys.platform == 'darwin':
+            proc = subprocess.run(
+                ['sysctl', '-n', 'hw.memsize'],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip().isdigit():
+                return round(int(proc.stdout.strip()) / (1024 ** 3), 1)
+            return None
+        meminfo = Path('/proc/meminfo')
+        if meminfo.is_file():
+            for line in meminfo.read_text(encoding='utf-8', errors='replace').splitlines():
+                if line.startswith('MemTotal:'):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return round(int(parts[1]) / (1024 ** 2), 1)
+        if hasattr(os, 'sysconf'):
+            page_size = os.sysconf('SC_PAGE_SIZE')
+            phys_pages = os.sysconf('SC_PHYS_PAGES')
+            if page_size > 0 and phys_pages > 0:
+                return round((page_size * phys_pages) / (1024 ** 3), 1)
+    except Exception:
+        pass
+    return None
+
+
+def _detect_apple_chip():
+    try:
+        proc = subprocess.run(
+            ['sysctl', '-n', 'machdep.cpu.brand_string'],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=2,
+            check=False,
+        )
+        brand = (proc.stdout or '').strip()
+        if proc.returncode == 0 and brand:
+            return brand
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return 'Apple Silicon'
+
+
+def _detect_disk_free_gb(tools_dir=None):
+    if tools_dir is not None:
+        target = Path(os.path.expandvars(str(tools_dir))).expanduser()
+    else:
+        override = os.environ.get('OPENEDIT_CRAFT_TOOLS_DIR', '').strip()
+        if override:
+            target = Path(os.path.expandvars(override)).expanduser()
+        else:
+            target = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'OpenEditTools'
+    probe = Path(os.path.abspath(str(target)))
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    if not probe.exists():
+        probe = Path.home()
+    try:
+        return round(shutil.disk_usage(probe).free / (1024 ** 3), 1), str(probe)
+    except OSError:
+        return None, str(probe)
+
+
+def detect_hardware(tools_dir=None):
+    """Detect local GPU/VRAM, Apple Silicon, system RAM, and free disk space for setup guidance."""
+    gpu_info = detect_gpu()
+    gpus = list(gpu_info.get('gpus') or [])
+    nvidia = bool(gpu_info.get('nvidia'))
+    gpu_name = None
+    vram_gb = None
+    parsed_gpus = [_parse_nvidia_gpu_entry(line) for line in gpus]
+    with_vram = [item for item in parsed_gpus if item[1] is not None]
+    if with_vram:
+        gpu_name, vram_gb = max(with_vram, key=lambda item: item[1])
+    elif parsed_gpus:
+        gpu_name, vram_gb = parsed_gpus[0]
+
+    arch = (platform.machine() or '').lower()
+    apple_silicon = sys.platform == 'darwin' and arch in ('arm64', 'aarch64')
+    cpu_count = os.cpu_count() or 1
+    ram_gb = _detect_ram_gb()
+    disk_free_gb, disk_path = _detect_disk_free_gb(tools_dir=tools_dir)
+    if apple_silicon and not gpu_name:
+        gpu_name = _detect_apple_chip()
+
+    parts = []
+    if nvidia:
+        label = gpu_name or 'NVIDIA 独显'
+        parts.append(f'{label} ({vram_gb:.1f} GB 显存)' if vram_gb is not None else label)
+    elif apple_silicon:
+        label = gpu_name or 'Apple Silicon'
+        parts.append(f'{label} (统一内存 {ram_gb:.0f} GB)' if ram_gb is not None else label)
+    else:
+        parts.append('核显 / CPU 模式')
+    if ram_gb is not None and not apple_silicon:
+        parts.append(f'{ram_gb:.0f} GB 内存')
+    if disk_free_gb is not None:
+        parts.append(f'剩余 {disk_free_gb:.1f} GB')
+
+    return {
+        'platform': sys.platform,
+        'arch': arch,
+        'cpu_count': cpu_count,
+        'nvidia': nvidia,
+        'apple_silicon': apple_silicon,
+        'gpus': gpus,
+        'gpu_name': gpu_name,
+        'vram_gb': vram_gb,
+        'ram_gb': ram_gb,
+        'disk_free_gb': disk_free_gb,
+        'disk_path': disk_path,
+        'summary': ' · '.join(parts),
+    }
 
 
 def detect_backends():

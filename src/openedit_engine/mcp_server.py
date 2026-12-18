@@ -453,6 +453,18 @@ def create_server(state_dir=None, *, check_releases=True):
         except (ValueError, OSError) as exc:
             return {'status': 'failed', 'error': str(exc)}
 
+    @server.tool(
+        meta={'ui': {'visibility': ['app']}},
+        structured_output=True,
+    )
+    async def wb_check_release() -> dict[str, Any]:
+        """App-only tool: check GitHub Releases for the workbench synchronously."""
+        try:
+            _invalidate_state_cache()
+            return await asyncio.to_thread(extensions.check_release)
+        except (ValueError, OSError) as exc:
+            return {'status': 'failed', 'error': str(exc)}
+
     return server
 
 

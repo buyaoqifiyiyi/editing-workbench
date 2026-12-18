@@ -994,6 +994,133 @@ pre.log {
   color: var(--fg-1);
 }
 
+.ver-card {
+  gap: 12px;
+}
+
+.ver-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ver-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ver-sub {
+  font-size: 12px;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.ver-card .ver-head .badge {
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+
+.ver-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ver-cell {
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ver-cell-label {
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+
+.ver-cell-val {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg-1);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ver-cell-val.is-warn {
+  color: var(--warn-fg);
+}
+
+.ver-msg-box {
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 12px;
+  color: var(--fg-2);
+}
+
+.ver-detail {
+  margin-top: 8px;
+}
+
+.ver-detail summary {
+  font-size: 11.5px;
+  color: var(--fg-3);
+  cursor: pointer;
+  user-select: none;
+}
+
+.ver-detail pre.log {
+  margin-top: 8px;
+}
+
+.ver-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ver-actions button {
+  border-radius: 999px;
+  padding: 6px 14px;
+}
+
+.hw-rec-card {
+  background: var(--bg-subtle);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 13px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+
+.hw-rec-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.hw-meta {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-1);
+  font-variant-numeric: tabular-nums;
+}
+
 .row-list {
   display: flex;
   flex-direction: column;
@@ -1202,5 +1329,11 @@ details.comp-details[open] .summary-chevron {
   }
   .ledger-items {
     gap: 12px 22px;
+  }
+}
+
+@media (max-width: 520px) {
+  .ver-grid {
+    grid-template-columns: 1fr;
   }
 }

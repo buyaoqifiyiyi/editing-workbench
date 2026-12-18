@@ -41,7 +41,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual({t.name for t in tools.tools},
                                      {'describe_operations', 'read_guide', 'search_knowledge',
                                       'start_job', 'job_status', 'read_job_output', 'cancel_job', 'craft_session', 'preview_frame', 'multicam_preview', 'effectcraft_layout', 'desktop_screenshot', 'caption_review',
-                                      'workbench_panel', 'wb_state', 'wb_install', 'wb_uninstall', 'wb_settings'})
+                                      'workbench_panel', 'wb_state', 'wb_install', 'wb_uninstall', 'wb_settings', 'wb_check_release'})
                     discovered = await client.call_tool('describe_operations', {})
                     self.assertFalse(discovered.is_error)
                     for op in ('doctor', 'validate', 'build', 'render-overlay', 'filmcraft-exec', 'effectcraft-exec'):
@@ -99,7 +99,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                     {t.name for t in tools.tools},
                     {'describe_operations', 'read_guide', 'search_knowledge',
                      'start_job', 'job_status', 'read_job_output', 'cancel_job', 'craft_session', 'preview_frame', 'multicam_preview', 'effectcraft_layout', 'desktop_screenshot', 'caption_review',
-                     'workbench_panel', 'wb_state', 'wb_install', 'wb_uninstall', 'wb_settings'},
+                     'workbench_panel', 'wb_state', 'wb_install', 'wb_uninstall', 'wb_settings', 'wb_check_release'},
                 )
                 described = (await client.call_tool('describe_operations', {})).structured_content
                 self.assertIn('validate', described['operation_schemas'])
@@ -165,6 +165,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                     'wb_install',
                     'wb_uninstall',
                     'wb_settings',
+                    'wb_check_release',
                 ):
                     self.assertEqual(tools[app_tool_name].meta['ui']['visibility'], ['app'])
 

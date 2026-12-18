@@ -71,22 +71,30 @@ function invalidateCache() {
 }
 
 async function runExtensionsCli(args, timeoutMs = 30000) {
-  const { stdout, stderr } = await execFileAsync(
-    PYTHON_EXE,
-    ['-I', '-m', 'openedit_engine', 'extensions', ...args],
-    {
-      timeout: timeoutMs,
-      maxBuffer: 8 * 1024 * 1024,
-      windowsHide: true,
-      env: process.env,
-    },
-  );
+  let stdout = '';
+  let stderr = '';
+  try {
+    ({ stdout, stderr } = await execFileAsync(
+      PYTHON_EXE,
+      ['-I', '-m', 'openedit_engine', 'extensions', ...args],
+      {
+        timeout: timeoutMs,
+        maxBuffer: 8 * 1024 * 1024,
+        windowsHide: true,
+        env: process.env,
+      },
+    ));
+  } catch (err) {
+    stdout = err?.stdout ? String(err.stdout) : '';
+    stderr = err?.stderr ? String(err.stderr) : (err instanceof Error ? err.message : String(err));
+  }
   const text = (stdout || '').trim();
   try {
-    return JSON.parse(text);
+    if (text) return JSON.parse(text);
   } catch {
-    return { status: 'failed', error: (stderr || text || 'Invalid JSON output').slice(0, 600) };
+    // fall through to structured error
   }
+  return { status: 'failed', error: (stderr || text || 'Invalid JSON output').slice(0, 600) };
 }
 
 async function refreshStateCache({ liveCloud = false } = {}) {
@@ -296,6 +304,21 @@ app.api('/api/settings', async (data) => {
     patchSettingsIntoCache(data, saved);
     void refreshStateCache().catch(() => {});
     return { settings: saved, state: cachedState };
+  } catch (err) {
+    return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+  }
+}, 'POST');
+
+app.api('/api/release/check', async () => {
+  try {
+    const res = await runExtensionsCli(['check-release'], 25000);
+    if (cachedState?.core && res && typeof res === 'object' && res.status) {
+      cachedState.core.release = res;
+      if (res.plugin_version !== undefined) {
+        cachedState.core.plugin_version = res.plugin_version;
+      }
+    }
+    return res;
   } catch (err) {
     return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
   }

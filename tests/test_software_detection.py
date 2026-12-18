@@ -175,6 +175,55 @@ class SoftwareDetectionTests(unittest.TestCase):
         self.assertEqual(fc_warn['version_status'], 'unverified_newer')
         self.assertTrue(fc_warn['warning'])
 
+    def test_detect_hardware_parses_nvidia_apple_silicon_and_integrated(self):
+        self.make_file('tools/marker.txt')
+        usage = type('Usage', (), {'free': 50 * 1024 ** 3})()
+
+        with patch.object(detection, 'detect_gpu', return_value={
+            'nvidia': True,
+            'gpus': [
+                'NVIDIA GeForce GTX 1650, 4096 MiB, 550.00',
+                'NVIDIA GeForce RTX 4060 Laptop GPU, 8188 MiB, 560.70',
+            ],
+        }), \
+                patch.object(detection.platform, 'machine', return_value='AMD64'), \
+                patch.object(detection.sys, 'platform', 'win32'), \
+                patch.object(detection, '_detect_ram_gb', return_value=32.0), \
+                patch.object(detection.shutil, 'disk_usage', return_value=usage):
+            hw_nv = detection.detect_hardware(tools_dir=self.root / 'tools' / 'missing' / 'sub')
+        self.assertTrue(hw_nv['nvidia'])
+        self.assertFalse(hw_nv['apple_silicon'])
+        self.assertEqual(hw_nv['gpu_name'], 'NVIDIA GeForce RTX 4060 Laptop GPU')
+        self.assertEqual(hw_nv['vram_gb'], 8.0)
+        self.assertEqual(hw_nv['ram_gb'], 32.0)
+        self.assertEqual(hw_nv['disk_free_gb'], 50.0)
+        self.assertEqual(Path(hw_nv['disk_path']), (self.root / 'tools').resolve())
+        self.assertIn('8.0 GB 显存', hw_nv['summary'])
+
+        with patch.object(detection, 'detect_gpu', return_value={'nvidia': False, 'gpus': []}), \
+                patch.object(detection.platform, 'machine', return_value='AMD64'), \
+                patch.object(detection.sys, 'platform', 'win32'), \
+                patch.object(detection, '_detect_ram_gb', return_value=16.0), \
+                patch.object(detection.shutil, 'disk_usage', return_value=usage):
+            hw_igpu = detection.detect_hardware(tools_dir=self.root / 'tools')
+        self.assertFalse(hw_igpu['nvidia'])
+        self.assertFalse(hw_igpu['apple_silicon'])
+        self.assertIsNone(hw_igpu['vram_gb'])
+        self.assertIsNone(hw_igpu['gpu_name'])
+        self.assertIn('核显 / CPU 模式', hw_igpu['summary'])
+        self.assertIn('16 GB 内存', hw_igpu['summary'])
+
+        with patch.object(detection, 'detect_gpu', return_value={'nvidia': False, 'gpus': []}), \
+                patch.object(detection.platform, 'machine', return_value='arm64'), \
+                patch.object(detection.sys, 'platform', 'darwin'), \
+                patch.object(detection, '_detect_apple_chip', return_value='Apple M3 Max'), \
+                patch.object(detection, '_detect_ram_gb', return_value=36.0), \
+                patch.object(detection.shutil, 'disk_usage', return_value=usage):
+            hw_mac = detection.detect_hardware(tools_dir=self.root / 'tools')
+        self.assertTrue(hw_mac['apple_silicon'])
+        self.assertEqual(hw_mac['gpu_name'], 'Apple M3 Max')
+        self.assertIn('Apple M3 Max (统一内存 36 GB)', hw_mac['summary'])
+
 
 if __name__ == '__main__':
     unittest.main()

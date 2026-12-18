@@ -4,6 +4,7 @@ import type {
   ComputeMode,
   JobView,
   ModelsCacheMode,
+  UpdateFeedback,
   WorkbenchHostBridge,
   WorkbenchState,
 } from './types';
@@ -17,6 +18,10 @@ export interface RenderContext {
   refreshingState: boolean;
   refreshingColab: boolean;
   refreshingFlow: boolean;
+  checkingUpdate: boolean;
+  verifyingVersions: boolean;
+  updatingWorkbench: boolean;
+  updateFeedback: UpdateFeedback | null;
   notice: string;
   job: JobView | null;
   onTabChange: (tab: ActiveTab) => void;
@@ -138,9 +143,9 @@ function renderModeStrip(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   const disabled = ctx.busy || ctx.savingSettings;
 
   const modes: Array<{ id: ComputeMode; label: string }> = [
-    { id: 'cloud_thin', label: '轻薄本云端' },
-    { id: 'hybrid', label: '双源混合' },
     { id: 'local', label: '仅本机' },
+    { id: 'hybrid', label: '双源混合' },
+    { id: 'cloud_thin', label: '轻薄本云端' },
   ];
   const modeGroup = el('div', { className: 'seg-group', role: 'group', 'aria-label': '算力模式' });
   for (const m of modes) {
@@ -597,6 +602,28 @@ function renderSummaryStrip(s: WorkbenchState, ctx: RenderContext): HTMLElement 
       el('span', { className: 'ledger-val' }, `${extsReady}/${extsTotal}`),
     ),
     ...(() => {
+      if (!s.hardware) return [];
+      const hw = s.hardware;
+      let hwShort = '核显 / CPU';
+      if (hw.nvidia) {
+        hwShort = `${hw.gpu_name || 'NVIDIA 独显'}${typeof hw.vram_gb === 'number' ? ` (${hw.vram_gb.toFixed(1)}G)` : ''}`;
+      } else if (hw.apple_silicon) {
+        hwShort = hw.gpu_name || 'Apple Silicon';
+      }
+      if (typeof hw.ram_gb === 'number') {
+        hwShort = `${hwShort} · ${Math.round(hw.ram_gb)}G 内存`;
+      }
+      return [
+        el(
+          'div',
+          { className: 'ledger-item' },
+          el('span', { className: 'ledger-label' }, '本机配置'),
+          el('span', { className: 'ledger-val' }, hwShort),
+          s.recommendation ? el('span', { className: 'ledger-sub' }, `推荐：${s.recommendation.title}`) : null,
+        ),
+      ];
+    })(),
+    ...(() => {
       const psComp = (s.companions || []).find((c) => c.id === 'retouch-workbench');
       if (!psComp) return [];
       const psLabel = psComp.ready
@@ -630,11 +657,265 @@ function renderSummaryStrip(s: WorkbenchState, ctx: RenderContext): HTMLElement 
   );
 }
 
+export function parseWorkbenchUpdateLog(rawLog: string, jobState: string): UpdateFeedback {
+  const detail = rawLog.trim();
+  const firstBrace = detail.indexOf('{');
+  const lastBrace = detail.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      const parsed = JSON.parse(detail.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object') {
+        const status = typeof parsed.status === 'string' ? parsed.status : '';
+        const msg = typeof parsed.message === 'string' && parsed.message.trim()
+          ? parsed.message.trim()
+          : (typeof parsed.error === 'string' && parsed.error.trim()
+            ? parsed.error.trim()
+            : (jobState === 'succeeded' ? '工作台已更新并刷新插件，请重启 Antigravity 生效。' : '更新失败，请展开详情查看原因。'));
+        const phase: UpdateFeedback['phase'] = (jobState === 'succeeded' && status !== 'failed') ? 'succeeded' : 'failed';
+        return { phase, ...(status ? { status } : {}), message: msg, ...(detail ? { detail } : {}) };
+      }
+    } catch {
+      // fall through to plain-text parsing
+    }
+  }
+  const phase: UpdateFeedback['phase'] = jobState === 'succeeded' ? 'succeeded' : 'failed';
+  const lines = detail.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const lastLine = lines[lines.length - 1] || '';
+  const message = phase === 'succeeded'
+    ? '工作台更新已完成，请重启 Antigravity 生效。'
+    : (lastLine || '更新失败，请查看详情。');
+  return { phase, message, ...(detail ? { detail } : {}) };
+}
+
+function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTMLElement {
+  const backendVer = s.core?.version || '?';
+  const uiVer = s.core?.plugin_version || backendVer;
+  const versionMismatch = Boolean(s.core?.plugin_version && s.core.plugin_version !== backendVer);
+  const release = s.core?.release;
+  const relStatus = release?.status || 'not_checked';
+  const rawLatest = release?.latest_tag ? String(release.latest_tag).replace(/^v/i, '') : '';
+  const hasUpdate = relStatus === 'update_available';
+  const targetVer = rawLatest || (relStatus === 'up_to_date' ? backendVer : '待检查');
+  const releasesUrl = release?.url || s.core?.releases_url || 'https://github.com/buyaoqifiyiyi/editing-workbench/releases';
+
+  let badgeText = '待检查';
+  let badgeTone = '';
+  if (ctx.updatingWorkbench) {
+    badgeText = '更新中...';
+    badgeTone = 'warn';
+  } else if (ctx.checkingUpdate) {
+    badgeText = '检查中...';
+  } else if (ctx.verifyingVersions) {
+    badgeText = '核验中...';
+  } else if (ctx.updateFeedback?.phase === 'failed') {
+    badgeText = '更新失败';
+    badgeTone = 'err';
+  } else if (ctx.updateFeedback?.phase === 'succeeded') {
+    if (ctx.updateFeedback.status === 'synced_dev') {
+      badgeText = '已同步本地';
+      badgeTone = 'ok';
+    } else if (ctx.updateFeedback.status === 'updated') {
+      badgeText = '已更新，请重启';
+      badgeTone = 'ok';
+    } else if (hasUpdate) {
+      badgeText = `发现新版 ${release?.latest_tag || `v${rawLatest}`}`;
+      badgeTone = 'warn';
+    } else if (versionMismatch) {
+      badgeText = '版本不一致';
+      badgeTone = 'warn';
+    } else if (relStatus === 'up_to_date') {
+      badgeText = '已是最新';
+      badgeTone = 'ok';
+    } else {
+      badgeText = '核验完成';
+      badgeTone = 'ok';
+    }
+  } else if (hasUpdate) {
+    badgeText = `发现新版 ${release?.latest_tag || `v${rawLatest}`}`;
+    badgeTone = 'warn';
+  } else if (versionMismatch) {
+    badgeText = '版本不一致';
+    badgeTone = 'warn';
+  } else if (relStatus === 'up_to_date') {
+    badgeText = '已是最新';
+    badgeTone = 'ok';
+  } else if (relStatus === 'failed') {
+    badgeText = '检查失败';
+    badgeTone = 'err';
+  } else if (relStatus === 'no_stable_release') {
+    badgeText = '暂无正式版';
+  }
+
+  let msgText = '点击检查更新以向 GitHub Releases 核对最新正式版。';
+  if (ctx.updateFeedback?.message) {
+    msgText = ctx.updateFeedback.message;
+  } else if (hasUpdate) {
+    msgText = `发现 GitHub 新正式版 ${release?.latest_tag || rawLatest}，点击「更新至 ${release?.latest_tag || `v${rawLatest}`}」即可拉取并刷新插件。`;
+  } else if (versionMismatch) {
+    msgText = `检测到界面插件 (${uiVer}) 与实际运行后台 (${backendVer}) 版本不一致，建议点击「立即更新」同步或重启 Antigravity。`;
+  } else if (relStatus === 'up_to_date') {
+    msgText = `当前已是最新正式版（${backendVer}），前后台版本一致。`;
+  } else if (relStatus === 'failed') {
+    msgText = `检查更新失败：${release?.error || '无法连接 GitHub Releases，请检查网络或代理设置后重试。'}`;
+  } else if (relStatus === 'no_stable_release') {
+    msgText = 'GitHub Releases 暂未发布正式版本，点击检查更新可随时重试。';
+  }
+
+  const msgChildren: Array<Node | string> = [el('div', null, msgText)];
+  if (ctx.updateFeedback?.detail) {
+    msgChildren.push(
+      el(
+        'details',
+        { className: 'ver-detail' },
+        el('summary', null, '查看技术详情'),
+        el('pre', { className: 'log' }, ctx.updateFeedback.detail),
+      ),
+    );
+  }
+
+  const updateBtnLabel = ctx.updatingWorkbench
+    ? '更新中...'
+    : (hasUpdate ? `更新至 ${release?.latest_tag || '新版'}` : (versionMismatch ? '立即更新' : '重新同步'));
+
+  const opBusy = ctx.busy || ctx.checkingUpdate || ctx.verifyingVersions || ctx.updatingWorkbench;
+
+  return el(
+    'section',
+    { className: 'setup-section ver-card' },
+    el(
+      'div',
+      { className: 'ver-head' },
+      el(
+        'div',
+        { className: 'ver-title-wrap' },
+        el('h2', { className: 'section-title' }, '运行版本与在线更新'),
+        el('span', { className: 'ver-sub' }, `${s.core?.editable_checkout ? '本机源码' : 'Stable'} · ${backendVer}`),
+      ),
+      el('span', { className: `badge${badgeTone ? ` ${badgeTone}` : ''}` }, badgeText),
+    ),
+    el(
+      'div',
+      { className: 'ver-grid' },
+      el(
+        'div',
+        { className: 'ver-cell' },
+        el('span', { className: 'ver-cell-label' }, '当前界面版本'),
+        el('span', { className: `ver-cell-val${versionMismatch ? ' is-warn' : ''}` }, uiVer),
+      ),
+      el(
+        'div',
+        { className: 'ver-cell' },
+        el('span', { className: 'ver-cell-label' }, '实际运行后台'),
+        el('span', { className: 'ver-cell-val' }, backendVer),
+      ),
+      el(
+        'div',
+        { className: 'ver-cell' },
+        el('span', { className: 'ver-cell-label' }, '通信桥接通道'),
+        el('span', { className: 'ver-cell-val' }, ctx.bridge.channelLabel),
+      ),
+      el(
+        'div',
+        { className: 'ver-cell' },
+        el('span', { className: 'ver-cell-label' }, '目标版本'),
+        el('span', { className: 'ver-cell-val' }, targetVer),
+      ),
+    ),
+    el('div', { className: 'ver-msg-box' }, ...msgChildren),
+    el(
+      'div',
+      { className: 'ver-actions' },
+      el(
+        'button',
+        { disabled: opBusy, onclick: () => void ctx.bridge.checkUpdate() },
+        ctx.checkingUpdate ? '检查中...' : '检查更新',
+      ),
+      el(
+        'button',
+        { disabled: opBusy, onclick: () => void ctx.bridge.verifyVersions() },
+        ctx.verifyingVersions ? '核验中...' : '核验前后台版本',
+      ),
+      el(
+        'button',
+        {
+          ...((hasUpdate || versionMismatch) ? { className: 'primary' } : {}),
+          disabled: opBusy,
+          onclick: () => void ctx.bridge.runWorkbenchUpdate(),
+        },
+        updateBtnLabel,
+      ),
+      el(
+        'button',
+        { onclick: () => ctx.bridge.openExternal(releasesUrl) },
+        '查看发布页',
+      ),
+    ),
+  );
+}
+
 function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   const wrap = el('div', { className: 'setup-stack' });
   const computeMode = s.settings?.compute_mode || 'local';
-  const release = s.core?.release;
-  const hasUpdate = release?.status === 'update_available';
+
+  wrap.append(renderVersionUpdateSection(s, ctx));
+
+  // Hardware-aware recommendation card
+  const rec = s.recommendation;
+  const hw = s.hardware;
+  let recCard: HTMLElement | null = null;
+  if (hw && rec) {
+    const recTier = (s.tiers || []).find((t) => t.id === rec.tier_id);
+    let recAction: HTMLElement;
+    if (computeMode === rec.compute_mode && Boolean(recTier?.ready)) {
+      recAction = statusPhrase('已按推荐配置就绪', 'ok');
+    } else if (recTier?.ready) {
+      recAction = el(
+        'button',
+        {
+          className: 'primary',
+          disabled: ctx.busy || ctx.savingSettings,
+          onclick: () => void ctx.bridge.saveSettings({ compute_mode: rec.compute_mode }, false),
+        },
+        '切换至推荐模式',
+      );
+    } else {
+      recAction = el(
+        'button',
+        {
+          className: 'primary',
+          disabled: ctx.busy || ctx.savingSettings,
+          onclick: () => {
+            void (async () => {
+              if (rec.tier_id !== 'cloud-gpu' && computeMode !== rec.compute_mode) {
+                await ctx.bridge.saveSettings({ compute_mode: rec.compute_mode }, false);
+              }
+              await ctx.bridge.startInstall('tier', rec.tier_id, recTier?.display_name || rec.title);
+            })();
+          },
+        },
+        '一键采用推荐组合',
+      );
+    }
+
+    recCard = el(
+      'div',
+      { className: 'hw-rec-card' },
+      el(
+        'div',
+        { className: 'hw-rec-main' },
+        el(
+          'div',
+          { className: 'row-title-line' },
+          el('span', { className: 'badge ok' }, '为当前电脑推荐'),
+          el('span', { className: 'row-title' }, rec.title),
+          rec.use_gpu ? el('span', { className: 'badge' }, '自动 CUDA') : null,
+        ),
+        el('div', { className: 'hw-meta' }, hw.summary),
+        el('p', { className: 'row-desc' }, rec.reason),
+      ),
+      recAction,
+    );
+  }
 
   // Tiers list (frameless hairline rows)
   const tierRows = el('div', { className: 'row-list' });
@@ -647,11 +928,11 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         ? statusPhrase(active ? '当前使用中' : '云端就绪', 'ok')
         : statusPhrase(`${t.installed_count}/${t.total_count}`, 'warn');
       if (t.ready && !active) {
-        btn = el('button', { className: 'primary', disabled: ctx.busy, onclick: () => void ctx.bridge.saveSettings({ compute_mode: 'cloud_thin' }, false) }, '切换此档');
+        btn = el('button', { ...(t.recommended ? { className: 'primary' } : {}), disabled: ctx.busy, onclick: () => void ctx.bridge.saveSettings({ compute_mode: 'cloud_thin' }, false) }, '切换此档');
       } else if (t.ready) {
         btn = el('button', { disabled: ctx.busy || ctx.refreshingColab, onclick: () => void ctx.bridge.refreshAccounts('colab') }, '实时核验');
       } else {
-        btn = el('button', { className: 'primary', disabled: ctx.busy, onclick: () => void ctx.bridge.startInstall('tier', t.id, t.display_name) }, '启用云端档');
+        btn = el('button', { ...(t.recommended ? { className: 'primary' } : {}), disabled: ctx.busy, onclick: () => void ctx.bridge.startInstall('tier', t.id, t.display_name) }, '启用云端档');
       }
     } else if (computeMode === 'cloud_thin' && t.cloud_covered) {
       status = statusPhrase(t.status_label || '云端接管', 'ok');
@@ -662,7 +943,7 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         : statusPhrase(`${t.installed_count}/${t.total_count}`, 'muted');
       btn = el(
         'button',
-        { ...(t.ready ? {} : { className: 'primary' }), disabled: ctx.busy, onclick: () => void ctx.bridge.startInstall('tier', t.id, t.display_name) },
+        { ...(t.recommended && !t.ready ? { className: 'primary' } : {}), disabled: ctx.busy, onclick: () => void ctx.bridge.startInstall('tier', t.id, t.display_name) },
         t.ready ? '修复' : '一步装齐',
       );
     }
@@ -674,7 +955,14 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         el(
           'div',
           { className: 'row-main' },
-          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, t.display_name), status, el('span', { className: 'row-size' }, t.approx_size)),
+          el(
+            'div',
+            { className: 'row-title-line' },
+            el('span', { className: 'row-title' }, t.display_name),
+            t.recommended ? el('span', { className: 'badge ok' }, '推荐') : null,
+            status,
+            el('span', { className: 'row-size' }, t.approx_size),
+          ),
           el('p', { className: 'row-desc' }, t.description),
         ),
         btn,
@@ -689,17 +977,9 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
       el(
         'div',
         { className: 'section-head' },
-        el('h2', { className: 'section-title' }, `工作台算力与安装档位（v${s.core?.version || '?'}）`),
-        el(
-          'button',
-          {
-            ...(hasUpdate ? { className: 'primary' } : {}),
-            disabled: ctx.busy,
-            onclick: () => void ctx.bridge.startInstall('workbench', 'core', '更新工作台'),
-          },
-          hasUpdate ? `更新至 ${release?.latest_tag || '新版'}` : '更新工作台插件',
-        ),
+        el('h2', { className: 'section-title' }, '工作台算力与安装档位'),
       ),
+      recCard,
       tierRows,
     ),
   );

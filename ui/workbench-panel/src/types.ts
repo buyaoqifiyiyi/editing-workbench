@@ -33,8 +33,34 @@ export interface TierItem {
   installed_count: number;
   ready: boolean;
   active?: boolean;
+  recommended?: boolean;
   cloud_covered?: boolean;
   status_label?: string;
+}
+
+export interface HardwareProfile {
+  platform: string;
+  arch: string;
+  cpu_count: number;
+  nvidia: boolean;
+  apple_silicon: boolean;
+  gpus: string[];
+  gpu_name?: string | null;
+  vram_gb?: number | null;
+  ram_gb?: number | null;
+  disk_free_gb?: number | null;
+  disk_path?: string;
+  summary: string;
+}
+
+export interface SetupRecommendation {
+  hardware_class: string;
+  tier_id: string;
+  compute_mode: ComputeMode;
+  use_gpu: boolean;
+  cloud_ready: boolean;
+  title: string;
+  reason: string;
 }
 
 export interface PersistentSession {
@@ -151,17 +177,33 @@ export interface CompanionWorkbenchItem {
   capabilities?: string[];
 }
 
+export interface UpdateFeedback {
+  phase: 'checking' | 'verifying' | 'updating' | 'succeeded' | 'failed';
+  status?: string;
+  message: string;
+  detail?: string;
+}
+
 export interface WorkbenchState {
   core: {
     version: string;
+    plugin_version?: string | null;
+    editable_checkout?: boolean;
+    releases_url?: string;
     ready: boolean;
     backends?: BackendItem[];
     release?: {
       status?: string;
       latest_tag?: string;
+      url?: string;
+      error?: string;
+      installed_version?: string;
+      finished_at?: number;
     };
   };
   tiers?: TierItem[];
+  hardware?: HardwareProfile;
+  recommendation?: SetupRecommendation;
   extensions: ExtensionItem[];
   components?: ComponentItem[];
   companions?: CompanionWorkbenchItem[];
@@ -200,11 +242,16 @@ export interface JobView {
 }
 
 export interface WorkbenchHostBridge {
+  channelLabel: string;
   refreshState: (opts?: { force?: boolean; liveCloud?: boolean }) => Promise<void>;
   refreshAccounts: (target: AccountRefreshTarget) => Promise<void>;
   saveSettings: (opts: SettingsUpdate, closeDrawer?: boolean) => Promise<void>;
   startInstall: (kind: 'workbench' | 'tier' | 'extension' | 'component', itemId: string, label: string) => Promise<void>;
   uninstallExtension: (itemId: string, label: string) => Promise<void>;
+  checkUpdate: () => Promise<void>;
+  verifyVersions: () => Promise<void>;
+  runWorkbenchUpdate: () => Promise<void>;
+  openExternal: (url: string) => void;
   startPersistentCloud: () => Promise<void>;
   stopAllCloud: () => Promise<void>;
   bootstrapCloud: () => Promise<void>;

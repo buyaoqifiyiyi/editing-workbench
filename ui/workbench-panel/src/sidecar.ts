@@ -1,9 +1,10 @@
-import { renderWorkbench } from './render';
+import { parseWorkbenchUpdateLog, renderWorkbench } from './render';
 import type {
   AccountRefreshTarget,
   ActiveTab,
   JobView,
   SettingsUpdate,
+  UpdateFeedback,
   WorkbenchHostBridge,
   WorkbenchState,
 } from './types';
@@ -52,6 +53,10 @@ let savingSettings = false;
 let refreshingState = false;
 let refreshingColab = false;
 let refreshingFlow = false;
+let checkingUpdate = false;
+let verifyingVersions = false;
+let updatingWorkbench = false;
+let updateFeedback: UpdateFeedback | null = null;
 let notice = '';
 let state: WorkbenchState | null = boot.state;
 let job: JobView | null = null;
@@ -91,6 +96,10 @@ function draw() {
     refreshingState,
     refreshingColab,
     refreshingFlow,
+    checkingUpdate,
+    verifyingVersions,
+    updatingWorkbench,
+    updateFeedback,
     notice,
     job,
     onTabChange: (tab) => {
@@ -358,12 +367,176 @@ async function cleanCachedModels(opts: { key?: string; all?: boolean }) {
   }
 }
 
+async function checkUpdate() {
+  checkingUpdate = true;
+  updateFeedback = { phase: 'checking', message: '正在向 GitHub Releases 核对最新正式版...' };
+  draw();
+  try {
+    const data = await apiPost('/api/release/check', {});
+    const status = typeof data?.status === 'string' ? data.status : 'failed';
+    if (state?.core && data) {
+      state = {
+        ...state,
+        core: {
+          ...state.core,
+          ...(data.plugin_version !== undefined ? { plugin_version: data.plugin_version as string | null } : {}),
+          ...(typeof data.editable_checkout === 'boolean' ? { editable_checkout: data.editable_checkout } : {}),
+          release: {
+            ...(state.core.release || {}),
+            status,
+            ...(typeof data.latest_tag === 'string' ? { latest_tag: data.latest_tag } : {}),
+            ...(typeof data.url === 'string' ? { url: data.url } : {}),
+            ...(typeof data.error === 'string' ? { error: data.error } : {}),
+            ...(typeof data.installed_version === 'string' ? { installed_version: data.installed_version } : {}),
+            ...(typeof data.finished_at === 'number' ? { finished_at: data.finished_at } : {}),
+          },
+        },
+      };
+      saveCachedState(state);
+    }
+    if (status === 'update_available') {
+      const tag = typeof data?.latest_tag === 'string' ? data.latest_tag : '新版';
+      updateFeedback = {
+        phase: 'succeeded',
+        status,
+        message: `发现新正式版 ${tag}，点击「更新至 ${tag}」即可拉取更新。`,
+      };
+    } else if (status === 'up_to_date') {
+      updateFeedback = {
+        phase: 'succeeded',
+        status,
+        message: `当前已是最新正式版（${state?.core?.version || '?'}）。`,
+      };
+    } else if (status === 'no_stable_release') {
+      updateFeedback = {
+        phase: 'succeeded',
+        status,
+        message: 'GitHub Releases 暂未发布正式版本。',
+      };
+    } else {
+      updateFeedback = {
+        phase: 'failed',
+        status: 'failed',
+        message: `检查更新失败：${String(data?.error || '无法连接 GitHub Releases，请检查网络或代理设置。')}`,
+      };
+    }
+  } catch (err) {
+    updateFeedback = {
+      phase: 'failed',
+      status: 'failed',
+      message: `检查更新失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  } finally {
+    checkingUpdate = false;
+    draw();
+  }
+}
+
+async function verifyVersions() {
+  verifyingVersions = true;
+  updateFeedback = { phase: 'verifying', message: '正在核验界面插件与后台引擎版本...' };
+  draw();
+  try {
+    await refreshState({ force: true });
+    if (notice) {
+      updateFeedback = { phase: 'failed', message: notice };
+      return;
+    }
+    const bVer = state?.core?.version || '?';
+    const uVer = state?.core?.plugin_version || null;
+    if (!uVer) {
+      updateFeedback = {
+        phase: 'succeeded',
+        message: `后台运行版本为 ${bVer}（尚未安装核心界面插件，可点击「重新同步」补齐）。`,
+      };
+    } else if (uVer === bVer) {
+      updateFeedback = {
+        phase: 'succeeded',
+        message: `前后台版本核验通过：当前界面与后台引擎均为 ${bVer}。`,
+      };
+    } else {
+      updateFeedback = {
+        phase: 'failed',
+        message: `检测到版本不一致：界面插件为 ${uVer}，实际后台为 ${bVer}，请点击「立即更新」或重启 Antigravity。`,
+      };
+    }
+  } finally {
+    verifyingVersions = false;
+    draw();
+  }
+}
+
+async function runWorkbenchUpdate() {
+  updatingWorkbench = true;
+  notice = '';
+  updateFeedback = { phase: 'updating', message: '正在从 GitHub 仓库拉取最新版本并刷新插件，请稍候...' };
+  draw();
+  try {
+    const startData = await apiPost('/api/install', {
+      kind: 'workbench',
+      item_id: 'core',
+      skip_runtime: false,
+      hf_mirror: Boolean(state?.settings?.hf_mirror),
+    });
+    const jobId = typeof startData?.job_id === 'string' ? startData.job_id : '';
+    if (!jobId) {
+      updateFeedback = {
+        phase: 'failed',
+        status: 'failed',
+        message: String(startData?.error || '未能启动工作台更新任务'),
+      };
+      return;
+    }
+    let finalState = 'running';
+    let finalLog = '';
+    const deadline = Date.now() + 600000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => window.setTimeout(resolve, 1200));
+      const poll = await apiGet(`/api/job?job_id=${encodeURIComponent(jobId)}`);
+      finalState = String(poll?.state || 'running');
+      finalLog = String(poll?.log || '');
+      if (finalState !== 'running' && finalState !== 'cancelling' && finalState !== 'timing_out') {
+        break;
+      }
+    }
+    if (finalState === 'running' || finalState === 'cancelling' || finalState === 'timing_out') {
+      updateFeedback = {
+        phase: 'failed',
+        status: 'failed',
+        message: '更新任务等待超时，请稍后核验前后台版本确认状态。',
+        ...(finalLog.trim() ? { detail: finalLog.trim() } : {}),
+      };
+    } else {
+      updateFeedback = parseWorkbenchUpdateLog(finalLog, finalState);
+    }
+    await refreshState({ force: true });
+  } catch (err) {
+    updateFeedback = {
+      phase: 'failed',
+      status: 'failed',
+      message: `更新失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  } finally {
+    updatingWorkbench = false;
+    draw();
+  }
+}
+
+function openExternal(url: string) {
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 const bridge: WorkbenchHostBridge = {
+  channelLabel: 'sidecar-http',
   refreshState,
   refreshAccounts,
   saveSettings,
   startInstall,
   uninstallExtension,
+  checkUpdate,
+  verifyVersions,
+  runWorkbenchUpdate,
+  openExternal,
   startPersistentCloud,
   stopAllCloud,
   bootstrapCloud,
