@@ -413,10 +413,15 @@ async function checkUpdate() {
         message: `发现新正式版 ${tag}，点击「更新至 ${tag}」即可拉取更新。`,
       };
     } else if (status === 'up_to_date') {
+      const curVer = state?.core?.version || '?';
+      const latestVer = typeof data?.latest_tag === 'string' ? String(data.latest_tag).replace(/^v/i, '') : '';
+      const ahead = Boolean(latestVer) && latestVer !== curVer;
       updateFeedback = {
         phase: 'succeeded',
         status,
-        message: `当前已是最新正式版（${state?.core?.version || '?'}）。`,
+        message: ahead
+          ? `本地版本（${curVer}）高于云端最新正式版（${latestVer}）；如刚推新标签，请等待 GitHub Actions 发版完成后再点击「检查更新」。`
+          : `当前已是最新正式版（${curVer}），前后台版本一致。`,
       };
     } else if (status === 'no_stable_release') {
       updateFeedback = {

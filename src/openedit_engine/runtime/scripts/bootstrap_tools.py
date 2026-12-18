@@ -68,6 +68,8 @@ CATALOG = (
             'x64': '59aa7c7f8e4ad2bb14ce58622b4d22d7ed0142172c5597a6a3f81f6eb20862da',
             'arm64': '07317c0ea859993c3210efe5cd45de208f0511cb40505183d1d66bddf9b642c2',
             'macos-universal': 'edabb29c2e2ff310e34fde6507283d2f56bda784231ac487719c2f755bfe0085',
+            'linux-x64': '4023f8c864ee2bf9b66319cd5b6e719e66c5f49b892720ae78bf62253af8d39d',
+            'linux-arm64': '4ecac95cf69162bcf1d6e1b4742ff971754255a2b4ead7754eac2228df20da7e',
         },
         'license': 'MIT OR Apache-2.0',
         'size_mb': 214,
@@ -84,6 +86,8 @@ CATALOG = (
             'x64': 'f644a1b66f91051e338f01370fb05932f6115dbfefb197f82d8fa6afa5bea20d',
             'arm64': '16518d05ecd741c55ff09460e1837c660609457135b989b7a4abf98db1e7498c',
             'macos-universal': '07bab56824ada3801cefee396beb901b275196fcbe9da80dc967744dc1703a90',
+            'linux-x64': 'd176035efd5abb0a8b55e387504aa9cf71d00b4fbd562d20f68fadf6fec73757',
+            'linux-arm64': '4a91cf28ab393173e5fee65db7d83b35ca0bf7ac2fa9d1294217603d12973fce',
         },
         'license': 'MIT OR Apache-2.0',
         'size_mb': 216,
@@ -561,8 +565,9 @@ def _craft_archive(entry):
         filename = f"{entry['app_id']}-cli-{entry['version']}-macos-universal.zip"
         return filename, entry['portable_sha256']['macos-universal']
     if sys.platform.startswith('linux'):
-        arch = 'arm64' if platform.machine().lower() in ('arm64', 'aarch64') else 'x86_64'
-        key = 'linux-arm64' if arch == 'arm64' else 'linux-x64'
+        is_arm64 = platform.machine().lower() in ('arm64', 'aarch64')
+        arch = 'aarch64' if is_arm64 else 'x86_64'
+        key = 'linux-arm64' if is_arm64 else 'linux-x64'
         digest = (entry.get('portable_sha256') or {}).get(key)
         if not digest:
             raise ValueError(f"Missing pinned Linux SHA-256 ({key}) for {entry['app_id']} {entry['version']}")

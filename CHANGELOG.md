@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.5.2（2026-12-18）
+
+- **补齐 Linux Craft 工具包 SHA-256 锁定并修复云端发版阻塞**：为 `bootstrap_tools.py` 中的 `filmcraft`（`0.21.0`）与 `effectcraft`（`0.26.0`）补齐 `linux-x64` / `linux-arm64` 哈希校验，修复 Linux ARM64 资产文件名架构映射（`aarch64`），并使 `tests/test_bootstrap.py` 跨平台兼容 `ubuntu-latest` 发版 CI，打通从 `v1.3.3` 停滞以来的云端 Release 自动发布。
+- **优化版本面板“本地领先云端”提示**：当本地运行版本高于 GitHub Releases 公开最新正式版时，面板不再矛盾地提示“当前已是最新正式版”，改为明确展示“本地领先云端”状态与等待发版引导。
+
 ## 1.5.1（2026-12-18）
 
 - **轻量插件首装与 3 步傻瓜式引导**：`bootstrap/install.ps1`、`bootstrap/install.sh`、`Install.cmd` 与 `Install-macOS.command` 默认走新增的 `-PluginOnly` / `--plugin-only` 模式，新用户将仓库发给 AI Agent 后只需 ~20 MB 秒装插件本体，打开 Antigravity 面板自动跳转到配置推荐页。

@@ -53,9 +53,10 @@ class BootstrapTests(unittest.TestCase):
                 pinned = entry['version']
                 wrong = root / f'{app}-99.9.9'
                 wrong.mkdir()
-                (wrong / f'{app}-cli.exe').touch()
+                (wrong / f'{app}-cli{detection._exe_suffix()}').touch()
                 self.assertFalse(bootstrap_tools.detect_component(entry, root, root)[0])
-                with patch.object(bootstrap_tools.platform, 'machine', return_value='AMD64'), \
+                with patch.object(bootstrap_tools.sys, 'platform', 'win32'), \
+                        patch.object(bootstrap_tools.platform, 'machine', return_value='AMD64'), \
                         patch.object(upstream_guard, '_download_verified_zip', side_effect=RuntimeError('end of fixture')) as fetch:
                     with self.assertRaisesRegex(RuntimeError, 'end of fixture'):
                         bootstrap_tools._install_craft_release(entry, root)
@@ -75,8 +76,33 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(fname, 'filmcraft-0.21.1-linux-x86_64.tar.gz')
         self.assertEqual(digest, 'deadbeef' * 8)
 
+        for app in ('filmcraft', 'effectcraft'):
+            real_entry = bootstrap_tools.CATALOG_BY_ID[app]
+            pinned = real_entry['version']
+            for machine_val, expected_arch, sha_key in (
+                ('x86_64', 'x86_64', 'linux-x64'),
+                ('aarch64', 'aarch64', 'linux-arm64'),
+            ):
+                with patch.object(bootstrap_tools.sys, 'platform', 'linux'), \
+                        patch.object(bootstrap_tools.platform, 'machine', return_value=machine_val):
+                    real_fname, real_digest = bootstrap_tools._craft_archive(real_entry)
+                self.assertEqual(real_fname, f'{app}-{pinned}-linux-{expected_arch}.tar.gz')
+                self.assertEqual(real_digest, real_entry['portable_sha256'][sha_key])
+                self.assertEqual(len(real_digest), 64)
+
         with tempfile.TemporaryDirectory(prefix='openedit-tar-test-') as tmp:
             root = Path(tmp)
+            good_tar = root / 'good.tar.gz'
+            with tarfile.open(good_tar, 'w:gz') as tf:
+                info = tarfile.TarInfo('portable/filmcraft-cli')
+                data = b'good-tar'
+                info.size = len(data)
+                info.mode = 0o755
+                tf.addfile(info, io.BytesIO(data))
+            good_out = root / 'good-out'
+            bootstrap_tools._extract_craft_archive(good_tar, good_out)
+            self.assertEqual((good_out / 'portable' / 'filmcraft-cli').read_bytes(), b'good-tar')
+
             evil_tar = root / 'evil.tar.gz'
             with tarfile.open(evil_tar, 'w:gz') as tf:
                 info = tarfile.TarInfo('../escape.txt')
@@ -229,14 +255,26 @@ class CraftReleaseInstallTests(unittest.TestCase):
         self.enterContext(patch.object(bootstrap_tools, '_system_ffmpeg_status', return_value={
             'ffmpeg': 'fake-ffmpeg', 'ffprobe': 'fake-ffprobe',
         }))
+        sha_key = (
+            'linux-x64' if sys.platform.startswith('linux')
+            else ('macos-universal' if sys.platform == 'darwin' else 'x64')
+        )
         for app in self.apps:
             entry = bootstrap_tools.CATALOG_BY_ID[app]
             buffer = io.BytesIO()
-            with zipfile.ZipFile(buffer, 'w') as zf:
-                zf.writestr(f'portable/{self.cli_name(app)}', f'release-{app}'.encode())
+            cli_payload = f'release-{app}'.encode()
+            if sys.platform.startswith('linux'):
+                with tarfile.open(fileobj=buffer, mode='w:gz') as tf:
+                    info = tarfile.TarInfo(f'portable/{self.cli_name(app)}')
+                    info.size = len(cli_payload)
+                    info.mode = 0o755
+                    tf.addfile(info, io.BytesIO(cli_payload))
+            else:
+                with zipfile.ZipFile(buffer, 'w') as zf:
+                    zf.writestr(f'portable/{self.cli_name(app)}', cli_payload)
             self.payloads[app] = buffer.getvalue()
             self.enterContext(patch.dict(entry['portable_sha256'], {
-                'x64': hashlib.sha256(self.payloads[app]).hexdigest(),
+                sha_key: hashlib.sha256(self.payloads[app]).hexdigest(),
             }))
         self.enterContext(patch('urllib.request.urlopen', side_effect=self.fetch))
 

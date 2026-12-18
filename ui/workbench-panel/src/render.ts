@@ -695,6 +695,7 @@ function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTML
   const relStatus = release?.status || 'not_checked';
   const rawLatest = release?.latest_tag ? String(release.latest_tag).replace(/^v/i, '') : '';
   const hasUpdate = relStatus === 'update_available';
+  const localAhead = relStatus === 'up_to_date' && Boolean(rawLatest) && rawLatest !== backendVer;
   const targetVer = rawLatest || (relStatus === 'up_to_date' ? backendVer : '待检查');
   const releasesUrl = release?.url || s.core?.releases_url || 'https://github.com/buyaoqifiyiyi/editing-workbench/releases';
 
@@ -723,6 +724,9 @@ function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTML
     } else if (versionMismatch) {
       badgeText = '版本不一致';
       badgeTone = 'warn';
+    } else if (localAhead) {
+      badgeText = '本地领先云端';
+      badgeTone = '';
     } else if (relStatus === 'up_to_date') {
       badgeText = '已是最新';
       badgeTone = 'ok';
@@ -736,6 +740,8 @@ function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTML
   } else if (versionMismatch) {
     badgeText = '版本不一致';
     badgeTone = 'warn';
+  } else if (localAhead) {
+    badgeText = '本地领先云端';
   } else if (relStatus === 'up_to_date') {
     badgeText = '已是最新';
     badgeTone = 'ok';
@@ -753,6 +759,8 @@ function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTML
     msgText = `发现 GitHub 新正式版 ${release?.latest_tag || rawLatest}，点击「更新至 ${release?.latest_tag || `v${rawLatest}`}」即可拉取并刷新插件。`;
   } else if (versionMismatch) {
     msgText = `检测到界面插件 (${uiVer}) 与实际运行后台 (${backendVer}) 版本不一致，建议点击「立即更新」同步或重启 Antigravity。`;
+  } else if (localAhead) {
+    msgText = `本地版本（${backendVer}）高于云端最新正式版（${rawLatest}）；如刚推新标签，请等待 GitHub Actions 发版完成后再点击「检查更新」。`;
   } else if (relStatus === 'up_to_date') {
     msgText = `当前已是最新正式版（${backendVer}），前后台版本一致。`;
   } else if (relStatus === 'failed') {
