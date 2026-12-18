@@ -6,7 +6,10 @@ import os
 from pathlib import Path
 import sys
 
-import cv2
+try:
+    import cv2
+except ImportError:
+    cv2 = None
 import numpy as np
 from PIL import Image
 
@@ -16,6 +19,12 @@ import runtime_core as core
 import runtime_paths
 
 _VIDEO_EXT = {'.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v', '.mxf', '.ts'}
+
+
+def _require_cv2():
+    if cv2 is None:
+        raise RuntimeError('opencv-python (cv2) is required for video decoding in shot_search')
+    return cv2
 
 
 def _cache_root(explicit=None):
@@ -38,14 +47,15 @@ def _find_siglip2_files(bundle_dir):
 
 
 def _detect_shots(video_path, *, detector='auto', stride=1.0, adaptive_threshold=3.0):
-    cap = cv2.VideoCapture(str(video_path))
+    cv = _require_cv2()
+    cap = cv.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise ValueError(f'Failed to open video: {video_path}')
     try:
-        fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        fps = float(cap.get(cv.CAP_PROP_FPS) or 30.0)
         if fps <= 0:
             fps = 30.0
-        n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        n_frames = int(cap.get(cv.CAP_PROP_FRAME_COUNT) or 0)
         dur = max(0.1, n_frames / fps)
     finally:
         cap.release()
@@ -101,15 +111,16 @@ def _detect_shots(video_path, *, detector='auto', stride=1.0, adaptive_threshold
 
 
 def _extract_midframe(cap, mid_s, fps, n_frames):
+    cv = _require_cv2()
     idx = max(0, min(max(0, n_frames - 1), int(round(mid_s * fps))))
-    cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+    cap.set(cv.CAP_PROP_POS_FRAMES, idx)
     ok, bgr = cap.read()
     if not ok:
-        cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+        cap.set(cv.CAP_PROP_POS_FRAMES, 0)
         ok, bgr = cap.read()
     if not ok:
         raise ValueError('Failed to decode midpoint keyframe')
-    return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+    return cv.cvtColor(bgr, cv.COLOR_BGR2RGB)
 
 
 def _siglip2_input_size(vision_sess, model_dir=None):
@@ -148,7 +159,10 @@ def _siglip2_input_size(vision_sess, model_dir=None):
 
 def _siglip2_image_embedding(rgb, vision_sess, *, model_dir=None):
     in_w, in_h = _siglip2_input_size(vision_sess, model_dir=model_dir)
-    small = cv2.resize(rgb, (in_w, in_h), interpolation=cv2.INTER_AREA).astype(np.float32)
+    if cv2 is not None:
+        small = cv2.resize(rgb, (in_w, in_h), interpolation=cv2.INTER_AREA).astype(np.float32)
+    else:
+        small = np.asarray(Image.fromarray(rgb).resize((in_w, in_h), Image.Resampling.BILINEAR), dtype=np.float32)
     norm = (small / 255.0 - 0.5) / 0.5
     inputs = vision_sess.get_inputs()
     in_name = inputs[0].name if inputs else 'pixel_values'
@@ -317,11 +331,12 @@ def run_shot_search(args):
 
         cache_misses += 1
         ranges, _, fps = _detect_shots(vid, detector=args.detector, stride=stride, adaptive_threshold=adaptive_threshold)
-        cap = cv2.VideoCapture(str(vid))
+        cv = _require_cv2()
+        cap = cv.VideoCapture(str(vid))
         if not cap.isOpened():
             raise ValueError(f'Failed to open video for keyframes: {vid}')
         try:
-            n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            n_frames = int(cap.get(cv.CAP_PROP_FRAME_COUNT) or 0)
             vid_shots = []
             for s_idx, (a, b) in enumerate(ranges):
                 mid_s = round(0.5 * (a + b), 4)
@@ -389,10 +404,11 @@ def run_shot_search(args):
     # Extract clean thumbnails for top-K matched shots only
     for rank_idx, (score, sh) in enumerate(ranked[:top_k], start=1):
         thumb_path = thumbs_dir / f'rank_{rank_idx:02d}_shot_{sh["shot_index"]:03d}.jpg'
-        cap = cv2.VideoCapture(sh['video'])
+        cv = _require_cv2()
+        cap = cv.VideoCapture(sh['video'])
         try:
-            fps_v = float(cap.get(cv2.CAP_PROP_FPS) or 30.0) or 30.0
-            n_f = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            fps_v = float(cap.get(cv.CAP_PROP_FPS) or 30.0) or 30.0
+            n_f = int(cap.get(cv.CAP_PROP_FRAME_COUNT) or 0)
             rgb = _extract_midframe(cap, sh['mid_time'], fps_v, n_f)
             Image.fromarray(rgb, mode='RGB').save(thumb_path, quality=90)
         finally:
