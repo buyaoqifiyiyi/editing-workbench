@@ -1,6 +1,14 @@
 # 更新日志
 
-## 未发布（Unreleased）
+## 1.4.0（2026-12-18）
+
+- **云端 Colab 瘦客户端与高速缓存管线**：新增 Colab GPU 云端 AI 套件、Drive 惰性模型缓存、并行分片 Range 下载 / 8MB 断点续传与 SHA-256 去重、无损智能预压缩与直通、NVENC+FP16 异步管线、本地重型 AI 清理；固定云端 Linux 同步标签并接入 TRELLIS.2 与 Qwen3-VL 审查追踪。
+- **云端全维穿帮审查（`blooper-qc`）**：接入 VideoScore2 + YuNet/SFace + Grounding DINO + Qwen3-VL 商业安全流水线及 1280p/8fps QC 代理。
+- **AIGC 片型路由与提示词编译升级**：新增 `aigc-production-workflows` 指南与 `prompt-craft route` 片型工作流路由、反僵硬 I2V 门禁、`motion_showreel` 风格配置，修复 Windows GBK 控制台 UTF-8 输出问题。
+- **PS 修图工作台协同与面板重设计**：新增 `retouch-bridge`（`.pcraft` 分层导入、视频抽帧交接与多路径 ArtCraft CLI 自动探测）、协作伙伴状态探测，以及工作台面板极简无边框单色细线重设计。
+- **剪辑质检增强**：补全 HyperFrames 子合成扫描与反 AI 排版门禁、提炼 `cinema_trailer` / `corporate_promo` 质检规则并修复 `applyFill` 与 4K MotionTile 内存溢出。
+
+## 1.3.2 – 1.3.3（2026-12-12）
 
 ### 短剧导演、提示词净化与切点审片升级
 - **提示词防污染与系列人物圣经（`prompt_guard.py` + `openedit gflow lint`）**：落地 `no-pink-elephant` 负面禁令去污检测、多主体跨角色属性串色检测、`cast-bible.json` 系列人物与中近景群演独立纯净 `ref_*.jpg` 强制覆盖校验、以及同场光影一致性/围城机位侧/溃退统一方向矢量的镜表拦截闸。
