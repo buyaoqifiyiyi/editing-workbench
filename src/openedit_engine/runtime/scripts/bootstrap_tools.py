@@ -619,11 +619,57 @@ def _cached_craft_cli(entry, tools_root, preferred=None):
     return None
 
 
+def _verified_active_craft_cli(entry, tools_root, state=None):
+    app_id = entry['app_id']
+    tools_path = Path(tools_root).resolve()
+    if state is None:
+        try:
+            state = software_detection._read_upstream_state(tools_path / 'upstream-state.json')
+        except ValueError:
+            return None, None
+    pair = state.get('active_pair') if isinstance(state, dict) else None
+    verified = state.get('verified_versions') if isinstance(state, dict) else None
+    if not isinstance(pair, dict) or not isinstance(verified, dict):
+        return None, None
+    rel = pair.get(app_id)
+    info = verified.get(app_id)
+    if not isinstance(rel, str) or not rel.strip() or not isinstance(info, dict):
+        return None, None
+    if info.get('release_verified') is False:
+        return None, None
+    ver = info.get('version')
+    zip_sha = info.get('zip_sha256')
+    cli_sha = info.get('cli_sha256')
+    if not all(isinstance(val, str) and val.strip() for val in (ver, zip_sha, cli_sha)):
+        return None, None
+    parsed_ver = software_detection.parse_semver(ver)
+    pinned_ver = software_detection.parse_semver(entry['version'])
+    if parsed_ver is None or pinned_ver is None or parsed_ver < pinned_ver:
+        return None, None
+    if parsed_ver == pinned_ver:
+        try:
+            _, expected_digest = _craft_archive(entry)
+        except (KeyError, TypeError, ValueError):
+            return None, None
+        if zip_sha.strip().lower() != expected_digest.lower():
+            return None, None
+    try:
+        cli = software_detection._resolve_pair_cli(tools_path, app_id, rel)
+    except ValueError:
+        return None, None
+    if not file_hash.matches(cli, cli_sha):
+        return None, None
+    return cli, info
+
+
 def detect_component(entry, tools_dir, engine_dir, *, preferred=None):
     """Check strictly within tools_dir / engine_dir (except ffmpeg system check) if component is present."""
     cid = entry['id']
     kind = entry['kind']
     if kind == 'github_craft_release':
+        verified_cli, _ = _verified_active_craft_cli(entry, tools_dir)
+        if verified_cli is not None:
+            return True, str(verified_cli)
         cli = _cached_craft_cli(entry, tools_dir, preferred)
         return (cli is not None, str(cli) if cli else None)
     if kind == 'system_ffmpeg':
@@ -781,12 +827,23 @@ def _activate_craft_release(tools_root, state_path, state, components, before_sw
     craft = {item['id']: item for item in components if item['id'] in CRAFT_APPS}
     pair = {app: Path(craft[app]['path']).relative_to(tools_root).as_posix() for app in CRAFT_APPS}
     paths = software_detection.resolve_active_pair(tools_root, pair)
+    old_pair = state.get('active_pair') if isinstance(state.get('active_pair'), dict) else {}
     verified = {}
+    preserved_all = True
     for app, cli in paths.items():
         entry = CATALOG_BY_ID[app]
+        existing_cli, existing_info = _verified_active_craft_cli(entry, tools_root, state)
+        if existing_cli is not None and existing_cli == cli and old_pair.get(app) == pair[app]:
+            verified[app] = dict(existing_info)
+            continue
+        preserved_all = False
         version = entry['version']
         _, digest = _craft_archive(entry)
         verified[app] = dict(version=version, tag='v' + version, zip_sha256=digest, cli_sha256=file_hash.sha256(cli))
+    if preserved_all and old_pair == pair:
+        if before_switch is not None:
+            before_switch()
+        return {app: str(path) for app, path in paths.items()}
     old_verified = state.get('verified_versions')
     same_release = state.get('workbench_release') is True and isinstance(old_verified, dict) and all(
         isinstance(old_verified.get(app), dict)
@@ -1013,7 +1070,15 @@ def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_e
             active_paths = {}
         total = len(selected)
         for idx, entry in enumerate(selected, start=1):
-            present, found_path = detect_component(entry, tools_root, engine_root, preferred=active_paths.get(entry['id']))
+            existing_cli, existing_info = (
+                _verified_active_craft_cli(entry, tools_root, state if full_pair else None)
+                if entry['id'] in selected_craft and not force
+                else (None, None)
+            )
+            if existing_cli is not None:
+                present, found_path = True, str(existing_cli)
+            else:
+                present, found_path = detect_component(entry, tools_root, engine_root, preferred=active_paths.get(entry['id']))
             rec = {
                 'id': entry['id'],
                 'tier': entry['tier'],
@@ -1021,7 +1086,11 @@ def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_e
                 'approx_size_mb': entry['size_mb'],
             }
             if entry['id'] in selected_craft:
-                rec['version'] = entry['version']
+                rec['version'] = (
+                    existing_info['version']
+                    if present and not force and existing_info and existing_info.get('version')
+                    else entry['version']
+                )
             if present and not (force and entry['kind'] != 'system_ffmpeg'):
                 rec.update(status='already_installed', path=found_path)
                 summary['already_installed'] += 1

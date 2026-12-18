@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.5.3（2026-12-18）
+
+- **复用已校验的 Craft 后端，避免安装推荐组合时重复下载与版本降级**：修复 `bootstrap_tools.py` 仅检索新版 `*-workbench` 缓存目录而忽略 `upstream-state.json` 中已通过 `active_pair` / `verified_versions` 校验的现有 `filmcraft`（如 `0.21.1`）与 `effectcraft`（`0.26.0`）的问题；满足版本与 SHA-256 校验时直接判定为 `already_installed` 跳过重复下载，并防止已验高版本被回写成低基线版本。
+
 ## 1.5.2（2026-12-18）
 
 - **补齐 Linux Craft 工具包 SHA-256 锁定并修复云端发版阻塞**：为 `bootstrap_tools.py` 中的 `filmcraft`（`0.21.0`）与 `effectcraft`（`0.26.0`）补齐 `linux-x64` / `linux-arm64` 哈希校验，修复 Linux ARM64 资产文件名架构映射（`aarch64`），并使 `tests/test_bootstrap.py` 跨平台兼容 `ubuntu-latest` 发版 CI，打通从 `v1.3.3` 停滞以来的云端 Release 自动发布。

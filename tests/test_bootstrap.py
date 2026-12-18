@@ -414,6 +414,60 @@ class CraftReleaseInstallTests(unittest.TestCase):
         craft_activation.rollback(self.tools, self.state_path)
         self.assertEqual(self.active(), {app: str(path) for app, path in old.items()})
 
+    def test_verified_active_pair_is_reused_without_redownload_or_downgrade(self):
+        fc_cli = self.make_cli('filmcraft', '0.21.1')
+        ec_cli = self.make_cli('effectcraft', '0.26.0')
+        _, ec_zip_sha = bootstrap_tools._craft_archive(bootstrap_tools.CATALOG_BY_ID['effectcraft'])
+        seed_state = {
+            'schema_version': 1,
+            'active_pair': {
+                'filmcraft': fc_cli.relative_to(self.tools).as_posix(),
+                'effectcraft': ec_cli.relative_to(self.tools).as_posix(),
+            },
+            'verified_versions': {
+                'filmcraft': {
+                    'version': '0.21.1',
+                    'tag': 'v0.21.1',
+                    'zip_sha256': 'a' * 64,
+                    'cli_sha256': bootstrap_tools.file_hash.sha256(fc_cli),
+                },
+                'effectcraft': {
+                    'version': '0.26.0',
+                    'tag': 'v0.26.0',
+                    'zip_sha256': ec_zip_sha,
+                    'cli_sha256': bootstrap_tools.file_hash.sha256(ec_cli),
+                },
+            },
+        }
+        self.state_path.write_text(json.dumps(seed_state), encoding='utf-8')
+        before_bytes = self.state_path.read_bytes()
+
+        reused = self.install()
+        self.assertEqual(reused['status'], 'passed')
+        self.assertEqual(reused['summary']['already_installed'], 3)
+        self.assertEqual(self.downloads, [])
+        self.assertEqual(self.state_path.read_bytes(), before_bytes)
+        by_id = {item['id']: item for item in reused['components']}
+        self.assertEqual(by_id['filmcraft']['version'], '0.21.1')
+        self.assertEqual(by_id['effectcraft']['version'], '0.26.0')
+        self.assertEqual(reused['craft_pair'], {'filmcraft': str(fc_cli), 'effectcraft': str(ec_cli)})
+
+        # Tampering only effectcraft triggers redownload of effectcraft while preserving filmcraft 0.21.1
+        ec_cli.write_bytes(b'corrupted-effectcraft-binary')
+        repaired = self.install()
+        self.assertEqual(repaired['status'], 'passed')
+        self.assertEqual(self.downloads, ['effectcraft'])
+        after_state = json.loads(self.state_path.read_text(encoding='utf-8'))
+        self.assertEqual(after_state['active_pair']['filmcraft'], fc_cli.relative_to(self.tools).as_posix())
+        self.assertEqual(after_state['verified_versions']['filmcraft']['version'], '0.21.1')
+        self.assertNotEqual(after_state['active_pair']['effectcraft'], ec_cli.relative_to(self.tools).as_posix())
+
+        # Explicit force=True still downloads a fresh release pair
+        self.downloads.clear()
+        forced = self.install(force=True)
+        self.assertEqual(forced['status'], 'passed')
+        self.assertEqual(self.downloads, ['filmcraft', 'effectcraft'])
+
     def test_macos_craft_archive_rife_url_and_torch_index(self):
         with patch.object(bootstrap_tools.sys, 'platform', 'darwin'):
             for app in ('filmcraft', 'effectcraft'):
