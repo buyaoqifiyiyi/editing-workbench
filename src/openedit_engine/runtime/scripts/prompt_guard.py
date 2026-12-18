@@ -83,7 +83,7 @@ _CROWD_NONHUMAN_GUARD_RE = re.compile(
     re.IGNORECASE,
 )
 _HUMAN_LIMB_VERB_RE = re.compile(
-    r'(叉腰|握拳|攥缰绳|竖大拇指|十指紧扣|双手抱胸|hand\s+on\s+hip|human\s+hand|clenched\s+fist)',
+    r'(叉腰|撑腰|握拳|攥缰绳|竖大拇指|十指紧扣|双手抱胸|hand\s+on\s+hip|human\s+hand|clenched\s+fist)',
     re.IGNORECASE,
 )
 _STAMPEDE_RE = re.compile(
@@ -169,10 +169,60 @@ _ANY_CAMERA_ANCHOR_RE = re.compile(
     r'\brack\s*focus\b|\bdutch\b|\bwhip\b|\bfpv\b|\bpush\s*in\b|\bpull\s*(?:out|back)\b|'
     r'cel\s+layout|cel\s+layer|layout\s+(?:pan|rise|descent|pull|scale)|background\s+(?:layout\s+)?scroll|'
     r'canted\s+diagonal|perspective\s+layout|'
-    r'定机位|固定机位|机位静止|推镜|缓推|前推|推轨|退镜|拉镜|后拉|横移|升降|左摇|右摇|仰摇|俯摇|升起|下降|拉升|下沉|'
+    r'定机位|固定机位|机位静止|推镜|缓推|前推|推近|推轨|退镜|拉镜|后拉|拉远|拉起|降镜|横移|横摇|俯拍|仰拍|升降|左摇|右摇|仰摇|俯摇|升起|下降|拉升|下沉|'
     r'跟拍|环绕|摇臂|手持|拉焦|变焦|甩镜|穿行|版面平移|版面同比例|版面等比|版面滚动|版面自|版面垂直|版面水平|固定版面|'
     r'层间视差|多角度背板|斜角倾构图|前景线稿虚化|分层清晰度)',
     re.IGNORECASE,
+)
+
+VIDEO_MODEL_IDS = frozenset({
+    'veo', 'veo-lite', 'veo3', 'veo31', 'seedance', 'sora', 'kling', 'wan',
+    'runway', 'hailuo', 'happywan', 'omni-1.2', 'vidu', 'luma', 'pixverse', 'omnihuman',
+})
+_RICH_CAMERA_RE = re.compile(
+    r'(' + _ANY_CAMERA_ANCHOR_RE.pattern + r'|\b(?:1[4-9]|[2-9]\d|1\d\d|200)mm\b|'
+    r'景别|机位|近景|中景|中近景|全景|大全景|特写|大特写|俯角|仰角|平视|'
+    r'\bclose-?up\b|\bmedium\s+shot\b|\bwide\s+shot\b|\bmacro\b|\beye\s*level\b|\blow\s+angle\b|\bhigh\s+angle\b)',
+    re.IGNORECASE,
+)
+_RICH_DEPTH_RE = re.compile(
+    r'(前景|中景|后景|中后景|纵深|远山|天际|城墙|墙垛|层层|背景|桌前|阶下|沙场|殿柱|'
+    r'\bforeground\b|\bmidground\b|\bbackground\b|\blayered\b|depth\s+of\s+field|\bbehind\b|\bhorizon\b|\bplinth\b|\bcorridor\b)',
+    re.IGNORECASE,
+)
+_RICH_LIGHT_MAT_RE = re.compile(
+    r'(\b\d{4}k\b|主光|逆光|侧光|顶光|补光|暖光|冷光|日光|天光|轮廓光|高光|哑光|漫反|反光|镜面|'
+    r'绒毛|木纹|缎面|铠甲|金属|光斑|阴影|色温|材质|伦勃朗|赛璐璐|色指定|线宽|'
+    r'\bchiaroscuro\b|\brembrandt\b|\bbacklight\b|\brim\s+light\b|\bpractical\s+light\b|'
+    r'\bmatte\b|\bspecular\b|\bcaustics?\b|\bportra\b|\bvision3\b|\bcinestill\b|\bwarm\s+light\b|\bcool\s+light\b)',
+    re.IGNORECASE,
+)
+_RICH_MOTION_BEAT_RE = re.compile(
+    r'(\d+(?:\.\d+)?\s*(?:s|秒)|→|随后|紧接着|瞬间|渐强|缓推|拉远|扑跪|拔旗|挥扇|掀盖|翻倒|横穿|冲撞|打转|跌落|抬起|指向|急刹|'
+    r'\bthen\b|\blands\b|\bripples\b|\bswells\b|\bdetaches\b|\btriggers\b|\bturns\b|\breaches\b|\bsteps\b|\bsways\b)',
+    re.IGNORECASE,
+)
+_RICH_SUPPORT_RE = re.compile(
+    r'(物理支撑|贴墙|抠住|撑地|踏地|踩|坐实|稳立|抓地|倚|抵|抱胸|托|按在|握|盘坐|单膝|接触影|重心|承重|挂在|扣实|'
+    r'\bcontact\s+shadow\b|\bresting\s+on\b|\bgripping\b|\bplanted\b|\bsupported\s+by\b|\bseated\b|\bweight\b)',
+    re.IGNORECASE,
+)
+_RICH_AUDIO_RE = re.compile(
+    r'(声音|音效|台词|对白|战鼓|拟音|混响|嗡鸣|咔咔|回响|破音|气音|无背景配乐|'
+    r'\bsfx:|ambient|\bdialogue:|\bspeech:|no\s+background\s+music|\broom\s+tone\b|\bfoley\b|\bn/a\b)',
+    re.IGNORECASE,
+)
+_STRIP_NEG_SENTENCE_RE = re.compile(
+    r'(?:严禁|禁止|绝不|绝无|不要|别画|勿画|绝对不要|绝不允许|无现代|无文字|无字幕|无水印|no\s+\w+|without\s+\w+)[^，。；;\n.]{0,40}',
+    re.IGNORECASE,
+)
+_RICH_DIMENSION_LABELS = (
+    ('camera_framing', '景别与机位轨迹'),
+    ('depth_layers', '前中后景纵深'),
+    ('lighting_material', '主光色温与材质反光'),
+    ('motion_beat', '分秒动作因果'),
+    ('physical_support', '肢体与物理支撑'),
+    ('audio_timeline', '声音与拟音时间线'),
 )
 
 _2D_MEDIUM_HINT_RE = re.compile(
@@ -316,10 +366,7 @@ def lint_camera_motion_prompt(prompt, *, model=None, is_video=False, strict_came
         return []
     warnings = []
     norm_model = str(model or '').strip().lower()
-    video_mode = bool(is_video or norm_model in (
-        'veo', 'veo-lite', 'veo3', 'veo31', 'seedance', 'sora', 'kling', 'wan',
-        'runway', 'hailuo', 'happywan', 'omni-1.2', 'vidu', 'luma', 'pixverse', 'omnihuman',
-    ))
+    video_mode = bool(is_video or norm_model in VIDEO_MODEL_IDS)
     if video_mode and not _MULTI_SHOT_MARKER_RE.search(text):
         axes = [axis for axis, pat in _CAMERA_AXIS_PATTERNS.items() if pat.search(text)]
         limit = 2 if norm_model.startswith('kling') else 3
@@ -429,6 +476,61 @@ def lint_physics_and_model_rules(prompt, *, model=None, duration=None, aspect=No
     return warnings
 
 
+def score_video_prompt_richness(prompt, *, medium=None):
+    """Score 6 directorial detail dimensions on affirmative video prompt content (anti-dryness check)."""
+    _ = medium
+    text = str(prompt or '').strip()
+    if not text:
+        return {
+            'dimensions': {k: False for k, _ in _RICH_DIMENSION_LABELS},
+            'score': 0,
+            'max_score': len(_RICH_DIMENSION_LABELS),
+            'missing': [label for _, label in _RICH_DIMENSION_LABELS],
+            'effective_units': 0,
+            'passed': False,
+        }
+    affirmative = _STRIP_NEG_SENTENCE_RE.sub('', text)
+    cjk_count = len(re.findall(r'[\u4e00-\u9fff]', affirmative))
+    en_words = len(re.findall(r"[A-Za-z0-9']+", affirmative))
+    effective_units = cjk_count + (2 * en_words)
+
+    dimensions = {
+        'camera_framing': bool(_RICH_CAMERA_RE.search(text)),
+        'depth_layers': bool(_RICH_DEPTH_RE.search(text)),
+        'lighting_material': bool(_RICH_LIGHT_MAT_RE.search(text)),
+        'motion_beat': bool(_RICH_MOTION_BEAT_RE.search(text)),
+        'physical_support': bool(_RICH_SUPPORT_RE.search(text)),
+        'audio_timeline': bool(_RICH_AUDIO_RE.search(text)),
+    }
+    score = sum(1 for v in dimensions.values() if v)
+    missing = [label for key, label in _RICH_DIMENSION_LABELS if not dimensions[key]]
+    return {
+        'dimensions': dimensions,
+        'score': score,
+        'max_score': len(_RICH_DIMENSION_LABELS),
+        'missing': missing,
+        'effective_units': effective_units,
+        'passed': bool(score >= 4 and effective_units >= 60),
+    }
+
+
+def lint_video_prompt_richness(prompt, *, is_video=False, model=None, medium=None):
+    """Warn when a video prompt is sparse/dry and lacks concrete directorial detail."""
+    text = str(prompt or '').strip()
+    norm_model = str(model or '').strip().lower()
+    if not text or not (is_video or norm_model in VIDEO_MODEL_IDS):
+        return []
+    rep = score_video_prompt_richness(text, medium=medium)
+    if rep['passed']:
+        return []
+    missing_desc = '、'.join(rep['missing']) if rep['missing'] else '具体正向画面密度'
+    return [(
+        f"Sparse video prompt warning (richness {rep['score']}/{rep['max_score']}, effective={rep['effective_units']}): "
+        f"missing {missing_desc}; enrich via LibTV 0-credit video/storyboard Skill + local 3-step cleanup "
+        "or expand all 6 director dimensions (camera/depth/lighting+material/motion-beat/support/audio)."
+    )]
+
+
 def lint_prompt(
     prompt,
     refs=None,
@@ -440,6 +542,7 @@ def lint_prompt(
     aspect=None,
     has_initial_frame=False,
     strict_camera=False,
+    strict_richness=False,
 ):
     """Run all prompt-hygiene linters in deterministic order."""
     warnings = []
@@ -459,6 +562,8 @@ def lint_prompt(
         has_initial_frame=has_initial_frame,
         is_video=is_video,
     ))
+    if strict_richness:
+        warnings.extend(lint_video_prompt_richness(prompt, is_video=is_video, model=model, medium=medium))
     return warnings
 
 
@@ -487,7 +592,7 @@ def _resolve_workflow_mode(bible, *, workflow_mode=None, genre=None):
     return 'continuity_first'
 
 
-def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None, workflow_mode=None, genre=None):
+def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None, workflow_mode=None, genre=None, strict_richness=False):
     """Validate episodic cast reference coverage, workflow-aware keyframe policy, and spatial blocking."""
     errors = []
     warnings = []
@@ -606,6 +711,7 @@ def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None, wo
                 duration=shot.get('duration'),
                 aspect=shot.get('aspect'),
                 has_initial_frame=bool(shot.get('start_frame_from') or shot.get('initial_frame')),
+                strict_richness=strict_richness,
             ):
                 warnings.append(f'{sid}: {w}')
 

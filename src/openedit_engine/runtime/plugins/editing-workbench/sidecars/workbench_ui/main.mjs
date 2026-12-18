@@ -11,6 +11,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const PYTHON_EXE = process.env.OPENEDIT_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,48}$/;
 const MAX_LOG_CHARS = 32768;
+const MAX_STREAM_CHARS = 16384;
 const MAX_JOBS = 32;
 const STATE_TTL_MS = 20000;
 const INDEX_PATH = join(__dirname, 'index.html');
@@ -27,6 +28,43 @@ let inFlightRefresh = null;
 function appendLog(job, chunk) {
   const next = job.log + chunk;
   job.log = next.length > MAX_LOG_CHARS ? next.slice(next.length - MAX_LOG_CHARS) : next;
+}
+
+function appendStream(job, streamKey, chunk) {
+  const nextStream = (job[streamKey] || '') + chunk;
+  job[streamKey] = nextStream.length > MAX_STREAM_CHARS ? nextStream.slice(nextStream.length - MAX_STREAM_CHARS) : nextStream;
+  appendLog(job, chunk);
+}
+
+function serializeJob(job) {
+  if (!job) return null;
+  return {
+    job_id: job.job_id,
+    kind: job.kind || null,
+    item_id: job.item_id || null,
+    label: job.label || null,
+    state: job.state,
+    returncode: job.returncode ?? null,
+    started_at: job.started_at ?? null,
+    log: job.log || '',
+    stdout_tail: job.stdout_tail || '',
+    stderr_tail: job.stderr_tail || '',
+  };
+}
+
+function findActiveJob(kinds = null) {
+  const list = [...jobs.values()];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const job = list[i];
+    if (job && (job.state === 'running' || job.state === 'cancelling' || job.state === 'timing_out')) {
+      if (!kinds || kinds.includes(job.kind)) return job;
+    }
+  }
+  return null;
+}
+
+function currentActiveJobSnapshot() {
+  return serializeJob(findActiveJob(['workbench', 'tier', 'extension', 'component', 'cloud']));
 }
 
 function pruneJobs() {
@@ -58,7 +96,8 @@ function buildHydratedHtml() {
   if (!cachedState || !tpl.includes(HYDRATION_MARKER)) {
     return tpl.replace(HYDRATION_MARKER, '');
   }
-  const safeJson = JSON.stringify(cachedState).replace(/</g, '\\u003c');
+  const hydrated = { ...cachedState, active_job: currentActiveJobSnapshot() };
+  const safeJson = JSON.stringify(hydrated).replace(/</g, '\\u003c');
   return tpl.replace(HYDRATION_MARKER, `<script>window.__INITIAL_STATE__=${safeJson};</script>`);
 }
 
@@ -218,20 +257,25 @@ app.page('/', () => {
 app.api('/api/state', async (data) => {
   const liveCloud = data?.live_cloud === true || data?.live_cloud === 'true' || data?.live_cloud === '1';
   const force = data?.force === true || data?.force === 'true' || data?.force === '1';
+  const activeJob = currentActiveJobSnapshot();
   try {
     if (!liveCloud && !force && cachedState && cachedState.core) {
       const stale = !isCacheFresh();
       if (stale) {
         void refreshStateCache().catch(() => {});
       }
-      return { ...cachedState, _cached: true, _stale: stale };
+      return { ...cachedState, active_job: activeJob, _cached: true, _stale: stale };
     }
-    return await refreshStateCache({ liveCloud });
+    const fresh = await refreshStateCache({ liveCloud });
+    if (fresh && typeof fresh === 'object') {
+      return { ...fresh, active_job: currentActiveJobSnapshot() };
+    }
+    return fresh;
   } catch (err) {
     if (cachedState && cachedState.core && !liveCloud) {
-      return { ...cachedState, _cached: true, _stale: true };
+      return { ...cachedState, active_job: activeJob, _cached: true, _stale: true };
     }
-    return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+    return { status: 'failed', error: err instanceof Error ? err.message : String(err), active_job: activeJob };
   }
 }, 'GET');
 
@@ -313,6 +357,11 @@ app.api('/api/install', async (data) => {
   if (!kind || !SAFE_ID_RE.test(itemId)) {
     return { status: 'rejected', error: 'Invalid kind or item_id' };
   }
+  const existing = findActiveJob(['workbench', 'tier', 'extension', 'component']);
+  if (existing) {
+    return { ...serializeJob(existing), attached: true };
+  }
+  const label = (typeof data?.label === 'string' && data.label.trim()) ? data.label.trim() : itemId;
   const args = ['-I', '-m', 'openedit_engine', 'extensions', 'install', '--kind', kind, '--id', itemId];
   if (data?.skip_runtime === true || data?.skip_runtime === 'true') args.push('--skip-runtime');
   if (data?.hf_mirror === true || data?.hf_mirror === 'true') args.push('--hf-mirror');
@@ -321,9 +370,16 @@ app.api('/api/install', async (data) => {
   const jobId = randomUUID().slice(0, 12);
   const job = {
     job_id: jobId,
+    kind,
+    item_id: itemId,
+    label,
     state: 'running',
     returncode: null,
-    log: `启动安装任务: ${kind} / ${itemId}\n`,
+    started_at: Date.now(),
+    log: '',
+    stdout_tail: '',
+    stderr_tail: '',
+    child: null,
   };
   jobs.set(jobId, job);
 
@@ -332,29 +388,63 @@ app.api('/api/install', async (data) => {
     windowsHide: true,
     env: process.env,
   });
-  child.stdout?.on('data', (buf) => appendLog(job, buf.toString('utf8')));
-  child.stderr?.on('data', (buf) => appendLog(job, buf.toString('utf8')));
+  job.child = child;
+  child.stdout?.on('data', (buf) => appendStream(job, 'stdout_tail', buf.toString('utf8')));
+  child.stderr?.on('data', (buf) => appendStream(job, 'stderr_tail', buf.toString('utf8')));
   child.on('error', (err) => {
+    job.child = null;
     job.state = 'failed';
     job.returncode = -1;
-    appendLog(job, `\n启动失败: ${err.message}\n`);
+    appendStream(job, 'stderr_tail', `\n启动失败: ${err.message}\n`);
   });
   child.on('close', (code) => {
+    job.child = null;
     job.returncode = typeof code === 'number' ? code : 1;
-    job.state = code === 0 ? 'succeeded' : 'failed';
+    if (job.state === 'cancelling') {
+      job.state = 'cancelled';
+    } else {
+      job.state = code === 0 ? 'succeeded' : 'failed';
+    }
     invalidateCache();
     void refreshStateCache().catch(() => {});
   });
 
-  return { job_id: jobId, state: 'running' };
+  return serializeJob(job);
 }, 'POST');
 
 app.api('/api/job', (data) => {
   const jobId = typeof data?.job_id === 'string' ? data.job_id : '';
   const job = jobs.get(jobId);
   if (!job) return { job_id: jobId, state: 'unknown', log: '任务不存在或已清理' };
-  return { job_id: job.job_id, state: job.state, returncode: job.returncode, log: job.log };
+  return serializeJob(job);
 }, 'GET');
+
+app.api('/api/job/cancel', (data) => {
+  const jobId = typeof data?.job_id === 'string' ? data.job_id.trim() : '';
+  const job = jobs.get(jobId);
+  if (!job) return { job_id: jobId, state: 'unknown', error: '任务不存在或已结束' };
+  if ((job.state === 'running' || job.state === 'timing_out') && job.child && !job.child.killed) {
+    job.state = 'cancelling';
+    appendStream(job, 'stderr_tail', '\n[OpenEdit] 已收到取消指令，正在停止后台任务...\n');
+    const pid = job.child.pid;
+    if (process.platform === 'win32' && pid) {
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {
+        try {
+          if (job.child && !job.child.killed) job.child.kill();
+        } catch {
+          // ignore if already exited
+        }
+      });
+    } else {
+      try {
+        job.child.kill('SIGTERM');
+      } catch {
+        // ignore if already exited
+      }
+    }
+  }
+  return serializeJob(job);
+}, 'POST');
 
 app.api('/api/uninstall', async (data) => {
   const itemId = typeof data?.item_id === 'string' ? data.item_id.trim() : '';
@@ -471,13 +561,24 @@ app.api('/api/cloud/stop', async () => {
 }, 'POST');
 
 app.api('/api/cloud/bootstrap', () => {
+  const existing = findActiveJob(['cloud']);
+  if (existing) {
+    return { ...serializeJob(existing), attached: true };
+  }
   pruneJobs();
   const jobId = randomUUID().slice(0, 12);
   const job = {
     job_id: jobId,
+    kind: 'cloud',
+    item_id: 'bootstrap',
+    label: '云端一键初始化',
     state: 'running',
     returncode: null,
-    log: '启动云端一键初始化（Colab + rclone + Linux 剪辑核心 + Manifest）...\n',
+    started_at: Date.now(),
+    log: '',
+    stdout_tail: '',
+    stderr_tail: '',
+    child: null,
   };
   jobs.set(jobId, job);
   const child = spawn(PYTHON_EXE, ['-I', '-m', 'openedit_engine', 'cloud', 'bootstrap', '--live'], {
@@ -485,20 +586,27 @@ app.api('/api/cloud/bootstrap', () => {
     windowsHide: true,
     env: process.env,
   });
-  child.stdout?.on('data', (buf) => appendLog(job, buf.toString('utf8')));
-  child.stderr?.on('data', (buf) => appendLog(job, buf.toString('utf8')));
+  job.child = child;
+  child.stdout?.on('data', (buf) => appendStream(job, 'stdout_tail', buf.toString('utf8')));
+  child.stderr?.on('data', (buf) => appendStream(job, 'stderr_tail', buf.toString('utf8')));
   child.on('error', (err) => {
+    job.child = null;
     job.state = 'failed';
     job.returncode = -1;
-    appendLog(job, `\n启动失败: ${err.message}\n`);
+    appendStream(job, 'stderr_tail', `\n启动失败: ${err.message}\n`);
   });
   child.on('close', (code) => {
+    job.child = null;
     job.returncode = typeof code === 'number' ? code : 1;
-    job.state = code === 0 ? 'succeeded' : 'failed';
+    if (job.state === 'cancelling') {
+      job.state = 'cancelled';
+    } else {
+      job.state = code === 0 ? 'succeeded' : 'failed';
+    }
     invalidateCache();
     void refreshStateCache().catch(() => {});
   });
-  return { job_id: jobId, state: 'running' };
+  return serializeJob(job);
 }, 'POST');
 
 app.api('/api/cloud/cache-clean', async (data) => {

@@ -1,3 +1,4 @@
+import { formatJobPresentation, humanizeErrorMessage } from './job-format';
 import type {
   ActiveTab,
   CloudProfile,
@@ -28,9 +29,13 @@ export interface RenderContext {
   updateFeedback: UpdateFeedback | null;
   notice: string;
   job: JobView | null;
+  jobLogOpen: boolean;
+  cancellingJob: boolean;
   onTabChange: (tab: ActiveTab) => void;
   onToggleSettings: () => void;
-  onDismissJob: () => void;
+  onToggleJobLog: () => void;
+  onCancelJob: () => void;
+  onCloseJob: () => void;
   bridge: WorkbenchHostBridge;
 }
 
@@ -328,12 +333,14 @@ function renderColabCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   }
 
   const actions = el('div', { className: 'actions' });
+  const jobRunning = ctx.job?.state === 'running' || ctx.job?.state === 'cancelling' || ctx.job?.state === 'timing_out';
+  const taskBusy = ctx.busy || jobRunning;
   actions.append(
     el(
       'button',
       {
         ...(!cliInstalled ? { className: 'primary' } : {}),
-        disabled: ctx.busy,
+        disabled: taskBusy,
         onclick: () => void ctx.bridge.startInstall('extension', 'colab', 'Colab Cloud GPU'),
       },
       cliInstalled ? '下载/更新' : '下载安装',
@@ -363,7 +370,7 @@ function renderColabCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         'button',
         {
           className: !ready ? 'primary' : '',
-          disabled: ctx.busy,
+          disabled: taskBusy,
           onclick: () => void ctx.bridge.bootstrapCloud(),
         },
         '一键初始化',
@@ -389,7 +396,7 @@ function renderColabCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         'button',
         {
           className: 'primary',
-          disabled: ctx.busy,
+          disabled: taskBusy,
           onclick: () => void ctx.bridge.startPersistentCloud(),
         },
         '开启常驻机',
@@ -552,6 +559,7 @@ function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   }
 
   const actions = el('div', { className: 'actions' });
+  const flowJobRunning = ctx.job?.state === 'running' || ctx.job?.state === 'cancelling' || ctx.job?.state === 'timing_out';
   if (!egoInstalled) {
     actions.append(
       el(
@@ -569,7 +577,7 @@ function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
       el(
         'button',
         {
-          disabled: ctx.busy,
+          disabled: ctx.busy || flowJobRunning,
           onclick: () => void ctx.bridge.startInstall('extension', 'gflow', 'Google Flow (查积分 CLI)'),
         },
         cliInstalled ? '更新 CLI' : '装查积分 CLI',
@@ -707,12 +715,13 @@ function renderLibtvCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   );
 
   const actions = el('div', { className: 'actions' });
+  const libtvJobRunning = ctx.job?.state === 'running' || ctx.job?.state === 'cancelling' || ctx.job?.state === 'timing_out';
   actions.append(
     el(
       'button',
       {
         ...(!pluginInstalled && !configured ? { className: 'primary' } : {}),
-        disabled: ctx.busy,
+        disabled: ctx.busy || libtvJobRunning,
         onclick: () => void ctx.bridge.startInstall('extension', 'libtv', 'LibTV (云端视频与配音)'),
       },
       pluginInstalled || configured ? '下载/更新' : '下载安装',
@@ -1086,12 +1095,19 @@ export function parseWorkbenchUpdateLog(rawLog: string, jobState: string): Updat
       const parsed = JSON.parse(detail.slice(firstBrace, lastBrace + 1)) as Record<string, unknown>;
       if (parsed && typeof parsed === 'object') {
         const status = typeof parsed.status === 'string' ? parsed.status : '';
-        const msg = typeof parsed.message === 'string' && parsed.message.trim()
-          ? parsed.message.trim()
-          : (typeof parsed.error === 'string' && parsed.error.trim()
-            ? parsed.error.trim()
-            : (jobState === 'succeeded' ? '工作台已更新并刷新插件，请重启 Antigravity 生效。' : '更新失败，请展开详情查看原因。'));
+        const rawErr = typeof parsed.error === 'string' && parsed.error.trim() ? parsed.error.trim() : '';
         const phase: UpdateFeedback['phase'] = (jobState === 'succeeded' && status !== 'failed') ? 'succeeded' : 'failed';
+        let msg = '';
+        if (typeof parsed.message === 'string' && parsed.message.trim()) {
+          msg = parsed.message.trim();
+        } else if (rawErr) {
+          const hum = humanizeErrorMessage(rawErr);
+          msg = hum.hint ? `${hum.summary}（${hum.hint}）` : hum.summary;
+        } else {
+          msg = phase === 'succeeded'
+            ? '工作台已更新并刷新插件，请重启 Antigravity 生效。'
+            : '更新未能完成，可展开下方技术详情查看原因。';
+        }
         return { phase, ...(status ? { status } : {}), message: msg, ...(detail ? { detail } : {}) };
       }
     } catch {
@@ -1099,11 +1115,11 @@ export function parseWorkbenchUpdateLog(rawLog: string, jobState: string): Updat
     }
   }
   const phase: UpdateFeedback['phase'] = jobState === 'succeeded' ? 'succeeded' : 'failed';
-  const lines = detail.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const lastLine = lines[lines.length - 1] || '';
-  const message = phase === 'succeeded'
-    ? '工作台更新已完成，请重启 Antigravity 生效。'
-    : (lastLine || '更新失败，请查看详情。');
+  if (phase === 'succeeded') {
+    return { phase, message: '工作台更新已完成，请重启 Antigravity 生效。', ...(detail ? { detail } : {}) };
+  }
+  const hum = humanizeErrorMessage(detail);
+  const message = hum.hint ? `${hum.summary}（${hum.hint}）` : hum.summary;
   return { phase, message, ...(detail ? { detail } : {}) };
 }
 
@@ -1195,7 +1211,8 @@ function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTML
       el(
         'details',
         { className: 'ver-detail' },
-        el('summary', null, '查看技术详情'),
+        el('summary', null, '查看运行日志（排错用）'),
+        el('div', { className: 'ver-detail-actions' }, copyCmdButton(ctx.updateFeedback.detail, '复制日志')),
         el('pre', { className: 'log' }, ctx.updateFeedback.detail),
       ),
     );
@@ -1818,48 +1835,114 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
     cacheRows,
   );
 
-  // Collapsible local components
-  const comps = s.components || [];
-  let compDetails: HTMLElement | null = null;
-  if (comps.length > 0) {
-    const installed = comps.filter((c) => c.installed).length;
-    const compTable = el('div', { className: 'comp-table' });
+  // Plain-Chinese 3-column Self-Service Full-Strength Models Catalog
+  const comps = (s.components || []).filter((c) => c.user_facing !== false);
+  const cloudExclusive = s.cloud_exclusive_models || [];
+  const cloudReadyFlag = Boolean(s.cloud?.ready);
+  let modelsSection: HTMLElement | null = null;
+  if (comps.length > 0 || cloudExclusive.length > 0) {
+    const installedCount = comps.filter((c) => c.installed).length;
+    const legacyCount = comps.filter((c) => !c.installed && c.legacy_present).length;
+    const fmtSize = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`);
+
+    const modelTable = el(
+      'div',
+      { className: 'model-table' },
+      el(
+        'div',
+        { className: 'model-head' },
+        el('span', { className: 'model-col-name' }, '模型名字'),
+        el('span', { className: 'model-col-req' }, '配置要求（内存 + 显存）'),
+        el('span', { className: 'model-col-func' }, '功能'),
+        el('span', { className: 'model-col-act' }, '操作'),
+      ),
+    );
+
     for (const c of comps) {
-      compTable.append(
+      const statusBadge = c.installed
+        ? statusPhrase('已就绪', 'ok')
+        : (c.legacy_present ? statusPhrase('旧轻量版', 'warn') : statusPhrase('未安装', 'muted'));
+      const fitChip = !c.installed && c.fit_label
+        ? el('span', { className: `model-fit${c.fit_status === 'tight' ? ' tight' : ''}` }, c.fit_label)
+        : null;
+      const actionCell = c.installed
+        ? el('span', { className: 'model-done' }, '已装满血')
+        : el(
+            'button',
+            {
+              ...(c.legacy_present ? { className: 'primary' } : {}),
+              disabled: installBusy,
+              onclick: () => void ctx.bridge.startInstall('component', c.id, c.display_name || c.id),
+            },
+            c.legacy_present ? '升级满血' : '安装',
+          );
+
+      modelTable.append(
         el(
           'div',
-          { className: 'comp-row' },
+          { className: 'model-row' },
           el(
             'div',
-            { className: 'row-title-line' },
-            el('span', { className: 'row-title' }, c.id),
-            statusPhrase(c.installed ? '已安装' : '未安装', c.installed ? 'ok' : 'muted'),
-            el('span', { className: 'row-size' }, `${c.tier} · ${c.size_mb} MB · ${c.license}`),
+            { className: 'model-col-name' },
+            el('span', { className: 'model-name-text' }, c.display_name || c.id),
+            el('div', { className: 'model-name-tags' }, statusBadge, fitChip),
           ),
-          el('span', { className: 'row-desc' }, c.description),
+          el(
+            'div',
+            { className: 'model-col-req' },
+            el('span', null, c.hw_req || '--'),
+            el('span', { className: 'model-size-sub' }, fmtSize(c.size_mb)),
+          ),
+          el('div', { className: 'model-col-func' }, c.plain_func || c.description),
+          el('div', { className: 'model-col-act' }, actionCell),
         ),
       );
     }
-    compDetails = el(
-      'details',
-      { className: 'comp-details' },
+
+    for (const cm of cloudExclusive) {
+      modelTable.append(
+        el(
+          'div',
+          { className: 'model-row is-cloud' },
+          el(
+            'div',
+            { className: 'model-col-name' },
+            el('span', { className: 'model-name-text' }, cm.display_name),
+            el('div', { className: 'model-name-tags' }, statusPhrase(cloudReadyFlag ? 'Colab 已就绪' : '需接 Colab', cloudReadyFlag ? 'ok' : 'muted')),
+          ),
+          el('div', { className: 'model-col-req' }, el('span', null, cm.hw_req)),
+          el('div', { className: 'model-col-func' }, cm.plain_func),
+          el('div', { className: 'model-col-act' }, el('span', { className: 'model-done' }, '云端专享')),
+        ),
+      );
+    }
+
+    const summaryRight = legacyCount > 0
+      ? `本机满血 ${installedCount}/${comps.length} · 有 ${legacyCount} 项旧轻量版可升级`
+      : `本机满血已装 ${installedCount}/${comps.length} 项`;
+    modelsSection = el(
+      'section',
+      { className: 'setup-section' },
       el(
-        'summary',
-        null,
-        el('span', null, `底层开源组件清单（本机已检出 ${installed}/${comps.length} 项）`),
-        el('span', { className: 'summary-chevron' }, svgIcon(ICON_CHEVRON_DOWN, 14)),
+        'div',
+        { className: 'section-head' },
+        el('h2', { className: 'section-title' }, 'AI 模型清单（全满血 · 按需自选）'),
+        el('span', { className: 'row-size' }, summaryRight),
       ),
-      compTable,
+      modelTable,
     );
   }
 
   if (!coreReady) {
     if (onboardSteps) wrap.append(onboardSteps);
-    wrap.append(tiersSection, cloudGuideSection, extSection, versionSection, cacheSection);
+    wrap.append(tiersSection);
+    if (modelsSection) wrap.append(modelsSection);
+    wrap.append(cloudGuideSection, extSection, versionSection, cacheSection);
   } else {
-    wrap.append(versionSection, tiersSection, cloudGuideSection, extSection, cacheSection);
+    wrap.append(versionSection, tiersSection);
+    if (modelsSection) wrap.append(modelsSection);
+    wrap.append(cloudGuideSection, extSection, cacheSection);
   }
-  if (compDetails) wrap.append(compDetails);
 
   return wrap;
 }
@@ -2002,21 +2085,110 @@ export function renderWorkbench(root: HTMLElement, ctx: RenderContext): void {
   shell.append(el('div', { className: 'banner', hidden: !bannerText }, bannerText));
 
   if (ctx.job) {
+    const pres = formatJobPresentation(ctx.job);
     const jobRunning = ctx.job.state === 'running' || ctx.job.state === 'cancelling' || ctx.job.state === 'timing_out';
-    const jobTitle = jobRunning
-      ? `${ctx.job.label} · 正在下载与安装...`
-      : (ctx.job.state === 'succeeded' ? `${ctx.job.label} · 已完成` : `${ctx.job.label} · 执行失败`);
+    const badgeClass = pres.tone === 'err' ? 'err' : (pres.tone === 'ok' ? 'ok' : (pres.tone === 'warn' ? 'warn' : ''));
+    const headActions = el('div', { className: 'job-head-actions' });
+    headActions.append(
+      el(
+        'button',
+        { className: 'ghost', onclick: () => ctx.onToggleJobLog() },
+        ctx.jobLogOpen ? '收起日志' : '查看日志',
+      ),
+    );
+    if (pres.rawLog) {
+      headActions.append(copyCmdButton(pres.rawLog, '复制日志'));
+    }
+    if (jobRunning && ctx.job.canCancel !== false) {
+      headActions.append(
+        el(
+          'button',
+          {
+            className: 'danger',
+            disabled: ctx.cancellingJob || ctx.job.state === 'cancelling',
+            onclick: () => ctx.onCancelJob(),
+          },
+          ctx.cancellingJob || ctx.job.state === 'cancelling' ? '正在停止...' : '取消任务',
+        ),
+      );
+    } else if (!jobRunning) {
+      headActions.append(
+        el('button', { className: 'ghost', onclick: () => ctx.onCloseJob() }, '关闭'),
+      );
+    }
+
+    const bodyNodes: Array<Node | null> = [
+      el('div', { className: 'job-headline' }, pres.headline),
+    ];
+
+    if (jobRunning) {
+      const fillAttrs: Record<string, string> = {
+        className: pres.percent !== null ? 'job-progress-fill' : 'job-progress-fill is-indeterminate',
+      };
+      if (pres.percent !== null) {
+        fillAttrs.style = `width:${pres.percent}%`;
+      }
+      bodyNodes.push(
+        el(
+          'div',
+          { className: 'job-progress-wrap' },
+          el(
+            'div',
+            {
+              className: 'job-progress-track',
+              role: 'progressbar',
+              ...(pres.percent !== null ? { 'aria-valuenow': String(pres.percent), 'aria-valuemin': '0', 'aria-valuemax': '100' } : {}),
+            },
+            el('div', fillAttrs),
+          ),
+          el(
+            'div',
+            { className: 'job-meta' },
+            el('span', null, pres.detailLine || '正在持续运行中...'),
+            pres.stepBadge ? el('span', { className: 'job-step-badge' }, pres.stepBadge) : null,
+          ),
+        ),
+      );
+    } else if (pres.detailLine) {
+      bodyNodes.push(el('div', { className: 'job-subline' }, pres.detailLine));
+    }
+
+    if (pres.hint) {
+      bodyNodes.push(el('div', { className: 'job-hint' }, pres.hint));
+    }
+
+    if (ctx.jobLogOpen) {
+      bodyNodes.push(
+        el(
+          'div',
+          { className: 'job-log-wrap' },
+          el('div', { className: 'job-log-head' }, '详细运行日志（排错用 · 不会影响当前进度）'),
+          el('pre', { className: 'log' }, pres.rawLog || '暂无更多输出...'),
+        ),
+      );
+    }
+
+    const titleIndicator = jobRunning
+      ? el('span', { className: 'spin' })
+      : el('span', { className: `status-dot${pres.tone === 'ok' ? ' ok' : (pres.tone === 'warn' || pres.tone === 'err' ? ' warn' : '')}` });
+
     shell.append(
       el(
         'section',
-        { className: 'job-drawer' },
+        { className: `job-drawer is-${pres.tone}` },
         el(
           'div',
           { className: 'job-head' },
-          el('div', { className: 'job-title-wrap' }, jobRunning ? el('span', { className: 'spin' }) : null, el('strong', null, jobTitle)),
-          el('button', { className: 'ghost', onclick: () => ctx.onDismissJob() }, '收起日志'),
+          el(
+            'div',
+            { className: 'job-title-wrap' },
+            titleIndicator,
+            el('strong', null, ctx.job.label),
+            el('span', { className: `badge${badgeClass ? ` ${badgeClass}` : ''}` }, pres.badgeText),
+          ),
+          headActions,
         ),
-        el('pre', { className: 'log' }, ctx.job.log),
+        ...bodyNodes,
       ),
     );
   }

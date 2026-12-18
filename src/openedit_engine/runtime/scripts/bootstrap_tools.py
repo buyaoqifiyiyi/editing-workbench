@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 from uuid import uuid4
 
@@ -111,6 +112,12 @@ CATALOG = (
         'exe': 'rife-ncnn-vulkan.exe' if os.name == 'nt' else 'rife-ncnn-vulkan',
         'license': 'MIT',
         'size_mb': 448,
+        'display_name': 'RIFE 补帧',
+        'hw_req': '8G 内存 + 4G 显存',
+        'plain_func': '丝滑慢动作、把视频补到高帧率',
+        'min_ram_gb': 8,
+        'min_vram_gb': 3.5,
+        'user_facing': True,
         'description': 'Vulkan RIFE optical-flow frame interpolation and slow-motion CLI.',
     },
     {
@@ -121,6 +128,7 @@ CATALOG = (
         'target_subdir': 'optional/pyscenedetect-0.7.3',
         'license': 'BSD-3-Clause',
         'size_mb': 1,
+        'user_facing': False,
         'description': 'Optional PySceneDetect cut detector installed without opencv-python to protect headless CSRT tracking.',
     },
     {
@@ -130,6 +138,12 @@ CATALOG = (
         'files': (_hf_file('StemSplitio/htdemucs-onnx', 'htdemucs_fp16weights.onnx', 'models/demucs/htdemucs_fp16weights.onnx'),),
         'license': 'MIT',
         'size_mb': 158,
+        'display_name': 'Demucs 人声分轨',
+        'hw_req': '8G 内存 + 2G 显存（核显可跑）',
+        'plain_func': '把人声、鼓点、伴奏干净拆开',
+        'min_ram_gb': 8,
+        'min_vram_gb': 0,
+        'user_facing': True,
         'description': 'Hybrid Transformer Demucs ONNX weights for 4-stem vocal/accompaniment separation.',
     },
     {
@@ -137,14 +151,26 @@ CATALOG = (
         'tier': 'ai',
         'kind': 'files',
         'files': (
-            _hf_file('Systran/faster-whisper-base', 'config.json', 'models/faster-whisper-base/config.json'),
-            _hf_file('Systran/faster-whisper-base', 'model.bin', 'models/faster-whisper-base/model.bin'),
-            _hf_file('Systran/faster-whisper-base', 'tokenizer.json', 'models/faster-whisper-base/tokenizer.json'),
-            _hf_file('Systran/faster-whisper-base', 'vocabulary.txt', 'models/faster-whisper-base/vocabulary.txt'),
+            _hf_file('deepdml/faster-whisper-large-v3-turbo-ct2', 'config.json', 'models/faster-whisper-large-v3-turbo/config.json'),
+            _hf_file('deepdml/faster-whisper-large-v3-turbo-ct2', 'model.bin', 'models/faster-whisper-large-v3-turbo/model.bin'),
+            _hf_file('deepdml/faster-whisper-large-v3-turbo-ct2', 'preprocessor_config.json', 'models/faster-whisper-large-v3-turbo/preprocessor_config.json'),
+            _hf_file('deepdml/faster-whisper-large-v3-turbo-ct2', 'tokenizer.json', 'models/faster-whisper-large-v3-turbo/tokenizer.json'),
+            _hf_file('deepdml/faster-whisper-large-v3-turbo-ct2', 'vocabulary.json', 'models/faster-whisper-large-v3-turbo/vocabulary.json'),
+        ),
+        'legacy_paths': (
+            'models/faster-whisper-base',
+            'models/faster-whisper-tiny',
+            'models/faster-whisper-small',
         ),
         'license': 'MIT',
-        'size_mb': 141,
-        'description': 'CTranslate2 faster-whisper-base weights for offline ASR transcription.',
+        'size_mb': 1547,
+        'display_name': 'Whisper large-v3-turbo',
+        'hw_req': '16G 内存 + 4G 显存',
+        'plain_func': '高精度听写字幕、自动对齐时间轴',
+        'min_ram_gb': 12,
+        'min_vram_gb': 4.0,
+        'user_facing': True,
+        'description': 'Full-strength CTranslate2 faster-whisper-large-v3-turbo weights for high-accuracy offline ASR.',
     },
     {
         'id': 'vad',
@@ -153,6 +179,12 @@ CATALOG = (
         'files': (_hf_file('onnx-community/silero-vad', 'onnx/model.onnx', 'models/vad/silero_vad.onnx'),),
         'license': 'MIT',
         'size_mb': 2,
+        'display_name': 'Silero VAD',
+        'hw_req': '8G 内存（无需独显）',
+        'plain_func': '自动找说话停顿和静音，一键剪气口',
+        'min_ram_gb': 8,
+        'min_vram_gb': 0,
+        'user_facing': True,
         'description': 'Silero VAD ONNX model for auto-cut silence removal.',
     },
     {
@@ -162,16 +194,32 @@ CATALOG = (
         'files': (_url_file(_YUNET_URL, 'models/face/face_detection_yunet_2023mar.onnx'),),
         'license': 'MIT',
         'size_mb': 1,
+        'display_name': 'YuNet 人脸追踪',
+        'hw_req': '8G 内存（无需独显）',
+        'plain_func': '横屏改竖屏时自动居中跟拍人脸',
+        'min_ram_gb': 8,
+        'min_vram_gb': 0,
+        'user_facing': True,
         'description': 'OpenCV Zoo YuNet ONNX face detector for vertical Auto-Reframe tracking.',
     },
     {
         'id': 'birefnet',
         'tier': 'ai',
         'kind': 'files',
-        'files': (_hf_file('onnx-community/BiRefNet_lite-ONNX', 'onnx/model.onnx', 'models/matting/birefnet_lite.onnx'),),
+        'files': (_hf_file('onnx-community/BiRefNet-ONNX', 'onnx/model_fp16.onnx', 'models/matting/birefnet_fp16.onnx'),),
+        'legacy_paths': (
+            'models/matting/birefnet_lite.onnx',
+            'models/matting/birefnet_lite_fp16.onnx',
+        ),
         'license': 'MIT',
-        'size_mb': 214,
-        'description': 'BiRefNet-lite ONNX weights for commercial-safe non-green-screen matting.',
+        'size_mb': 467,
+        'display_name': 'BiRefNet 满血版',
+        'hw_req': '16G 内存 + 6G 显存',
+        'plain_func': '无绿幕抠人像、抠商品、做前后景分层',
+        'min_ram_gb': 12,
+        'min_vram_gb': 5.5,
+        'user_facing': True,
+        'description': 'Full-strength 1024px BiRefNet FP16 ONNX weights for commercial-safe matting.',
     },
     {
         'id': 'rvm',
@@ -180,6 +228,12 @@ CATALOG = (
         'files': (_url_file(_RVM_URL, 'models/matting/rvm/rvm_resnet50_fp32.onnx'),),
         'license': 'GPL-3.0',
         'size_mb': 103,
+        'display_name': 'RVM 视频人像抠图',
+        'hw_req': '8G 内存 + 4G 显存',
+        'plain_func': '连续画面抠人像，动态边缘更稳不闪',
+        'min_ram_gb': 8,
+        'min_vram_gb': 3.5,
+        'user_facing': True,
         'description': 'RobustVideoMatting ONNX recurrent portrait matting weights.',
     },
     {
@@ -199,6 +253,12 @@ CATALOG = (
         ),
         'license': 'MIT',
         'size_mb': 84,
+        'display_name': 'Beat This 节拍识别',
+        'hw_req': '8G 内存（无需独显）',
+        'plain_func': '自动抓音乐重拍和鼓点来卡点切镜',
+        'min_ram_gb': 8,
+        'min_vram_gb': 0,
+        'user_facing': True,
         'description': 'CP-JKU Beat This! ONNX beat and downbeat tracker.',
     },
     {
@@ -214,6 +274,12 @@ CATALOG = (
         ),
         'license': 'Apache-2.0',
         'size_mb': 299,
+        'display_name': 'CLAP 音效搜索',
+        'hw_req': '8G 内存 + 2G 显存（核显可跑）',
+        'plain_func': '用大白话搜本地音效库',
+        'min_ram_gb': 8,
+        'min_vram_gb': 0,
+        'user_facing': True,
         'description': 'LAION CLAP HTSAT FP16 ONNX models for semantic SFX search.',
     },
     {
@@ -223,6 +289,12 @@ CATALOG = (
         'files': (_hf_file('bukuroo/NeuFlowV2-ONNX', 'neuflow_mixed.onnx', 'models/flow/neuflow_mixed.onnx'),),
         'license': 'Apache-2.0',
         'size_mb': 40,
+        'display_name': 'NeuFlow 光流分析',
+        'hw_req': '8G 内存 + 2G 显存（核显可跑）',
+        'plain_func': '分析镜头运动快慢，辅助切点和防抖',
+        'min_ram_gb': 8,
+        'min_vram_gb': 0,
+        'user_facing': True,
         'description': 'NeuFlow v2 ONNX optical-flow estimator for shot motion analysis.',
     },
     {
@@ -236,6 +308,12 @@ CATALOG = (
         ),
         'license': 'Apache-2.0',
         'size_mb': 48,
+        'display_name': 'Depth Anything V2',
+        'hw_req': '8G 内存 + 2G 显存（核显可跑）',
+        'plain_func': '算画面远近景深，做虚化和 2.5D 立体感',
+        'min_ram_gb': 8,
+        'min_vram_gb': 0,
+        'user_facing': True,
         'description': 'Depth Anything V2 Small ONNX weights for DoF bokeh and 2.5D parallax.',
     },
     {
@@ -243,17 +321,24 @@ CATALOG = (
         'tier': 'ai',
         'kind': 'files',
         'files': (
-            _hf_file('onnx-community/siglip2-base-patch16-224-ONNX', 'config.json', 'models/siglip2/config.json'),
-            _hf_file('onnx-community/siglip2-base-patch16-224-ONNX', 'preprocessor_config.json', 'models/siglip2/preprocessor_config.json'),
-            _hf_file('onnx-community/siglip2-base-patch16-224-ONNX', 'special_tokens_map.json', 'models/siglip2/special_tokens_map.json'),
-            _hf_file('onnx-community/siglip2-base-patch16-224-ONNX', 'tokenizer_config.json', 'models/siglip2/tokenizer_config.json'),
-            _hf_file('onnx-community/siglip2-base-patch16-224-ONNX', 'tokenizer.json', 'models/siglip2/tokenizer.json'),
-            _hf_file('onnx-community/siglip2-base-patch16-224-ONNX', 'onnx/text_model_fp16.onnx', 'models/siglip2/onnx/text_model_fp16.onnx'),
-            _hf_file('onnx-community/siglip2-base-patch16-224-ONNX', 'onnx/vision_model_fp16.onnx', 'models/siglip2/onnx/vision_model_fp16.onnx'),
+            _hf_file('onnx-community/siglip2-so400m-patch16-384-ONNX', 'config.json', 'models/siglip2-so400m/config.json'),
+            _hf_file('onnx-community/siglip2-so400m-patch16-384-ONNX', 'preprocessor_config.json', 'models/siglip2-so400m/preprocessor_config.json'),
+            _hf_file('onnx-community/siglip2-so400m-patch16-384-ONNX', 'special_tokens_map.json', 'models/siglip2-so400m/special_tokens_map.json'),
+            _hf_file('onnx-community/siglip2-so400m-patch16-384-ONNX', 'tokenizer_config.json', 'models/siglip2-so400m/tokenizer_config.json'),
+            _hf_file('onnx-community/siglip2-so400m-patch16-384-ONNX', 'tokenizer.json', 'models/siglip2-so400m/tokenizer.json'),
+            _hf_file('onnx-community/siglip2-so400m-patch16-384-ONNX', 'onnx/text_model_fp16.onnx', 'models/siglip2-so400m/onnx/text_model_fp16.onnx'),
+            _hf_file('onnx-community/siglip2-so400m-patch16-384-ONNX', 'onnx/vision_model_fp16.onnx', 'models/siglip2-so400m/onnx/vision_model_fp16.onnx'),
         ),
+        'legacy_paths': ('models/siglip2',),
         'license': 'Apache-2.0',
-        'size_mb': 749,
-        'description': 'Google SigLIP 2 ONNX vision/text encoders for bilingual natural-language shot search.',
+        'size_mb': 2201,
+        'display_name': 'SigLIP 2 SO400M',
+        'hw_req': '16G 内存 + 6G 显存',
+        'plain_func': '直接用中文搜索素材里的画面镜头',
+        'min_ram_gb': 12,
+        'min_vram_gb': 5.5,
+        'user_facing': True,
+        'description': 'Full-strength Google SigLIP 2 SO400M (384px) ONNX encoders for bilingual shot search.',
     },
     {
         'id': 'deepfilternet',
@@ -268,6 +353,12 @@ CATALOG = (
         },
         'license': 'MIT / Apache-2.0',
         'size_mb': 26,
+        'display_name': 'DeepFilterNet 降噪',
+        'hw_req': '8G 内存（无需独显）',
+        'plain_func': '去掉口播里的环境杂音和电流声',
+        'min_ram_gb': 8,
+        'min_vram_gb': 0,
+        'user_facing': True,
         'description': 'DeepFilterNet portable CLI for offline 48kHz neural speech denoising.',
     },
     {
@@ -277,6 +368,12 @@ CATALOG = (
         'packages': ('hyperframes@0.10.18', 'gsap@3.15.1'),
         'license': 'Apache-2.0',
         'size_mb': 112,
+        'display_name': 'HyperFrames 动态排版',
+        'hw_req': '16G 内存（无需独显）',
+        'plain_func': '做数据图表动效、文字动画与透明叠层',
+        'min_ram_gb': 12,
+        'min_vram_gb': 0,
+        'user_facing': True,
         'description': 'Headless HyperFrames + GSAP data-motion overlay backend (requires Node.js >=22.19 + Chrome/Edge).',
     },
     {
@@ -287,6 +384,12 @@ CATALOG = (
         'target_dir': 'blender-skills',
         'license': 'MIT',
         'size_mb': 5,
+        'display_name': 'Blender 3D 技能库',
+        'hw_req': '16G 内存（3D 渲染建议独显）',
+        'plain_func': '本机渲染 3D 产品镜头与立体场景',
+        'min_ram_gb': 12,
+        'min_vram_gb': 0,
+        'user_facing': True,
         'description': '28 isolated EL4CTEO/blender-skills workflow modules for headless Blender 5.2+ 3D rendering.',
     },
     {
@@ -297,6 +400,7 @@ CATALOG = (
         'target_dir': 'vendors/MatAnyone2',
         'license': 'NTU S-Lab License 1.0 (non-commercial default)',
         'size_mb': 33,
+        'user_facing': False,
         'description': 'MatAnyone 2 vendor source code for temporal-consistent video matting.',
     },
     {
@@ -304,8 +408,15 @@ CATALOG = (
         'tier': 'gpu-heavy',
         'kind': 'files',
         'files': (_url_file(_MATANYONE2_URL, 'models/matting/matanyone2.pth'),),
+        'auto_deps': ('matanyone2_vendor', 'torch_worker'),
         'license': 'NTU S-Lab License 1.0 (non-commercial default)',
         'size_mb': 135,
+        'display_name': 'MatAnyone 2 精抠',
+        'hw_req': '16G 内存 + 8G 显存',
+        'plain_func': '复杂长镜头的精细抠像（边缘更稳）',
+        'min_ram_gb': 16,
+        'min_vram_gb': 7.5,
+        'user_facing': True,
         'description': 'MatAnyone 2 temporal video matting checkpoint.',
     },
     {
@@ -316,6 +427,7 @@ CATALOG = (
         'target_dir': 'vendors/Video-Depth-Anything',
         'license': 'Apache-2.0',
         'size_mb': 16,
+        'user_facing': False,
         'description': 'Video Depth Anything vendor source code for temporal video depth.',
     },
     {
@@ -323,8 +435,15 @@ CATALOG = (
         'tier': 'gpu-heavy',
         'kind': 'files',
         'files': (_hf_file('depth-anything/Video-Depth-Anything-Small', 'video_depth_anything_vits.pth', 'models/depth/video_depth_anything_vits.pth'),),
+        'auto_deps': ('video_depth_anything_vendor', 'torch_worker'),
         'license': 'Apache-2.0',
         'size_mb': 111,
+        'display_name': 'Video Depth 视频景深',
+        'hw_req': '16G 内存 + 8G 显存',
+        'plain_func': '连续画面不闪烁的稳定景深图',
+        'min_ram_gb': 16,
+        'min_vram_gb': 7.5,
+        'user_facing': True,
         'description': 'Video Depth Anything Small temporal depth weights.',
     },
     {
@@ -339,8 +458,15 @@ CATALOG = (
             )
             for fn in _ALLIN1_FOLDS
         ),
+        'auto_deps': ('torch_worker',),
         'license': 'MIT',
         'size_mb': 11,
+        'display_name': 'allin1 音乐段落分析',
+        'hw_req': '16G 内存 + 8G 显存',
+        'plain_func': '自动识别歌曲前奏、副歌和高潮段落',
+        'min_ram_gb': 16,
+        'min_vram_gb': 7.5,
+        'user_facing': True,
         'description': 'allin1 music phrase structure analyzer checkpoints (harmonix-fold0..7).',
     },
     {
@@ -350,6 +476,7 @@ CATALOG = (
         'venv_rel': 'venvs/matanyone2',
         'license': 'BSD-3-Clause / Apache-2.0 / MIT',
         'size_mb': 4950,
+        'user_facing': False,
         'description': 'Isolated PyTorch CUDA worker venv for MatAnyone 2, Video Depth Anything, and allin1.',
     },
     {
@@ -360,7 +487,52 @@ CATALOG = (
         'checkpoints_rel': 'vendors/ACE-Step-1.5/checkpoints',
         'license': 'MIT',
         'size_mb': 7200,
+        'display_name': 'ACE-Step 1.5 原创配乐',
+        'hw_req': '16G 内存 + 8G 显存（或 Colab）',
+        'plain_func': '一键生成商用免费原创背景音乐',
+        'min_ram_gb': 16,
+        'min_vram_gb': 7.5,
+        'user_facing': True,
         'description': 'Isolated ACE-Step 1.5 (MIT) local music generation venv (PyTorch 2.6 cu124/MPS + torchao==0.9.0) and MIT checkpoints.',
+    },
+)
+
+CLOUD_EXCLUSIVE_MODELS = (
+    {
+        'id': 'cloud_sr',
+        'display_name': 'SeedVR2 4K 超分',
+        'hw_req': '需 Colab 云端（16G–80G 显存）',
+        'plain_func': '把模糊/低分辨率视频和 AI 成片修复放大到 4K',
+    },
+    {
+        'id': 'cloud_vace',
+        'display_name': 'Wan-VACE 修复重绘',
+        'hw_req': '需 Colab 云端（16G–80G 显存）',
+        'plain_func': '局部消除穿帮、智能补全画面边缘、转场桥接',
+    },
+    {
+        'id': 'cloud_3d',
+        'display_name': 'TRELLIS 图生 3D',
+        'hw_req': '需 Colab 云端（16G–80G 显存）',
+        'plain_func': '把一张产品图直接生成带材质贴图的 3D 模型',
+    },
+    {
+        'id': 'cloud_sam2',
+        'display_name': 'SAM 2.1 物体点选追踪',
+        'hw_req': '需 Colab 云端（16G–80G 显存）',
+        'plain_func': '点选任意物体全程精准追踪抠像',
+    },
+    {
+        'id': 'cloud_birefnet_hr',
+        'display_name': 'BiRefNet HR 2K 超精抠',
+        'hw_req': '需 Colab 云端（16G–80G 显存）',
+        'plain_func': '发丝级 2048px 超高精度抠像',
+    },
+    {
+        'id': 'cloud_vlm',
+        'display_name': 'Qwen-VL AI 导演审片',
+        'hw_req': '需 Colab 云端（16G–80G 显存）',
+        'plain_func': '自动查成片物理穿帮、节奏观感并给修改建议',
     },
 )
 
@@ -393,7 +565,7 @@ def resolve_download_url(file_spec, hf_endpoint):
     raise ValueError(f"Unsupported file_spec kind: {file_spec['kind']}")
 
 
-def download_file(url, dest_path, *, expected_sha256=None, timeout=120):
+def download_file(url, dest_path, *, expected_sha256=None, timeout=120, progress_label=None):
     """Stream download to a .part file, verify non-empty + optional SHA-256, and replace atomically."""
     dest = Path(dest_path).resolve()
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -406,6 +578,14 @@ def download_file(url, dest_path, *, expected_sha256=None, timeout=120):
     total = 0
     try:
         with urllib.request.urlopen(req, timeout=int(timeout)) as resp, part.open('wb') as handle:
+            headers = getattr(resp, 'headers', None)
+            raw_len = headers.get('Content-Length') if headers is not None and hasattr(headers, 'get') else None
+            try:
+                expected_total = int(raw_len) if raw_len is not None and int(raw_len) > 0 else None
+            except (TypeError, ValueError):
+                expected_total = None
+            started = time.monotonic()
+            last_emit = started
             while True:
                 chunk = resp.read(262144)
                 if not chunk:
@@ -413,6 +593,26 @@ def download_file(url, dest_path, *, expected_sha256=None, timeout=120):
                 hasher.update(chunk)
                 handle.write(chunk)
                 total += len(chunk)
+                if progress_label:
+                    now = time.monotonic()
+                    if (now - last_emit) >= 1.5:
+                        done_mb = total / 1048576.0
+                        speed_mbs = done_mb / max(0.05, now - started)
+                        if expected_total:
+                            total_mb = expected_total / 1048576.0
+                            pct = min(99, int((total * 100) / expected_total))
+                            print(
+                                f'[OpenEdit:progress] {progress_label} | {done_mb:.1f}/{total_mb:.1f} MB ({pct}%) | {speed_mbs:.1f} MB/s',
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                        else:
+                            print(
+                                f'[OpenEdit:progress] {progress_label} | 已下载 {done_mb:.1f} MB | {speed_mbs:.1f} MB/s',
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                        last_emit = now
         if total == 0:
             raise RuntimeError(f'Downloaded 0 bytes from {url}')
         actual = hasher.hexdigest().lower()
@@ -429,12 +629,15 @@ def download_file(url, dest_path, *, expected_sha256=None, timeout=120):
         raise
 
 
-def _has_whisper_dir(models_dir):
+def _has_whisper_dir(models_dir, *, full_only=False):
     for parent in (models_dir, models_dir / 'whisper'):
         if not parent.is_dir():
             continue
         for child in sorted(parent.iterdir()):
-            if not child.is_dir() or 'whisper' not in child.name.lower():
+            low = child.name.lower()
+            if not child.is_dir() or 'whisper' not in low:
+                continue
+            if full_only and 'large-v3' not in low:
                 continue
             if (child / 'model.bin').is_file():
                 return child.resolve()
@@ -443,6 +646,29 @@ def _has_whisper_dir(models_dir):
                 for snap in sorted(snapshots.iterdir()):
                     if snap.is_dir() and (snap / 'model.bin').is_file():
                         return child.resolve()
+    return None
+
+
+def detect_legacy_component(entry, tools_dir):
+    """Return existing crippled/legacy model path for upgrade prompts when full model is missing."""
+    tools_root = Path(tools_dir).resolve()
+    new_paths = {
+        (tools_root / f['local']).resolve()
+        for f in entry.get('files', ())
+        if isinstance(f, dict) and f.get('local')
+    }
+    for rel in entry.get('legacy_paths', ()):
+        cand = (tools_root / rel).resolve()
+        if not cand.is_relative_to(tools_root) or cand in new_paths:
+            continue
+        if cand.is_file() and cand.stat().st_size > 0:
+            return str(cand)
+        if cand.is_dir():
+            if entry['id'] == 'whisper':
+                if (cand / 'model.bin').is_file() and (cand / 'model.bin').stat().st_size > 0:
+                    return str(cand)
+            elif any(cand.rglob('*')):
+                return str(cand)
     return None
 
 
@@ -693,7 +919,7 @@ def detect_component(entry, tools_dir, engine_dir, *, preferred=None):
         init_py = opt_dir / 'scenedetect' / '__init__.py'
         return (init_py.is_file(), str(init_py.resolve()) if init_py.is_file() else None)
     if cid == 'whisper':
-        hit = _has_whisper_dir(tools_dir / 'models')
+        hit = _has_whisper_dir(tools_dir / 'models', full_only=True)
         return (hit is not None, str(hit) if hit else None)
     if cid == 'allin1':
         allin1_dir = tools_dir / 'models' / 'allin1'
@@ -867,11 +1093,12 @@ def _install_zip_bundle(entry, tools_dir, *, keep_archives=False, timeout=120):
 
     dest_dir = (tools_dir / entry['target_dir']).resolve()
     bundle_url = _zip_bundle_url(entry)
+    display_label = entry.get('display_name') or entry['id']
     with tempfile.TemporaryDirectory(prefix=f"openedit-bootstrap-{entry['id']}-", dir=str(tools_dir)) as stage:
         stage_root = Path(stage)
         zip_name = Path(bundle_url.split('?')[0]).name
         zip_path = stage_root / zip_name
-        download_file(bundle_url, zip_path, expected_sha256=entry.get('sha256'), timeout=timeout)
+        download_file(bundle_url, zip_path, expected_sha256=entry.get('sha256'), timeout=timeout, progress_label=display_label)
         extract_dir = stage_root / 'extracted'
         upstream_guard._safe_extract_zip(zip_path, extract_dir)
         children = list(extract_dir.iterdir())
@@ -895,15 +1122,41 @@ def _install_zip_bundle(entry, tools_dir, *, keep_archives=False, timeout=120):
 
 
 def _install_files(entry, tools_dir, hf_endpoint, *, force=False, timeout=120):
+    tools_root = Path(tools_dir).resolve()
     downloaded = []
+    new_paths = set()
+    display = entry.get('display_name') or entry['id']
+    multi = len(entry['files']) > 1
     for spec in entry['files']:
-        dest = (tools_dir / spec['local']).resolve()
+        dest = (tools_root / spec['local']).resolve()
+        new_paths.add(dest)
         if not force and dest.is_file() and dest.stat().st_size > 0:
             downloaded.append({'path': str(dest), 'skipped': True})
             continue
         url = resolve_download_url(spec, hf_endpoint)
-        downloaded.append(download_file(url, dest, expected_sha256=spec.get('sha256'), timeout=timeout))
-    return {'action': 'installed', 'path': str((tools_dir / entry['files'][0]['local']).resolve()), 'files': len(downloaded)}
+        progress_label = f'{display}（{dest.name}）' if multi else display
+        downloaded.append(download_file(url, dest, expected_sha256=spec.get('sha256'), timeout=timeout, progress_label=progress_label))
+
+    cleaned_legacy = []
+    for rel in entry.get('legacy_paths', ()):
+        cand = (tools_root / rel).resolve()
+        if not cand.is_relative_to(tools_root) or cand in new_paths:
+            continue
+        if any(np == cand or np.is_relative_to(cand) for np in new_paths):
+            continue
+        try:
+            if cand.is_file() or cand.is_symlink():
+                cand.unlink()
+                cleaned_legacy.append(str(cand))
+            elif cand.is_dir():
+                shutil.rmtree(cand)
+                cleaned_legacy.append(str(cand))
+        except OSError:
+            pass
+    out = {'action': 'installed', 'path': str((tools_root / entry['files'][0]['local']).resolve()), 'files': len(downloaded)}
+    if cleaned_legacy:
+        out['cleaned_legacy'] = cleaned_legacy
+    return out
 
 
 def _install_pyscenedetect(entry, engine_dir):
@@ -964,7 +1217,13 @@ def _install_torch_venv(entry, tools_dir, torch_index_url):
 def _install_platform_binary(entry, tools_dir, *, force=False, timeout=120):
     dest = (tools_dir / entry['target_rel']).resolve()
     if force or not dest.is_file() or dest.stat().st_size <= 0:
-        download_file(_platform_binary_url(entry), dest, expected_sha256=entry.get('sha256'), timeout=timeout)
+        download_file(
+            _platform_binary_url(entry),
+            dest,
+            expected_sha256=entry.get('sha256'),
+            timeout=timeout,
+            progress_label=entry.get('display_name') or entry['id'],
+        )
     if os.name != 'nt':
         os.chmod(dest, 0o755)
     return {'action': 'installed', 'path': str(dest)}
@@ -1128,7 +1387,8 @@ def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_e
                 summary['planned'] += 1
                 items.append(rec)
                 continue
-            print(f'[OpenEdit {idx}/{total}] 正在下载/安装 {entry["id"]} (~{entry["size_mb"]} MB)...', file=sys.stderr, flush=True)
+            label = entry.get('display_name') or entry['id']
+            print(f'[OpenEdit {idx}/{total}] 正在下载/安装 {label} ({entry["id"]}, ~{entry["size_mb"]} MB)...', file=sys.stderr, flush=True)
             try:
                 kind = entry['kind']
                 if kind == 'github_craft_release':
@@ -1153,9 +1413,11 @@ def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_e
                     raise ValueError(f'Unsupported installer kind: {kind}')
                 rec.update(status='installed', path=res.get('path'))
                 summary['installed'] += 1
+                print(f'[OpenEdit:done] {label} ({entry["id"]}) 安装完成', file=sys.stderr, flush=True)
             except Exception as exc:
                 rec.update(status='failed', error=str(exc))
                 summary['failed'] += 1
+                print(f'[OpenEdit:error] {label} ({entry["id"]}) 安装失败: {exc}', file=sys.stderr, flush=True)
             items.append(rec)
 
     craft_pair = None

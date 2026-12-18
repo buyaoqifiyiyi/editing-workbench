@@ -306,6 +306,75 @@ class PromptCraftTests(unittest.TestCase):
         self.assertEqual(prompt_guard.lint_prompt(cleaned_c, model='flux'), [])
         self.assertEqual(prompt_guard.lint_prompt('使用 {{Node 12}} 生成日系定妆照'), [])
 
+    def test_video_prompt_richness_gate_and_cinematography_guards(self):
+        # Dry prompt & negative-padded prompt must fail strict_richness
+        dry_short = '海豹在城墙上挥手大喊，镜头慢慢拉远。'
+        padded_neg = (
+            '严禁出现现代物品，不要出现熟蟹红壳，绝不允许人类五指手掌，'
+            '海豹在城墙上喊话，镜头缓慢推近，不要背景音乐。'
+        )
+        for cand in (dry_short, padded_neg):
+            rep = prompt_guard.score_video_prompt_richness(cand)
+            self.assertFalse(rep['passed'], rep)
+            warns = prompt_guard.lint_prompt(
+                cand, is_video=True, model='seedance', medium='3d_animation',
+                strict_camera=True, strict_richness=True,
+            )
+            self.assertTrue(any('Sparse video prompt warning' in w for w in warns), warns)
+            # Without strict_richness, legacy callers stay backward-compatible (no Sparse warning)
+            legacy_warns = prompt_guard.lint_prompt(cand, is_video=True, strict_camera=True)
+            self.assertFalse(any('Sparse video prompt warning' in w for w in legacy_warns), legacy_warns)
+
+        # Updated guards: '撑腰' triggers crab limb warning, and Chinese camera verbs satisfy strict_camera
+        crab_limb_warns = prompt_guard.lint_prompt(
+            '蟹将军举着双钳撑腰俯拍喊话', refs=['ref_crab.jpg'], is_video=True, strict_camera=True,
+        )
+        self.assertTrue(any('Non-human anatomy warning' in w for w in crab_limb_warns), crab_limb_warns)
+        self.assertFalse(any('Missing camera anchor' in w for w in crab_limb_warns), crab_limb_warns)
+
+        # Purified rich 6-dimension prompt passes strict_camera + strict_richness with 0 warnings
+        rich_prompt = (
+            '风格化 3D 喜剧动画（stylized 3D animated feature film look），9:16 竖屏，'
+            '参考：娜娜（{{Image 1}}）、蟹将军（{{Image 2}}）。\n'
+            '景别机位：0.0–1.2s 近景平视 35mm 轻微手持震感；1.2–3.0s 镜头快速后拉升镜转为大全景俯瞰。\n'
+            '纵深层次：前景为穿交领金纹古风锦袍、湿亮绒毛的娜娜（头顶戴歪细金冠）；中景为落尘石城墙垛；'
+            '后景为黄土沙地上列阵、身披玄黑鎏金铠甲的暗青灰硬壳黑眼柄蟹兵海洋与斜插战旗。\n'
+            '主光材质：左上 5600K 冷白日光；绒毛呈哑光漫反，铠甲呈冷金属反光，蟹钳尖跳出点状高光。\n'
+            '动作因果与支撑：0.0s 战鼓震响落尘；0.4s 娜娜腹部贴墙、双前鳍抠住砖缝稳住重心惊颤；'
+            '1.2s 后拉升起；2.0s 蟹兵六足抓地举钳咔咔开合。\n'
+            '声音时间线：0–3.0s 急促战鼓与蟹钳咔咔响，1.3–2.8s 娜娜奶音急喊：“獭叔！十万螃蟹打过来啦！”，无背景配乐。'
+        )
+        rich_rep = prompt_guard.score_video_prompt_richness(rich_prompt, medium='3d_animation')
+        self.assertTrue(rich_rep['passed'], rich_rep)
+        self.assertEqual(rich_rep['score'], 6, rich_rep)
+
+        # Real CLI check: lint returns richness + sparse warning on dry prompt and passes on rich prompt
+        proc_dry = subprocess.run(
+            [
+                sys.executable, '-m', 'openedit_engine', 'prompt-craft', 'lint',
+                '--prompt', dry_short, '--model', 'seedance', '--medium', '3d_animation',
+                '--is-video', '--strict-camera', '--strict-richness',
+            ],
+            capture_output=True, text=True, encoding='utf-8',
+        )
+        self.assertEqual(proc_dry.returncode, 0, proc_dry.stderr)
+        dry_json = json.loads(proc_dry.stdout)
+        self.assertFalse(dry_json['richness']['passed'])
+        self.assertTrue(any('Sparse video prompt warning' in w for w in dry_json['warnings']))
+
+        proc_rich = subprocess.run(
+            [
+                sys.executable, '-m', 'openedit_engine', 'prompt-craft', 'lint',
+                '--prompt', rich_prompt, '--model', 'seedance', '--medium', '3d_animation',
+                '--is-video', '--strict-camera', '--strict-richness', '--ref', 'ref_a.jpg', '--ref', 'ref_b.jpg',
+            ],
+            capture_output=True, text=True, encoding='utf-8',
+        )
+        self.assertEqual(proc_rich.returncode, 0, proc_rich.stderr)
+        rich_json = json.loads(proc_rich.stdout)
+        self.assertTrue(rich_json['richness']['passed'])
+        self.assertEqual(rich_json['warnings'], [])
+
 
 if __name__ == '__main__':
     unittest.main()

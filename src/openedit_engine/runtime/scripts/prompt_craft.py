@@ -1234,7 +1234,7 @@ def compile_shot_prompt(spec):
     )
     errors = []
 
-    return {
+    out = {
         'status': 'failed' if errors else 'passed',
         'model': model,
         'model_status': MODEL_PROFILES.get(model, {}).get('status', 'active'),
@@ -1255,6 +1255,9 @@ def compile_shot_prompt(spec):
         'warnings': warnings,
         'errors': errors,
     }
+    if is_video:
+        out['richness'] = prompt_guard.score_video_prompt_richness(prompt_text, medium=medium)
+    return out
 
 
 def compile_storyboard(shots, cast_bible=None, defaults=None, *, workflow_mode=None, genre=None):
@@ -1359,17 +1362,22 @@ def cmd_compile(args):
 def cmd_lint(args):
     refs = list(getattr(args, 'ref', None) or [])
     prompt_text = getattr(args, 'prompt', None)
+    strict_richness = bool(getattr(args, 'strict_richness', False))
+    is_video = bool(getattr(args, 'is_video', False))
+    model_name = getattr(args, 'model', None)
+    medium_name = getattr(args, 'medium', None)
     prompt_warnings = (
         prompt_guard.lint_prompt(
             prompt_text,
             refs=refs,
-            is_video=bool(getattr(args, 'is_video', False)),
-            model=getattr(args, 'model', None),
-            medium=getattr(args, 'medium', None),
+            is_video=is_video,
+            model=model_name,
+            medium=medium_name,
             duration=getattr(args, 'duration', None),
             aspect=getattr(args, 'aspect', None),
             has_initial_frame=bool(getattr(args, 'has_initial_frame', False)),
             strict_camera=bool(getattr(args, 'strict_camera', False)),
+            strict_richness=strict_richness,
         )
         if prompt_text
         else []
@@ -1383,19 +1391,23 @@ def cmd_lint(args):
         genre = getattr(args, 'genre', None) or (shots_payload.get('genre') if isinstance(shots_payload, dict) else None)
         board_res = prompt_guard.validate_cast_and_blocking(
             bible, shots_list, valid_camera_moves=CINEMATIC_CAMERA_MOVES, workflow_mode=wf_mode, genre=genre,
+            strict_richness=strict_richness,
         )
     if not prompt_text and board_res is None:
         raise ValueError('Provide --prompt or --shots/--cast-bible to lint')
     status = board_res['status'] if board_res is not None else 'passed'
     errors = list(board_res['errors']) if board_res is not None else []
     warnings = prompt_warnings + (list(board_res['warnings']) if board_res is not None else [])
-    return {
+    res = {
         'status': status,
         'errors': errors,
         'warnings': warnings,
         'prompt_warnings': prompt_warnings,
         'cast_blocking': board_res,
     }
+    if prompt_text and (is_video or (model_name in VIDEO_MODELS)):
+        res['richness'] = prompt_guard.score_video_prompt_richness(prompt_text, medium=medium_name)
+    return res
 
 
 def main():
@@ -1458,6 +1470,7 @@ def main():
     p_lint.add_argument('--has-initial-frame', action='store_true')
     p_lint.add_argument('--is-video', action='store_true')
     p_lint.add_argument('--strict-camera', action='store_true')
+    p_lint.add_argument('--strict-richness', action='store_true', help='Warn when a video prompt lacks 6-dimension director detail')
     p_lint.add_argument('--ref', action='append', default=[])
     p_lint.add_argument('--cast-bible')
     p_lint.add_argument('--shots')

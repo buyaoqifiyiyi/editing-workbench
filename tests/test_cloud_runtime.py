@@ -1485,6 +1485,52 @@ class CloudRuntimeTests(unittest.TestCase):
             self.assertIn(tok, script)
         self.assertNotIn('rclone', script.lower())
 
+    def test_hybrid_mode_escalates_legacy_lite_weights_to_colab(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-hybrid-full-') as tmp:
+            root = Path(tmp)
+            engine_dir = root / 'engine'
+            src = root / 'clip.mp4'
+            src.write_bytes(b'clip')
+            out_dir = root / 'out_tx'
+            extensions.save_settings(engine_dir=engine_dir, compute_mode='hybrid')
+
+            legacy_whisper_path = str(root / 'models' / 'faster-whisper-base')
+            full_whisper_path = str(root / 'models' / 'faster-whisper-large-v3-turbo')
+
+            def _fake_batch(specs, *, out_dir, **_kw):
+                tdir = Path(out_dir) / specs[0]['id']
+                tdir.mkdir(parents=True, exist_ok=True)
+                (tdir / 'transcript.json').write_text('{}', encoding='utf-8')
+                return {'batch_id': 'b-full', 'gpu': 'L4', 'tasks': specs, 'results': [{'model_id': 'whisper-large-v3', 'elapsed_sec': 1.0, 'outputs': ['transcript.json']}]}
+
+            # 1. Legacy base model + Colab ready in hybrid mode -> auto-routes to Colab full-strength
+            with patch.object(cloud_runtime.runtime_paths, 'discover_local_models', return_value={'whisper': {'available': True, 'path': legacy_whisper_path}}), \
+                    patch.object(cloud_runtime.runtime_paths, 'discover_whisperx_python', return_value=None), \
+                    patch.object(cloud_runtime, 'probe_layer1', return_value={'ready': True}), \
+                    patch.object(cloud_runtime, 'run_cloud_batch', side_effect=_fake_batch):
+                routed = cloud_runtime.maybe_route_to_cloud(
+                    'transcribe', input_path=src, out_dir=out_dir, engine_dir=engine_dir,
+                )
+            self.assertIsNotNone(routed)
+            self.assertEqual(routed['routed_to'], 'colab')
+
+            # 2. Legacy base model + Colab NOT ready -> falls back cleanly to local without error
+            with patch.object(cloud_runtime.runtime_paths, 'discover_local_models', return_value={'whisper': {'available': True, 'path': legacy_whisper_path}}), \
+                    patch.object(cloud_runtime.runtime_paths, 'discover_whisperx_python', return_value=None), \
+                    patch.object(cloud_runtime, 'probe_layer1', return_value={'ready': False}):
+                fallback = cloud_runtime.maybe_route_to_cloud(
+                    'transcribe', input_path=src, out_dir=root / 'out_fb', engine_dir=engine_dir,
+                )
+            self.assertIsNone(fallback)
+
+            # 3. Full-strength local Whisper + hybrid mode -> stays local at zero cloud cost
+            with patch.object(cloud_runtime.runtime_paths, 'discover_local_models', return_value={'whisper': {'available': True, 'path': full_whisper_path}}), \
+                    patch.object(cloud_runtime.runtime_paths, 'discover_whisperx_python', return_value=None):
+                stayed_local = cloud_runtime.maybe_route_to_cloud(
+                    'transcribe', input_path=src, out_dir=root / 'out_local', engine_dir=engine_dir,
+                )
+            self.assertIsNone(stayed_local)
+
 
 if __name__ == '__main__':
     unittest.main()

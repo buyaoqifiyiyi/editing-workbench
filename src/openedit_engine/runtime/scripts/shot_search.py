@@ -112,13 +112,52 @@ def _extract_midframe(cap, mid_s, fps, n_frames):
     return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
 
-def _siglip2_image_embedding(rgb, vision_sess):
-    small = cv2.resize(rgb, (224, 224), interpolation=cv2.INTER_AREA).astype(np.float32)
+def _siglip2_input_size(vision_sess, model_dir=None):
+    inputs = vision_sess.get_inputs()
+    if inputs:
+        shape = list(getattr(inputs[0], 'shape', ()) or ())
+        if len(shape) == 4 and isinstance(shape[2], int) and shape[2] > 0 and isinstance(shape[3], int) and shape[3] > 0:
+            return int(shape[3]), int(shape[2])
+    if model_dir is not None:
+        mdir = Path(model_dir)
+        pre_path = mdir / 'preprocessor_config.json'
+        if pre_path.is_file():
+            try:
+                pre = json.loads(pre_path.read_text(encoding='utf-8'))
+                sz = pre.get('size') if isinstance(pre.get('size'), dict) else {}
+                w = int(sz.get('width') or 0)
+                h = int(sz.get('height') or 0)
+                if w > 0 and h > 0:
+                    return w, h
+            except Exception:
+                pass
+        cfg_path = mdir / 'config.json'
+        if cfg_path.is_file():
+            try:
+                cfg = json.loads(cfg_path.read_text(encoding='utf-8'))
+                sz = int(((cfg.get('vision_config') or {}).get('image_size')) or 0)
+                if sz > 0:
+                    return sz, sz
+            except Exception:
+                pass
+        low = mdir.name.lower()
+        if '384' in low or 'so400m' in low or 'large' in low:
+            return 384, 384
+    return 224, 224
+
+
+def _siglip2_image_embedding(rgb, vision_sess, *, model_dir=None):
+    in_w, in_h = _siglip2_input_size(vision_sess, model_dir=model_dir)
+    small = cv2.resize(rgb, (in_w, in_h), interpolation=cv2.INTER_AREA).astype(np.float32)
     norm = (small / 255.0 - 0.5) / 0.5
-    inp = np.transpose(norm, (2, 0, 1))[None, ...].astype(np.float32)
+    inputs = vision_sess.get_inputs()
+    in_name = inputs[0].name if inputs else 'pixel_values'
+    in_type = str(getattr(inputs[0], 'type', '') if inputs else '').lower()
+    dtype = np.float16 if 'float16' in in_type else np.float32
+    inp = np.ascontiguousarray(norm.transpose(2, 0, 1)[None], dtype=dtype)
     out_names = [o.name for o in vision_sess.get_outputs()]
     out_idx = out_names.index('pooler_output') if 'pooler_output' in out_names else -1
-    emb = vision_sess.run(None, {'pixel_values': inp})[out_idx][0].astype(np.float32)
+    emb = vision_sess.run(None, {in_name: inp})[out_idx][0].astype(np.float32)
     return emb / (float(np.linalg.norm(emb)) + 1e-12)
 
 
@@ -198,7 +237,8 @@ def run_shot_search(args):
     detector_key = f'{args.detector}|{stride:.4f}'
     if args.detector == 'adaptive':
         detector_key += f'|a{adaptive_threshold:.4f}'
-    lib_key = hashlib.sha256(f'{src}|{backend}|{detector_key}'.encode('utf-8')).hexdigest()[:16]
+    model_tag = siglip_dir.name if (backend == 'siglip2' and siglip_dir is not None) else backend
+    lib_key = hashlib.sha256(f'{src}|{backend}|{model_tag}|{detector_key}'.encode('utf-8')).hexdigest()[:16]
     meta_path = cache_dir / f'{lib_key}.json'
     vecs_path = cache_dir / f'{lib_key}.npz'
 
@@ -296,7 +336,7 @@ def run_shot_search(args):
                     **_histogram_stats(rgb),
                 }
                 if backend == 'siglip2':
-                    emb = _siglip2_image_embedding(rgb, vis_sess)
+                    emb = _siglip2_image_embedding(rgb, vis_sess, model_dir=siglip_dir)
                     sh_entry['vec_idx'] = len(vecs_list)
                     vecs_list.append(emb)
                 vid_shots.append(sh_entry)

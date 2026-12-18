@@ -85,23 +85,23 @@ TIER_SPECS = (
     },
     {
         'id': 'ai',
-        'display_name': '标准 AI 档',
-        'approx_size': '~2.7 GB',
-        'description': '含基础档 + 补帧、降噪、抠像、字幕、分轨、节拍、搜镜等常用离线 AI。',
+        'display_name': '标准 AI 档 (全满血)',
+        'approx_size': '~6.0 GB',
+        'description': '含基础档 + Whisper large-v3-turbo 字幕、BiRefNet 满血抠像、SigLIP 2 SO400M 中文搜镜、补帧、降噪、分轨、节拍等全套本机满血 AI。',
         'kind': 'local',
     },
     {
         'id': 'full',
-        'display_name': '标准完全体',
-        'approx_size': '~2.9 GB',
-        'description': '含 AI 档 + HyperFrames 数据动画 + 28 套 Blender 3D 技能库。',
+        'display_name': '标准完全体 (全满血)',
+        'approx_size': '~6.1 GB',
+        'description': '含 AI 满血档 + HyperFrames 数据动画 + Blender 3D 技能库（本机能跑的模型全装满血版，或在下方按需单装）。',
         'kind': 'local',
     },
     {
         'id': 'gpu-heavy',
-        'display_name': '满血 GPU 档 (8GB+ 独显)',
-        'approx_size': '~15.4 GB',
-        'description': '含完全体 + ACE-Step 1.5 本机免费配乐 + MatAnyone 2 精抠 + 时域深度 + allin1。',
+        'display_name': '顶配 GPU 档 (8GB+ 独显)',
+        'approx_size': '~18.5 GB',
+        'description': '含完全体 + ACE-Step 1.5 本机免费配乐 + MatAnyone 2 精抠 + 时域景深 + 音乐段落分析。',
         'kind': 'local',
     },
     {
@@ -1989,6 +1989,7 @@ def install_extension(
 ):
     """Install one on-demand sub-plugin from extensions_registry.json and optionally its runtime."""
     entry = _extension_by_id(ext_id)
+    print(f'[OpenEdit] 正在配置扩展 {entry["display_name"]}...', file=sys.stderr, flush=True)
     plug_root = _resolve_plugins_dir(plugins_dir)
     plug_root.mkdir(parents=True, exist_ok=True)
     target = _child_dir(plug_root, entry['plugin_dir'], 'plugin_dir')
@@ -2094,7 +2095,7 @@ def install_component(component_id, tools_dir=None, engine_dir=None, *, hf_mirro
             os.environ.setdefault('HTTP_PROXY', settings['proxy'])
         report = bootstrap_tools.run_bootstrap(
             tier=entry['tier'],
-            only=[component_id],
+            only=[*entry.get('auto_deps', ()), component_id],
             tools_dir=tools_root,
             engine_dir=engine_root,
             hf_endpoint=endpoint,
@@ -2184,13 +2185,13 @@ def recommend_setup(hardware, *, cloud_ready=False):
             and disk_free_gb is not None and disk_free_gb < 20.0
         )
         if low_disk_for_heavy:
-            reason_prefix = f'虽为 {vram_gb:.1f} GB 独显但工具盘剩余 {disk_free_gb:.1f} GB (< 20 GB)，先装 2.9 GB 标准完全体更稳妥；'
+            reason_prefix = f'虽为 {vram_gb:.1f} GB 独显但工具盘剩余 {disk_free_gb:.1f} GB (< 20 GB)，先装标准完全体（本机满血）或按需单选模型更稳妥；'
         elif nvidia:
             vram_txt = f'{vram_gb:.1f} GB 显存 NVIDIA 独显' if vram_gb is not None else 'NVIDIA 独显'
-            reason_prefix = f'检测到 {vram_txt}，装 2.9 GB 标准完全体可流畅跑离线 AI、HyperFrames 与 Blender 3D；'
+            reason_prefix = f'检测到 {vram_txt}，标准完全体全部安装本机可跑的满血模型（也支持下方只挑需要的单装）；'
         else:
             ram_txt = f'{ram_gb:.0f} GB 统一内存 ' if ram_gb is not None else ''
-            reason_prefix = f'检测到 {ram_txt}Apple Silicon，标准完全体兼顾离线 AI、HyperFrames 与 3D 渲染；'
+            reason_prefix = f'检测到 {ram_txt}Apple Silicon，标准完全体统一使用本机可跑的满血模型（也可下方按需单装）；'
 
         if cloud_ready:
             return {
@@ -2229,7 +2230,7 @@ def recommend_setup(hardware, *, cloud_ready=False):
         'use_gpu': False,
         'cloud_ready': False,
         'title': '仅本机 + 标准 AI 档',
-        'reason': '当前为核显或入门显存配置，建议安装 2.7 GB 标准 AI 档覆盖补帧、降噪、字幕与节拍分析，轻量流畅。',
+        'reason': '当前为核显或入门显存配置，建议安装标准 AI 档或按需单装 Whisper / 降噪 / 分轨等满血模型（无需独显的部分均可流畅跑）。',
     }
 
 
@@ -2940,18 +2941,51 @@ def list_state(
             'missing_ids': missing,
         })
 
+    def _component_fit(entry):
+        hw = hardware_info or {}
+        nvidia = bool(hw.get('nvidia'))
+        apple = bool(hw.get('apple_silicon'))
+        vram = hw.get('vram_gb')
+        ram = hw.get('ram_gb')
+        min_ram = float(entry.get('min_ram_gb') or 0)
+        min_vram = float(entry.get('min_vram_gb') or 0)
+        ram_ok = (ram is None) or (float(ram) >= max(0.0, min_ram - 1.0))
+        if min_vram <= 0:
+            vram_ok = True
+        elif nvidia:
+            vram_ok = (vram is None) or (float(vram) >= min_vram)
+        elif apple:
+            vram_ok = (ram is None) or (float(ram) >= max(15.0, min_ram))
+        else:
+            vram_ok = False
+        if ram_ok and vram_ok:
+            return 'ok', '本机可跑'
+        return 'tight', ('显存偏紧，建议用 Colab' if not vram_ok and min_vram > 0 else '内存偏紧')
+
     components_out = []
     for entry in bootstrap_tools.CATALOG:
         if entry['tier'] == 'core':
             continue
         present, found_path = detect_cache[entry['id']]
+        legacy_path = None if present else bootstrap_tools.detect_legacy_component(entry, tools_root)
+        fit_status, fit_label = _component_fit(entry)
         components_out.append({
             'id': entry['id'],
             'tier': entry['tier'],
             'license': entry['license'],
             'size_mb': entry['size_mb'],
             'description': entry['description'],
+            'display_name': entry.get('display_name') or entry['id'],
+            'hw_req': entry.get('hw_req') or '',
+            'plain_func': entry.get('plain_func') or entry['description'],
+            'min_ram_gb': entry.get('min_ram_gb', 0),
+            'min_vram_gb': entry.get('min_vram_gb', 0),
+            'user_facing': entry.get('user_facing', True),
             'installed': present,
+            'legacy_present': bool(legacy_path),
+            'legacy_path': legacy_path,
+            'fit_status': fit_status,
+            'fit_label': fit_label,
             'path': found_path,
         })
 
@@ -2976,6 +3010,7 @@ def list_state(
         'recommendation': recommendation,
         'extensions': extensions_out,
         'components': components_out,
+        'cloud_exclusive_models': [dict(item) for item in bootstrap_tools.CLOUD_EXCLUSIVE_MODELS],
         'companions': probe_companion_workbenches(plug_root),
         'cloud': cloud_status,
         'accounts': accounts_bundle,

@@ -128,6 +128,7 @@ class _Job:
     stderr_bytes: int = 0
     error: str | None = None
     task: asyncio.Task | None = None
+    meta: dict[str, object] = field(default_factory=dict)
 
 
 class JobManager:
@@ -146,7 +147,7 @@ class JobManager:
         self.closed = False
         self._lock = asyncio.Lock()
 
-    async def start(self, operation, arguments, timeout_seconds=1800):
+    async def start(self, operation, arguments, timeout_seconds=1800, *, meta=None):
         if operation == 'craft-session':
             raise ValueError('Use the craft_session MCP tool to open an interactive session')
         if isinstance(timeout_seconds, bool) or not math.isfinite(timeout_seconds) or not 0 < timeout_seconds <= 7200:
@@ -172,7 +173,7 @@ class JobManager:
                 process.stdout.close()
                 process.stderr.close()
                 raise
-            job = _Job(job_id, operation, process, tree, directory)
+            job = _Job(job_id, operation, process, tree, directory, meta=dict(meta) if meta else {})
             while len(self.jobs) >= self.job_limit:
                 evict_id = next((jid for jid, item in self.jobs.items() if item.task.done()), None)
                 if evict_id is None:
@@ -242,6 +243,27 @@ class JobManager:
 
     async def status(self, job_id):
         return await asyncio.to_thread(self._snapshot, self._get(job_id))
+
+    def find_active(self, *, operations=None):
+        """Return the most recent in-flight job matching `operations`, if any."""
+        allowed = set(operations) if operations is not None else None
+        for job in reversed(self.jobs.values()):
+            if job.state in ('running', 'cancelling', 'timing_out'):
+                if allowed is None or job.operation in allowed:
+                    return job
+        return None
+
+    def active_jobs(self, *, operations=None):
+        """Return snapshots + metadata for active in-flight jobs."""
+        allowed = set(operations) if operations is not None else None
+        out = []
+        for job in reversed(self.jobs.values()):
+            if job.state in ('running', 'cancelling', 'timing_out'):
+                if allowed is None or job.operation in allowed:
+                    snap = self._snapshot(job)
+                    snap['meta'] = dict(job.meta)
+                    out.append(snap)
+        return out
 
     async def wait(self, job_id):
         job = self._get(job_id)

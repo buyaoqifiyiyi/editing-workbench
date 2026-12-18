@@ -651,8 +651,10 @@ def _extract_png_frame(video_path, ts, out_png):
 def cmd_lint(args):
     """Lint generation prompt for pollution/costume/crowd issues and optionally validate cast bible + blocking."""
     refs = [_validate_image_ref(r, '--ref') for r in (getattr(args, 'ref', None) or [])]
+    strict_richness = bool(getattr(args, 'strict_richness', False))
+    is_video = bool(getattr(args, 'is_video', False))
     prompt_warnings = (
-        prompt_guard.lint_prompt(args.prompt, refs=refs, is_video=bool(getattr(args, 'is_video', False)))
+        prompt_guard.lint_prompt(args.prompt, refs=refs, is_video=is_video, strict_richness=strict_richness)
         if getattr(args, 'prompt', None)
         else []
     )
@@ -664,18 +666,21 @@ def cmd_lint(args):
         wf_mode = getattr(args, 'workflow_mode', None) or (shots_payload.get('workflow_mode') if isinstance(shots_payload, dict) else None)
         genre = getattr(args, 'genre', None) or (shots_payload.get('genre') if isinstance(shots_payload, dict) else None)
         board_res = prompt_guard.validate_cast_and_blocking(
-            bible, shots_list, workflow_mode=wf_mode, genre=genre,
+            bible, shots_list, workflow_mode=wf_mode, genre=genre, strict_richness=strict_richness,
         )
     status = board_res['status'] if board_res is not None else 'passed'
     errors = list(board_res['errors']) if board_res is not None else []
     warnings = prompt_warnings + (list(board_res['warnings']) if board_res is not None else [])
-    return {
+    res = {
         'status': status,
         'errors': errors,
         'warnings': warnings,
         'prompt_warnings': prompt_warnings,
         'cast_blocking': board_res,
     }
+    if getattr(args, 'prompt', None) and is_video:
+        res['richness'] = prompt_guard.score_video_prompt_richness(args.prompt)
+    return res
 
 
 def cmd_bridge(args):
@@ -830,6 +835,7 @@ def main():
     p_lint.add_argument('--prompt', help='Generation prompt text to lint')
     p_lint.add_argument('--ref', action='append', default=[], help='Reference image paths bound to the prompt')
     p_lint.add_argument('--is-video', action='store_true', help='Lint as video prompt')
+    p_lint.add_argument('--strict-richness', action='store_true', help='Warn when a video prompt lacks 6-dimension director detail')
     p_lint.add_argument('--cast-bible', help='Optional cast-bible.json path')
     p_lint.add_argument('--shots', help='Optional shots JSON path (list or {"shots": [...]})')
     p_lint.add_argument('--workflow-mode', choices=prompt_guard.WORKFLOW_MODES, help='Workflow mode override')

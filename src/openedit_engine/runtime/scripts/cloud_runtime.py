@@ -1422,25 +1422,30 @@ _LOCAL_OP_TO_CLOUD_TASK = {
 }
 
 
-def _is_local_op_ready(operation):
+def _is_local_op_ready(operation, *, require_full=False):
     op = str(operation or '').strip().lower()
     if op == 'interpolate':
         return runtime_paths.discover_rife_cli() is not None
     local_models = runtime_paths.discover_local_models()
     if op == 'matting':
+        m = local_models.get('matting') or {}
+        m_ok = bool(m.get('available') and (not require_full or runtime_paths.is_full_strength_local_model('matting', m.get('path'))))
         return bool(
-            (local_models.get('matting') or {}).get('available')
+            m_ok
             or (local_models.get('rvm') or {}).get('available')
             or (local_models.get('matanyone2') or {}).get('available')
         )
     if op == 'transcribe':
-        return bool((local_models.get('whisper') or {}).get('available') or runtime_paths.discover_whisperx_python())
+        w = local_models.get('whisper') or {}
+        w_ok = bool(w.get('available') and (not require_full or runtime_paths.is_full_strength_local_model('whisper', w.get('path'))))
+        return bool(w_ok or runtime_paths.discover_whisperx_python())
     if op == 'separate':
         return bool((local_models.get('demucs') or {}).get('available'))
     if op == 'depth':
         return bool((local_models.get('depth') or {}).get('available') or (local_models.get('depth_video') or {}).get('available'))
     if op == 'shot-search':
-        return bool((local_models.get('siglip2') or {}).get('available'))
+        s = local_models.get('siglip2') or {}
+        return bool(s.get('available') and (not require_full or runtime_paths.is_full_strength_local_model('siglip2', s.get('path'))))
     return False
 
 
@@ -1480,13 +1485,18 @@ def maybe_route_to_cloud(
             )
         return None
 
-    is_local_ready = _is_local_op_ready(operation) if local_ready is None else bool(local_ready)
-    if mode == 'hybrid' and is_local_ready:
+    if local_ready is None:
+        is_local_any = _is_local_op_ready(operation, require_full=False)
+        is_local_full = _is_local_op_ready(operation, require_full=True)
+    else:
+        is_local_any = bool(local_ready)
+        is_local_full = bool(local_ready)
+    if mode == 'hybrid' and is_local_full:
         return None
 
     layer1 = probe_layer1(eng, tools_dir, settings=cfg)
     if not layer1['ready']:
-        if is_local_ready:
+        if is_local_any:
             return None
         hint = (
             '请运行 `openedit cloud bootstrap --live` 完成初始化，或切换为 hybrid/local 模式。'

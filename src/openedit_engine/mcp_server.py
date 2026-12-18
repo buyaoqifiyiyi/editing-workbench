@@ -47,6 +47,63 @@ def create_server(state_dir=None, *, check_releases=True):
     def _current_plugins_dir_key() -> str:
         return os.environ.get('OPENEDIT_PLUGINS_DIR', '').strip()
 
+    def _resolve_install_label(kind: str, item_id: str) -> str:
+        if kind == 'workbench':
+            return '工作台本体'
+        if kind == 'tier':
+            for tier_spec in extensions.TIER_SPECS:
+                if tier_spec.get('id') == item_id:
+                    return str(tier_spec.get('display_name') or item_id)
+        if kind == 'component':
+            comp = extensions.bootstrap_tools.CATALOG_BY_ID.get(item_id)
+            if comp:
+                return str(comp.get('display_name') or item_id)
+        if kind == 'extension':
+            try:
+                ext = extensions._extension_by_id(item_id)
+                return str(ext.get('display_name') or item_id)
+            except ValueError:
+                pass
+        return item_id
+
+    def _resolve_cloud_label(params: dict[str, Any] | None, arguments: list[str] | None) -> str:
+        sub = ''
+        if isinstance(params, dict) and params.get('subcommand'):
+            sub = str(params['subcommand']).strip().lower()
+        elif isinstance(arguments, list):
+            for tok in arguments:
+                if isinstance(tok, str) and not tok.startswith('-'):
+                    sub = tok.strip().lower()
+                    break
+        mapping = {
+            'start': '开启常驻机',
+            'stop-all': 'Colab 全停止损',
+            'stop': '停止云端实例',
+            'bootstrap': '云端一键初始化',
+            'cache-clean': '清理云盘模型缓存',
+        }
+        return mapping.get(sub, 'Colab 云端任务')
+
+    def _active_panel_job() -> dict[str, Any] | None:
+        active = manager.active_jobs(operations=('extensions', 'cloud'))
+        if not active:
+            return None
+        snap = active[0]
+        meta = snap.get('meta') or {}
+        default_label = '云端任务' if snap['operation'] == 'cloud' else '安装任务'
+        return {
+            'job_id': snap['job_id'],
+            'operation': snap['operation'],
+            'state': snap['state'],
+            'label': meta.get('label') or default_label,
+            'kind': meta.get('kind'),
+            'item_id': meta.get('item_id'),
+            'started': snap['started'],
+            'stdout_tail': snap['stdout_tail'],
+            'stderr_tail': snap['stderr_tail'],
+            'error': snap['error'],
+        }
+
     async def _get_cached_state(
         *,
         live_cloud: bool = False,
@@ -185,8 +242,9 @@ def create_server(state_dir=None, *, check_releases=True):
                 _invalidate_state_cache()
             tokens = (api.arguments_from_params(operation, params) if params is not None
                       else ([] if arguments is None else arguments))
+            meta = {'label': _resolve_cloud_label(params, arguments), 'kind': 'cloud'} if operation == 'cloud' else None
             with anyio.CancelScope(shield=True):
-                return await manager.start(operation, tokens, timeout_seconds)
+                return await manager.start(operation, tokens, timeout_seconds, meta=meta)
         except (ValueError, OSError) as exc:
             return {'state': 'rejected', 'error': str(exc), 'job_id': None, 'returncode': None}
 
@@ -371,7 +429,8 @@ def create_server(state_dir=None, *, check_releases=True):
     )
     async def workbench_panel() -> dict[str, Any]:
         """Open the interactive Video Workbench extension manager and environment status panel."""
-        return await _get_cached_state()
+        state = await _get_cached_state()
+        return {**state, 'active_job': _active_panel_job()}
 
     @server.tool(
         meta={'ui': {'visibility': ['app']}},
@@ -383,11 +442,12 @@ def create_server(state_dir=None, *, check_releases=True):
         force: StrictBool = False,
     ) -> dict[str, Any]:
         """App-only tool: refresh core workbench, on-demand extensions, AI packs, cloud readiness, accounts, and settings."""
-        return await _get_cached_state(
+        state = await _get_cached_state(
             live_cloud=bool(live_cloud),
             live_accounts=live_accounts,
             force=bool(force),
         )
+        return {**state, 'active_job': _active_panel_job()}
 
     @server.tool(
         meta={'ui': {'visibility': ['app']}},
@@ -402,13 +462,28 @@ def create_server(state_dir=None, *, check_releases=True):
         """App-only tool: start an async background job to install an on-demand extension or AI pack."""
         try:
             _invalidate_state_cache()
+            existing = manager.find_active(operations=('extensions',))
+            if existing is not None:
+                snap = await manager.status(existing.job_id)
+                return {
+                    **snap,
+                    'attached': True,
+                    'label': existing.meta.get('label') or _resolve_install_label(kind, item_id),
+                }
             tokens = ['install', '--kind', kind, '--id', item_id]
             if skip_runtime:
                 tokens.append('--skip-runtime')
             if hf_mirror:
                 tokens.append('--hf-mirror')
+            label = _resolve_install_label(kind, item_id)
             with anyio.CancelScope(shield=True):
-                return await manager.start('extensions', tokens, timeout_seconds=1800)
+                started = await manager.start(
+                    'extensions',
+                    tokens,
+                    timeout_seconds=1800,
+                    meta={'label': label, 'kind': kind, 'item_id': item_id},
+                )
+                return {**started, 'label': label}
         except (ValueError, OSError) as exc:
             return {'state': 'rejected', 'error': str(exc), 'job_id': None, 'returncode': None}
 

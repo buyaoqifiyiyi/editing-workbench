@@ -178,3 +178,24 @@ class JobsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(kernel.WaitForSingleObject(handle, 1000), 0)
         finally:
             kernel.CloseHandle(handle)
+
+    async def test_find_active_and_active_jobs_metadata(self):
+        with patch('openedit_engine.jobs.command_for', return_value=[sys.executable, '-c', 'import time;time.sleep(30)']):
+            started = await self.manager.start(
+                'extensions',
+                ['install'],
+                timeout_seconds=15,
+                meta={'label': '标准完全体 (全满血)', 'kind': 'tier', 'item_id': 'full'},
+            )
+        job_id = started['job_id']
+        try:
+            active = self.manager.find_active(operations=('extensions',))
+            self.assertIsNotNone(active)
+            self.assertEqual(active.job_id, job_id)
+            snaps = self.manager.active_jobs(operations=('extensions',))
+            self.assertEqual(len(snaps), 1)
+            self.assertEqual(snaps[0]['meta']['label'], '标准完全体 (全满血)')
+            self.assertEqual(self.manager.active_jobs(operations=('cloud',)), [])
+        finally:
+            await self.manager.cancel(job_id)
+        self.assertEqual(self.manager.active_jobs(), [])

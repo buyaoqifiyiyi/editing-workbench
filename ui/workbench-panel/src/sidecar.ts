@@ -1,3 +1,4 @@
+import { formatJobPresentation } from './job-format';
 import { parseWorkbenchUpdateLog, renderWorkbench } from './render';
 import type {
   AccountRefreshTarget,
@@ -63,6 +64,10 @@ let updateFeedback: UpdateFeedback | null = null;
 let notice = '';
 let state: WorkbenchState | null = boot.state;
 let job: JobView | null = null;
+let jobLogOpen = false;
+let userToggledJobLog = false;
+let cancellingJob = false;
+let lastDoneMarkers = 0;
 let pollTimer: number | null = null;
 
 function syncInitialTab() {
@@ -78,6 +83,44 @@ function stopPoll() {
     window.clearTimeout(pollTimer);
     pollTimer = null;
   }
+}
+
+function combineJobLogs(stderr: string, stdout: string, fallback = ''): string {
+  const parts = [stderr.trim(), stdout.trim()].filter(Boolean);
+  return parts.length > 0 ? parts.join('\n') : fallback.trim();
+}
+
+function syncActiveJobFromState(nextState: WorkbenchState | null): void {
+  const active = nextState?.active_job;
+  if (!active || !active.job_id) return;
+  const activeRunning = active.state === 'running' || active.state === 'cancelling' || active.state === 'timing_out';
+  if (!activeRunning) return;
+  if (
+    job
+    && job.jobId === active.job_id
+    && (job.state === 'running' || job.state === 'cancelling' || job.state === 'timing_out')
+  ) {
+    return;
+  }
+  const stdout = typeof active.stdout_tail === 'string' ? active.stdout_tail : '';
+  const stderr = typeof active.stderr_tail === 'string' ? active.stderr_tail : '';
+  const label = active.label || '后台下载与安装';
+  const log = combineJobLogs(stderr, stdout, typeof active.log === 'string' ? active.log : '');
+  job = {
+    jobId: active.job_id,
+    label,
+    state: active.state,
+    log: log || `正在后台执行 ${label}...`,
+    stdout,
+    stderr,
+    canCancel: true,
+    attachedNotice: '已自动接回后台正在进行的任务进度。',
+  };
+  jobLogOpen = false;
+  userToggledJobLog = false;
+  lastDoneMarkers = formatJobPresentation(job).doneMarkers;
+  draw();
+  void pollJob(active.job_id, label);
 }
 
 async function apiGet(path: string): Promise<Record<string, unknown>> {
@@ -114,6 +157,8 @@ function draw() {
     updateFeedback,
     notice,
     job,
+    jobLogOpen,
+    cancellingJob,
     onTabChange: (tab) => {
       userPickedTab = true;
       activeTab = tab;
@@ -123,9 +168,23 @@ function draw() {
       settingsOpen = !settingsOpen;
       draw();
     },
-    onDismissJob: () => {
+    onToggleJobLog: () => {
+      jobLogOpen = !jobLogOpen;
+      userToggledJobLog = true;
+      draw();
+    },
+    onCancelJob: () => {
+      if (job && job.jobId && job.jobId !== '-') {
+        void cancelJob(job.jobId);
+      }
+    },
+    onCloseJob: () => {
       stopPoll();
       job = null;
+      jobLogOpen = false;
+      userToggledJobLog = false;
+      cancellingJob = false;
+      lastDoneMarkers = 0;
       draw();
     },
     bridge,
@@ -145,6 +204,7 @@ async function refreshState(opts?: { force?: boolean; liveCloud?: boolean }) {
       state = data as unknown as WorkbenchState;
       saveCachedState(state);
       syncInitialTab();
+      syncActiveJobFromState(state);
       notice = '';
     } else if (data && data.error) {
       notice = `读取状态失败: ${String(data.error)}`;
@@ -185,20 +245,60 @@ async function refreshAccounts(target: AccountRefreshTarget) {
   }
 }
 
+async function cancelJob(jobId: string) {
+  if (!job || job.jobId !== jobId || cancellingJob) return;
+  cancellingJob = true;
+  job = { ...job, state: 'cancelling' };
+  draw();
+  try {
+    await apiPost('/api/job/cancel', { job_id: jobId });
+    await pollJob(jobId, job.label);
+  } catch (err) {
+    notice = `取消任务失败: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    cancellingJob = false;
+    draw();
+  }
+}
+
 async function pollJob(jobId: string, label: string) {
   stopPoll();
   try {
     const data = await apiGet(`/api/job?job_id=${encodeURIComponent(jobId)}`);
     const jobState = String(data.state || 'running');
-    job = { jobId, label, state: jobState, log: String(data.log || `任务状态: ${jobState}`) };
-    draw();
-    if (jobState === 'running') {
+    const stdout = typeof data.stdout_tail === 'string' ? data.stdout_tail : '';
+    const stderr = typeof data.stderr_tail === 'string' ? data.stderr_tail : '';
+    const rawLog = typeof data.log === 'string' ? data.log : '';
+    const errStr = typeof data.error === 'string' ? data.error : '';
+    const nextJob: JobView = {
+      jobId,
+      label,
+      state: jobState,
+      log: rawLog || combineJobLogs(stderr, stdout, errStr) || `正在执行 ${label}...`,
+      stdout,
+      stderr,
+      canCancel: job?.jobId === jobId ? job.canCancel : true,
+      ...(job?.jobId === jobId && job.attachedNotice && jobState === 'running' ? { attachedNotice: job.attachedNotice } : {}),
+    };
+    job = nextJob;
+    const pres = formatJobPresentation(nextJob);
+    if (jobState === 'running' || jobState === 'cancelling' || jobState === 'timing_out') {
+      if (pres.doneMarkers > lastDoneMarkers) {
+        lastDoneMarkers = pres.doneMarkers;
+        void refreshState({ force: true });
+      }
+      draw();
       pollTimer = window.setTimeout(() => void pollJob(jobId, label), 1200);
       return;
     }
+    if (!userToggledJobLog && pres.tone === 'err') {
+      jobLogOpen = true;
+    }
+    draw();
     await refreshState({ force: true });
   } catch (err) {
-    job = { jobId, label, state: 'failed', log: String(err) };
+    job = { jobId, label, state: 'failed', log: String(err), canCancel: false };
+    if (!userToggledJobLog) jobLogOpen = true;
     draw();
   }
 }
@@ -211,6 +311,7 @@ async function startInstall(kind: 'workbench' | 'tier' | 'extension' | 'componen
     const data = await apiPost('/api/install', {
       kind,
       item_id: itemId,
+      label,
       skip_runtime: false,
       hf_mirror: Boolean(state?.settings?.hf_mirror),
     });
@@ -221,10 +322,27 @@ async function startInstall(kind: 'workbench' | 'tier' | 'extension' | 'componen
       draw();
       return;
     }
-    job = { jobId, label, state: 'running', log: `正在准备自动下载并配置 ${label}，请稍候...` };
+    const resolvedLabel = typeof data?.label === 'string' && data.label.trim() ? data.label.trim() : label;
+    const attached = data?.attached === true;
+    const stdout = typeof data?.stdout_tail === 'string' ? data.stdout_tail : '';
+    const stderr = typeof data?.stderr_tail === 'string' ? data.stderr_tail : '';
+    const rawLog = typeof data?.log === 'string' ? data.log : '';
+    jobLogOpen = false;
+    userToggledJobLog = false;
+    lastDoneMarkers = 0;
+    job = {
+      jobId,
+      label: resolvedLabel,
+      state: String(data?.state || 'running'),
+      log: rawLog || combineJobLogs(stderr, stdout) || `正在准备自动下载并配置 ${resolvedLabel}，请稍候...`,
+      stdout,
+      stderr,
+      canCancel: true,
+      ...(attached ? { attachedNotice: '后台已有下载或安装任务在跑，已为你自动接回实时进度。' } : {}),
+    };
     busy = false;
     draw();
-    await pollJob(jobId, label);
+    await pollJob(jobId, resolvedLabel);
   } catch (err) {
     notice = `安装失败: ${err instanceof Error ? err.message : String(err)}`;
     busy = false;
@@ -240,7 +358,16 @@ async function uninstallExtension(itemId: string, label: string) {
     const data = await apiPost('/api/uninstall', { item_id: itemId });
     if (data?.error) notice = String(data.error);
     else {
-      job = { jobId: '-', label: `移除 ${label}`, state: 'succeeded', log: JSON.stringify(data, null, 2) };
+      jobLogOpen = false;
+      userToggledJobLog = false;
+      job = {
+        jobId: '-',
+        label: `移除 ${label}`,
+        state: 'succeeded',
+        log: JSON.stringify(data, null, 2),
+        stdout: JSON.stringify(data, null, 2),
+        canCancel: false,
+      };
       await refreshState({ force: true });
     }
   } catch (err) {
@@ -303,11 +430,16 @@ async function startPersistentCloud() {
   draw();
   try {
     const data = await apiPost('/api/cloud/start', {});
+    const ok = data?.status === 'started' || data?.status === 'already_running';
+    jobLogOpen = !ok;
+    userToggledJobLog = false;
     job = {
       jobId: '-',
       label: '开启常驻机',
-      state: data?.status === 'started' || data?.status === 'already_running' ? 'succeeded' : 'failed',
+      state: ok ? 'succeeded' : 'failed',
       log: JSON.stringify(data, null, 2),
+      stdout: JSON.stringify(data, null, 2),
+      canCancel: false,
     };
     await refreshState({ force: true });
   } catch (err) {
@@ -324,11 +456,16 @@ async function stopAllCloud() {
   draw();
   try {
     const data = await apiPost('/api/cloud/stop-all', {});
+    const ok = data?.status === 'stopped';
+    jobLogOpen = !ok;
+    userToggledJobLog = false;
     job = {
       jobId: '-',
       label: 'Colab 全停止损',
-      state: data?.status === 'stopped' ? 'succeeded' : 'failed',
+      state: ok ? 'succeeded' : 'failed',
       log: JSON.stringify(data, null, 2),
+      stdout: JSON.stringify(data, null, 2),
+      canCancel: false,
     };
     await refreshState({ force: true });
   } catch (err) {
@@ -352,7 +489,23 @@ async function bootstrapCloud() {
       draw();
       return;
     }
-    job = { jobId, label: '云端一键初始化', state: 'running', log: '正在自动配置 Colab CLI、rclone 与 OpenEditCloud 目录...' };
+    const attached = data?.attached === true;
+    const stdout = typeof data?.stdout_tail === 'string' ? data.stdout_tail : '';
+    const stderr = typeof data?.stderr_tail === 'string' ? data.stderr_tail : '';
+    const rawLog = typeof data?.log === 'string' ? data.log : '';
+    jobLogOpen = false;
+    userToggledJobLog = false;
+    lastDoneMarkers = 0;
+    job = {
+      jobId,
+      label: '云端一键初始化',
+      state: String(data?.state || 'running'),
+      log: rawLog || combineJobLogs(stderr, stdout) || '正在自动配置 Colab CLI、rclone 与 OpenEditCloud 目录...',
+      stdout,
+      stderr,
+      canCancel: true,
+      ...(attached ? { attachedNotice: '后台已有云端初始化任务在跑，已为你自动接回实时进度。' } : {}),
+    };
     busy = false;
     draw();
     await pollJob(jobId, '云端一键初始化');
@@ -372,11 +525,15 @@ async function cleanCachedModels(opts: { key?: string; all?: boolean }) {
     if (data?.error || data?.status === 'failed') {
       notice = String(data?.error || '缓存清理失败');
     } else {
+      jobLogOpen = false;
+      userToggledJobLog = false;
       job = {
         jobId: '-',
         label: opts.all ? '清空云盘模型缓存' : `清理缓存 ${opts.key || ''}`,
         state: 'succeeded',
         log: JSON.stringify(data, null, 2),
+        stdout: JSON.stringify(data, null, 2),
+        canCancel: false,
       };
       await refreshState({ force: true });
     }
@@ -611,10 +768,12 @@ const bridge: WorkbenchHostBridge = {
   stopAllCloud,
   bootstrapCloud,
   cleanCachedModels,
+  cancelJob,
   stopPoll,
 };
 
 draw();
+syncActiveJobFromState(state);
 if (!boot.fromInline || (boot.state && '_stale' in (boot.state as unknown as Record<string, unknown>))) {
   void refreshState();
 } else if (boot.state) {

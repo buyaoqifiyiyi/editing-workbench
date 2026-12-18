@@ -100,11 +100,16 @@
 
 - **衔接入口**：分镜提示词与全片型创作见 [全片型剧本写作](screenwriting-craft.md)、[全类型片呈现指南](genre-playbooks.md)、[电影分镜与场面调度](storyboard-blocking-camera.md)、[提示词编译与生图母版](prompt-compilation-craft.md) 及 [短剧全流程](short-drama.md)；商业拉片见 [产品宣传片](product-promo.md) + [创作修订](creative-review.md) + 三章；声音母带见 `sfx-search`/`separate`/`audio-master`；审片救片见 [全链路制片](../guides/production.md) + `audit` + 四章；开源追溯见 [知识来源](creative-knowledge-sources.md)。
 
+## 六、生视频防干瘪与 LibTV Skill 二次纯净接入
+
+- **严禁输出只堆否定词的干瘪 Prompt**：每条生视频提示词在满足物理防穿帮外，必须具备 **6 维导演细节**（景别焦距与单轴运镜轨迹、前中后景纵深、主光方向/色温与材质反光、分秒动作因果起落、肢体物理支撑点、声音/台词/拟音时间线）；提交生成前必过 **`openedit prompt-craft lint --is-video --strict-camera --strict-richness`**（纯否定句凑字数会被引擎扣掉后直接拦截）。
+- **LibTV 0 积分抽词 + 本地二次纯净（第 2 阶段默认动作）**：只要本机已接入 `LibTV` MCP，编写生视频提示词默认先用对应视频/分镜/运镜/光影 Skill（如 `剧情短剧分镜提示词`、`电影级 AI 视频提示词导演`、`SD2.5视频提示词助手`、`一镜到底电影运镜`、`AI 视频光影提示词`、`带货口播视频真实感3.0`）以 `autoGenerate: false` 抽齐 6 维导演血肉，再回到本地按 [三步二次纯净规范](prompt-compilation-craft.md#libtv-全流程-skill-0-积分抽词与本地三步二次纯净) 去私货、拆时空、清粉红大象/熟虾粉感/人类手脚词，通过 `--strict-richness`（`0` 告警）后再送到对应视频平台执行。
+
 ## LibTV Skill 0 积分策划/抽词取回与清洗要点
 
 - `search_skill_templates` 须传**单个无空格中文关键词**（空格多词易返回空），优先选高迭代版本（`v1.0.5+` / `v1.0.10+`）。
-- `get_agent_status` 返回的 `recentMessages[].preview` 会在约 `2000` 字符（含英文、空格与符号）处截断；需同一会话传精确 `runId` + `agentSession` 续写：`run_agent(autoGenerate=false, ...)` 分段输出，每段总字符严格控在 `<=1100–1300`（纯中文可放宽至 `1500`）、在段落或表格边界暂停并标 `【待续】`/`【完】`，若又触及上限则从断句处接着要。
-- 抽回资产/分镜/运镜 Skill 提示词后，严禁直接照搬原样生图：须按 [提示词编译规范](prompt-compilation-craft.md#libtv-全流程-skill-0-积分抽词与本地三步清洗) 做**本地三步清洗**（去私有 IP 残留与占位符 → 剥 `NEG:` 与内联 `NOT ...` 正向去污 → 视频参考拆单张纯净图）并过 `openedit prompt-craft lint`。
+- `get_agent_status` 返回的 `recentMessages[].preview` 会在约 `2000` 字符（含英文、空格与符号）处截断；需同一会话传精确 `runId` + `agentSession` 续写：`run_agent(autoGenerate=false, ...)` 分段输出（例如按每 `<=3` 镜一轮），每段总字符严格控在 `<=1100–1250`（纯中文可放宽至 `1400`）、在段落或表格边界暂停并标 `【待续】`/`【完】`，若又触及上限则从断句处接着要。
+- 抽回资产/分镜/运镜 Skill 提示词后，严禁直接照搬原样生图或生视频：须按 [提示词编译规范](prompt-compilation-craft.md#libtv-全流程-skill-0-积分抽词与本地三步二次纯净) 做**本地三步二次纯净**（去私有 IP 残留与时空拆分 → 剥 `NEG:`/改正面锚点并消熟虾粉感/人手词/漏方向 → 单主体 `ref_*.jpg` 拆分）并过 `openedit prompt-craft lint --strict-camera --strict-richness`。
 - `runId` 与 `upload_id` 一律从工具输出原样复制，严禁手打漏字符触发 `AGENT_RUN_NOT_FOUND`。
 - 若遇到 MCP SSE 断连，等待约 `90s`（调用 `schedule`）确认 `doctor` 恢复后用原 `path` 与 `upload_id` 重试 `upload_complete`，不要重新申请 ticket 重传。
 - `pendingActions` 出现任何需扣费项一律 `resolve_agent_action` 选 `reject`/`cancel`，`confirmSpend` 永远为 `false`。

@@ -184,6 +184,31 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                 state_res = (await client.call_tool('wb_state', {})).structured_content
                 self.assertEqual({e['id'] for e in state_res['extensions']}, {'gflow', 'colab', 'libtv', 'hyperframes', 'motion'})
 
+    async def test_active_job_discovery_and_wb_install_reattach(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-mcp-reattach-') as state:
+            async with Client(create_server(state, check_releases=False)) as client:
+                fake_state = {'core': {'version': '1.5.6', 'ready': True}, 'extensions': [], 'settings': {}}
+                with patch('openedit_engine.jobs.command_for', return_value=[sys.executable, '-c', 'import time;time.sleep(30)']), \
+                        patch('openedit_engine.mcp_server.extensions.list_state', return_value=fake_state):
+                    first = (await client.call_tool('wb_install', {'kind': 'tier', 'item_id': 'full'})).structured_content
+                    job_id = first['job_id']
+                    try:
+                        self.assertTrue(job_id)
+                        self.assertEqual(first['label'], '标准完全体 (全满血)')
+                        st1 = (await client.call_tool('wb_state', {})).structured_content
+                        self.assertIsNotNone(st1['active_job'])
+                        self.assertEqual(st1['active_job']['job_id'], job_id)
+                        self.assertEqual(st1['active_job']['state'], 'running')
+
+                        second = (await client.call_tool('wb_install', {'kind': 'component', 'item_id': 'whisper'})).structured_content
+                        self.assertTrue(second['attached'])
+                        self.assertEqual(second['job_id'], job_id)
+                    finally:
+                        cancelled = (await client.call_tool('cancel_job', {'job_id': job_id})).structured_content
+                        self.assertEqual(cancelled['state'], 'cancelled')
+                    st2 = (await client.call_tool('wb_state', {})).structured_content
+                    self.assertIsNone(st2['active_job'])
+
 
 if __name__ == '__main__':
     unittest.main()

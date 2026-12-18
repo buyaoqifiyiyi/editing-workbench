@@ -551,6 +551,31 @@ class CraftReleaseInstallTests(unittest.TestCase):
             df_bin.write_bytes(b'df-bin')
             self.assertTrue(bootstrap_tools.detect_component(df_entry, tools, engine)[0])
 
+    def test_download_file_emits_progress_with_content_length(self):
+        class _ProgressResp(_FakeHttpResponse):
+            def __init__(self, data: bytes):
+                super().__init__(data)
+                self.headers = {'Content-Length': str(len(data))}
+
+        payload = b'a' * (300 * 1024)
+        stderr_buf = io.StringIO()
+        ticks = iter([0.0, 2.0, 4.0, 6.0])
+        with tempfile.TemporaryDirectory(prefix='openedit-dl-prog-') as tmp:
+            dest = Path(tmp) / 'model.bin'
+            with patch('urllib.request.urlopen', return_value=_ProgressResp(payload)), \
+                    patch.object(bootstrap_tools.time, 'monotonic', side_effect=lambda: next(ticks, 8.0)), \
+                    patch.object(bootstrap_tools.sys, 'stderr', stderr_buf):
+                info = bootstrap_tools.download_file(
+                    'https://example.invalid/model.bin',
+                    dest,
+                    progress_label='SigLIP 2 SO400M',
+                )
+        self.assertEqual(info['bytes'], len(payload))
+        out = stderr_buf.getvalue()
+        self.assertIn('[OpenEdit:progress] SigLIP 2 SO400M', out)
+        self.assertIn('MB/s', out)
+        self.assertIn('%', out)
+
 
 if __name__ == '__main__':
     unittest.main()

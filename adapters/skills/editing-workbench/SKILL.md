@@ -13,9 +13,9 @@ metadata:
 
 | 当前任务 | 执行路径 |
 |---|---|
-| 独立写/改剧本、全类型策划、分镜脚本与场面调度、AI 生图/生视频提示词编写（仅交付文字方案） | 直接调用 `openedit-engine` 的 `read_guide` / `search_knowledge` 按需查阅对应指南（`reference/screenwriting-craft`、`reference/genre-playbooks`、`reference/storyboard-blocking-camera`、`reference/prompt-compilation-craft`、`reference/ai-video-prompting-and-appeal`），已接入 `LibTV` 时可按需用匹配片型/资产/分镜/运镜 Skill 以 `autoGenerate: false`（0 积分）做压测或微控抽词并经本地去私货与正向清洗，配合 `openedit prompt-craft list/compile/lint` 编译与质检提示词，只交付专业文稿与提示词，不扩大为建工程或渲染 |
+| 独立写/改剧本、全类型策划、分镜脚本与场面调度、AI 生图/生视频提示词编写（仅交付文字方案） | 直接调用 `openedit-engine` 的 `read_guide` / `search_knowledge` 按需查阅对应指南（`reference/screenwriting-craft`、`reference/genre-playbooks`、`reference/storyboard-blocking-camera`、`reference/prompt-compilation-craft`、`reference/ai-video-prompting-and-appeal`）；**已接入 `LibTV` 时默认先用匹配片型/资产/分镜/视频 Skill（`autoGenerate: false`、0 积分，按 `<=1250` 字分段取回防截断）抽齐 6 维导演血肉，再回本地做三步二次纯净**（去私货与时空拆分、正向去污/消粉感人手词、单主体 `ref` 拆分），最后必过 `openedit prompt-craft lint --is-video --strict-camera --strict-richness`（未接 LibTV 时离线补齐 6 维并过同款门禁），只交付专业文稿与提示词，不扩大为建工程或渲染 |
 | 实拍转 3D 白模动作母版、单图反解或纯白盒预演（`whitebox`） | 读取引擎 `reference/whitebox-mannequin`，调用 `openedit whitebox`（`analyze`/`mannequin-prompt`/`assemble` 或 `photo-grid`/`scaffold`/`probe`/`render`/`prompt`）完成拆镜分流、0 红灯几何体检、纯离线 WebGL 渲染与无损回贴原声 |
-| 从零视频制作 / 少量图片起手做商业片、广告、宣传片（需策划+找材/Flow生镜+云端3D+后期全链路） | 先进入 [全链路视频制片模块](modules/production/GUIDE.md) 并读取引擎 `production`（已接入 `LibTV` 时全流程默认/按需以 `autoGenerate: false` 0 积分调用匹配片型/资产/难镜 Skill：第 0 阶段策划、已有剧本压测与拉片，第 1 阶段关键角色/场景/画风微控抽词，第 2 阶段难镜运镜/光影/打斗抽词；须经本地三步清洗（去私货、正向去污过 `prompt-craft lint`、单图拆分）与独立改编、禁照搬；正式成片严禁自行用本机机械 TTS 合成旁白，优先真人或 `LibTV` 高表现力配音并留自然气口；核心资产（人物定妆、场景/环境与关键道具母版）出图后须先交用户看图确认无误，连同预算门禁获拍板后再正式批量生片并分流进 `planning` 与 [开源剪辑执行模块](modules/openedit/GUIDE.md)） |
+| 从零视频制作 / 少量图片起手做商业片、广告、宣传片（需策划+找材/Flow生镜+云端3D+后期全链路） | 先进入 [全链路视频制片模块](modules/production/GUIDE.md) 并读取引擎 `production`（**已接入 `LibTV` 时，第 0/1/2 阶段策划压测、资产微控及全部生视频分镜 Prompt 默认均先调对应 LibTV Skill `autoGenerate: false` 0 积分抽词，再回本地二次纯净与导演二次加工并过 `prompt-craft lint --is-video --strict-camera --strict-richness`**；第 3 阶段后期合成与局部微调不强绕 LibTV；正式成片严禁自行用本机机械 TTS 合成旁白，优先真人或 `LibTV` 高表现力配音并留自然气口；核心资产出图后须先交用户看图确认无误，连同预算门禁获拍板后再正式批量生片并分流进 `planning` 与 [开源剪辑执行模块](modules/openedit/GUIDE.md)） |
 | 用户在 `ego lite` 登录了任意生图/生视频网站（即梦/可灵/海螺/Vidu/Runway/Flow/自定义站）交 Agent 接管 | 读取引擎 `production` 的「通用 `ego` 网页 AI 接管协议」：优先查 `ego-browser tab list` 认领用户已打开的已登录标签页（或读 `config.env` 里面板选定的 `OPENEDIT_EGO_AI_SITE`），按目标站模型家族编译并清洗提示词、现场读 `snapshot` 操控；登录/验证码/支付一律 `handOff()` 交用户点完再接回，下载素材经 `openedit normalize-media`（30fps CFR）与抽帧核查后入剪辑轨 |
 | 已有成片/实拍素材/脚本/参考剪辑或明确局部修改 | 先读引擎 `planning`（按分流表判断，每版同步设计剧情与剪辑、先看同款与检索知识、主动创造连接并作对照），局部修改保留已认可部分只动受影响范围，再读 [开源剪辑执行模块](modules/openedit/GUIDE.md) |
 | 多轨主剪辑、Lumetri 调色、重点词高亮与字幕、导出 | 由 **FilmCraft** 承接（`.fcproj` + `validate`/`layout-tracks`/`build`/`preview`/`export`/OTIO/FCPXML） |
@@ -24,7 +24,7 @@ metadata:
 | 仅方向建议、要求拆解 | [规划模块](modules/planning/GUIDE.md)，读取引擎 `planning`；只给建议不构建/导出 |
 | 明确维护 Skill/引擎/知识 | [维护模块](modules/maintenance/GUIDE.md)，读取引擎 `maintenance` 后按影响范围执行与验收 |
 
-有本机 MCP（`openedit-engine`）时，先调用 `describe_operations(include_backends=True)` 核对后端状态，只按 `planning` 的「片型与专题按需路由表」读取与当前题材匹配的 **1–2 篇**指南（`production` / `planning` / `editing` + 对应片型专题），其余长案例或专题均通过 `search_knowledge` 按需检索，不整库通读。
+有本机 MCP（`openedit-engine`）时，先调用 `describe_operations(include_backends=True)` 与 `openedit doctor` 核对后端及 `production_profile`（无 Colab 时直接按当前本机已就绪的满血能力定制替代路线，不硬写依赖未就绪云端模型的方案），只按 `planning` 的「片型与专题按需路由表」读取与当前题材匹配的 **1–2 篇**指南（`production` / `planning` / `editing` + 对应片型专题），其余长案例或专题均通过 `search_knowledge` 按需检索，不整库通读。
 
 > **轻薄本云端满血硬约束（`cloud_thin` 模式）**：当 `openedit doctor` / `cloud status` 显示当前为 `cloud_thin` 时，所有重型 AI 后期（超分、补帧、抠像、转写、分轨、深度、搜镜、VACE 重绘、3D/Blender）**必须走 Colab 云端满血模型**；**严禁**为了并行或免排队擅自附加 `--local-only` 强跑本机残血模型（引擎已做代码级硬拦截）。多章/多段素材请合并进同一批 `openedit cloud batch`（支持 `input_from_task` 云端原位串联）一次跑完。
 

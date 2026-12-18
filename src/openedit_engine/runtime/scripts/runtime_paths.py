@@ -423,7 +423,7 @@ def discover_model(kind, *, include_env=True, prefer_fp16=False):
         )
     if kind == 'siglip2':
         return _discover_bundle_dir(
-            root, ('siglip2', ''), (
+            root, ('siglip2-so400m', 'siglip2-large', 'siglip2', ''), (
                 ('onnx/vision_model*.onnx', 'vision_model*.onnx'),
                 ('onnx/text_model*.onnx', 'text_model*.onnx'),
                 ('tokenizer.json',),
@@ -450,17 +450,47 @@ def discover_model(kind, *, include_env=True, prefer_fp16=False):
         )
     if prefer_fp16:
         fp16 = _discover_onnx_patterns(
-            root, ('matting', ''), ('*birefnet*fp16*.onnx', '*fp16*.onnx'), fallback_subdir=None,
+            root, ('matting', ''), ('birefnet_fp16.onnx', '*birefnet_general*fp16*.onnx', '*birefnet*fp16*.onnx', '*fp16*.onnx'), fallback_subdir=None,
         )
         if fp16 is not None:
             return fp16
-    return _discover_onnx_patterns(
+    non_fp16 = _discover_onnx_patterns(
         root,
         ('matting', ''),
         ('rvm*.onnx', '*rvm*.onnx', 'birefnet*.onnx', '*birefnet*.onnx', 'rmbg*.onnx', '*rmbg*.onnx'),
         fallback_subdir='matting',
         exclude_substring='fp16',
     )
+    if non_fp16 is not None:
+        return non_fp16
+    return _discover_onnx_patterns(
+        root, ('matting', ''), ('birefnet_fp16.onnx', '*birefnet*fp16*.onnx'), fallback_subdir=None,
+    )
+
+
+def is_full_strength_local_model(kind, path):
+    """Return True only when the discovered local weights match a full-strength (non-lite/base) model."""
+    if path is None:
+        return False
+    p = Path(path)
+    low = p.name.lower()
+    if kind == 'whisper':
+        return 'large-v3' in low
+    if kind == 'matting':
+        return 'lite' not in low
+    if kind == 'siglip2':
+        if 'so400m' in low or 'large' in low or '384' in low:
+            return True
+        cfg_file = p / 'config.json'
+        if cfg_file.is_file():
+            try:
+                cfg = json.loads(cfg_file.read_text(encoding='utf-8'))
+                img_sz = int(((cfg.get('vision_config') or {}).get('image_size')) or 0)
+                return img_sz >= 384
+            except Exception:
+                return False
+        return False
+    return True
 
 
 def model_license_note(kind, path):
@@ -536,6 +566,7 @@ def discover_local_models():
             size_bytes = cand.stat().st_size if ok else None
         entry = {
             'available': ok,
+            'full_strength': is_full_strength_local_model(kind, cand) if ok else False,
             'path': str(cand) if ok else None,
             'size_bytes': size_bytes,
             'license_note': model_license_note(kind, cand) if ok else None,

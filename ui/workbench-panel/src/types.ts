@@ -107,8 +107,22 @@ export interface ComponentItem {
   license: string;
   size_mb: number;
   description: string;
+  display_name?: string;
+  hw_req?: string;
+  plain_func?: string;
+  user_facing?: boolean;
   installed: boolean;
+  legacy_present?: boolean;
+  fit_status?: 'ok' | 'tight';
+  fit_label?: string;
   path?: string | null;
+}
+
+export interface CloudExclusiveModelItem {
+  id: string;
+  display_name: string;
+  hw_req: string;
+  plain_func: string;
 }
 
 export interface ColabAccount {
@@ -245,6 +259,21 @@ export interface UpdateFeedback {
   detail?: string;
 }
 
+export interface ActiveJobSnapshot {
+  job_id: string;
+  operation?: string | null;
+  kind?: string | null;
+  item_id?: string | null;
+  label?: string | null;
+  state: string;
+  started?: number | null;
+  started_at?: number | null;
+  stdout_tail?: string | null;
+  stderr_tail?: string | null;
+  log?: string | null;
+  error?: string | null;
+}
+
 export interface WorkbenchState {
   core: {
     version: string;
@@ -267,7 +296,9 @@ export interface WorkbenchState {
   recommendation?: SetupRecommendation;
   extensions: ExtensionItem[];
   components?: ComponentItem[];
+  cloud_exclusive_models?: CloudExclusiveModelItem[];
   companions?: CompanionWorkbenchItem[];
+  active_job?: ActiveJobSnapshot | null;
   cloud?: {
     ready?: boolean;
     warnings?: string[];
@@ -301,6 +332,10 @@ export interface JobView {
   label: string;
   state: string;
   log: string;
+  stdout?: string;
+  stderr?: string;
+  canCancel?: boolean;
+  attachedNotice?: string;
 }
 
 export interface WorkbenchHostBridge {
@@ -320,5 +355,6 @@ export interface WorkbenchHostBridge {
   stopAllCloud: () => Promise<void>;
   bootstrapCloud: () => Promise<void>;
   cleanCachedModels: (opts: { key?: string; all?: boolean }) => Promise<void>;
+  cancelJob: (jobId: string) => Promise<void>;
   stopPoll: () => void;
 }

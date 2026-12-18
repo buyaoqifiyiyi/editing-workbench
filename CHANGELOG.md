@@ -1,5 +1,17 @@
 # 更新日志
 
+## 1.5.7（2026-12-19）
+
+- **全满血本地模型清单与无 Colab 自适应制作方案**：
+  - 本地安装档位全面切换为当前配置可运行的满血模型（含 Whisper `large-v3-turbo`、BiRefNet 满血抠像、SigLIP 2 SO400M 中文搜镜等，自动识别并支持清理历史残血权重），控制面板按「模型名称 / 配置要求（内存+显存）/ 功能」通俗三列展示并支持单装自选。
+  - `openedit doctor` 新增 `production_profile`（输出本机 `ready_techniques` 与缺项 `unavailable_and_alternatives`），在未接入 Colab 或仅本地满血配置下自动围绕本机能力定制可执行制作方案，避免执行中途卡死。
+- **全局后台任务进度条与通俗提示统一优化**：
+  - 新增 `job-format.ts` 将所有后台任务原始日志翻译为通俗步骤与进度条，默认折叠原始日志并支持随时展开排障；收起日志不再丢失进行中的进度展示。
+  - 修复重复点击安装/升级触发 `Another openedit bootstrap task is already running` 报错的问题：自动认领并重连运行中的后台任务，同时在面板与后台新增取消任务能力（Sidecar `POST /api/job/cancel` + MCP `cancel_job`）。
+- **生视频提示词防干瘪 6 维门禁与创意前置全流程 LibTV 0 积分抽词二次纯净**：
+  - `prompt_guard.py`、`prompt_craft.py`、`gflow.py` 与 `api.py` 新增 `--strict-richness` 生视频细节密度门禁：扣除纯否定句凑字数后核查景别焦距与单轴运镜、前中后景纵深、主光色温与材质、分秒动作因果、物理支撑点及声音时间线 6 维细节，同时补齐中文运镜动词锚点与非人角色 `撑腰` 穿帮检测。
+  - 制片指南、提示词参考手册与 `editing-workbench` 核心技能固化「第 0/1/2 阶段创意前置默认先用 LibTV 对应垂类 Skill（`autoGenerate: false`、0 积分，分段取回防截断）抽齐导演细节 → 本地三步二次纯净 + `--strict-richness` 零告警；第 3 阶段后期精剪与小微调直走本机开源剪辑链」。
+
 ## 1.5.6（2026-12-18）
 
 - **新增通用 `ego` 网页 AI 接管栏与标准接管协议（支持即梦 / 可灵 / 海螺 / Vidu / Runway / Flow 及任意自定义网站）**：

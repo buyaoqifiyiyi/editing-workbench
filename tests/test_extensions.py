@@ -1178,6 +1178,140 @@ class ExtensionsTests(unittest.TestCase):
                 if skill_path.is_file():
                     self.assertIn('通用 `ego` 网页 AI 接管协议', skill_path.read_text(encoding='utf-8'))
 
+    def test_full_model_catalog_legacy_cleanup_doctor_and_ui_list(self):
+        import numpy as np
+        import open_engine
+        import shot_search
+
+        boot = extensions.bootstrap_tools
+        self.assertIn('large-v3-turbo', boot.CATALOG_BY_ID['whisper']['files'][1]['repo'])
+        self.assertEqual(boot.CATALOG_BY_ID['birefnet']['files'][0]['repo'], 'onnx-community/BiRefNet-ONNX')
+        self.assertIn('siglip2-so400m', boot.CATALOG_BY_ID['siglip2']['files'][0]['repo'])
+
+        with tempfile.TemporaryDirectory(prefix='openedit-ext-fullmodels-') as tmp:
+            root = Path(tmp)
+            tools_dir = root / 'tools'
+            engine_dir = root / 'engine'
+            plug_dir = root / 'plugins'
+            (tools_dir / 'models' / 'faster-whisper-base').mkdir(parents=True)
+            (tools_dir / 'models' / 'faster-whisper-base' / 'model.bin').write_bytes(b'old-base')
+            (tools_dir / 'models' / 'matting').mkdir(parents=True)
+            (tools_dir / 'models' / 'matting' / 'birefnet_lite.onnx').write_bytes(b'old-lite')
+            (tools_dir / 'models' / 'siglip2').mkdir(parents=True)
+            (tools_dir / 'models' / 'siglip2' / 'tokenizer.json').write_text('{}', encoding='utf-8')
+
+            self.assertFalse(boot.detect_component(boot.CATALOG_BY_ID['whisper'], tools_dir, engine_dir)[0])
+            self.assertFalse(boot.detect_component(boot.CATALOG_BY_ID['birefnet'], tools_dir, engine_dir)[0])
+            self.assertFalse(boot.detect_component(boot.CATALOG_BY_ID['siglip2'], tools_dir, engine_dir)[0])
+            self.assertIsNotNone(boot.detect_legacy_component(boot.CATALOG_BY_ID['whisper'], tools_dir))
+            self.assertIsNotNone(boot.detect_legacy_component(boot.CATALOG_BY_ID['birefnet'], tools_dir))
+            self.assertIsNotNone(boot.detect_legacy_component(boot.CATALOG_BY_ID['siglip2'], tools_dir))
+
+            fake_hw = {
+                'platform': 'win32', 'arch': 'amd64', 'cpu_count': 16,
+                'nvidia': True, 'apple_silicon': False, 'gpus': ['RTX 3060, 6144 MiB'],
+                'gpu_name': 'RTX 3060', 'vram_gb': 6.0, 'ram_gb': 16.0, 'disk_free_gb': 80.0,
+                'summary': 'RTX 3060 (6.0 GB) · 16 GB',
+            }
+            with patch.object(extensions.software_detection, 'detect_hardware', return_value=fake_hw):
+                st = extensions.list_state(
+                    plugins_dir=plug_dir, tools_dir=tools_dir, engine_dir=engine_dir, include_release=False,
+                )
+            by_comp = {c['id']: c for c in st['components']}
+            self.assertTrue(by_comp['whisper']['legacy_present'])
+            self.assertEqual(by_comp['whisper']['fit_status'], 'ok')
+            self.assertEqual(by_comp['matanyone2']['fit_status'], 'tight')
+            self.assertTrue(by_comp['birefnet']['display_name'])
+            self.assertTrue(by_comp['birefnet']['hw_req'])
+            self.assertTrue(by_comp['birefnet']['plain_func'])
+            self.assertFalse(by_comp['torch_worker']['user_facing'])
+            self.assertTrue(len(st['cloud_exclusive_models']) >= 5)
+
+            # Installing full birefnet cleans up legacy lite file
+            def fake_dl(url, dest, expected_sha256=None, timeout=120, **_kwargs):
+                p = Path(dest)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b'full-model')
+                return {'path': str(p), 'bytes': 10, 'sha256': 'stub'}
+
+            with patch.object(boot, 'download_file', side_effect=fake_dl):
+                res_bf = boot._install_files(boot.CATALOG_BY_ID['birefnet'], tools_dir, boot.DEFAULT_HF_ENDPOINT)
+            self.assertIn('cleaned_legacy', res_bf)
+            self.assertFalse((tools_dir / 'models' / 'matting' / 'birefnet_lite.onnx').exists())
+            self.assertTrue(boot.detect_component(boot.CATALOG_BY_ID['birefnet'], tools_dir, engine_dir)[0])
+
+            # install_component includes auto_deps
+            with patch.object(extensions.bootstrap_tools, 'run_bootstrap', return_value={'status': 'passed'}) as mock_boot:
+                extensions.install_component('matanyone2', tools_dir=tools_dir, engine_dir=engine_dir)
+            self.assertEqual(mock_boot.call_args.kwargs['only'], ['matanyone2_vendor', 'torch_worker', 'matanyone2'])
+
+            # shot_search adapts dynamically to 384x384 float16
+            captured = {}
+
+            class _FakeInput:
+                name = 'pixel_values'
+                shape = [1, 3, 384, 384]
+                type = 'tensor(float16)'
+
+            class _FakeOutput:
+                name = 'pooler_output'
+
+            class _FakeSess:
+                def get_inputs(self):
+                    return [_FakeInput()]
+
+                def get_outputs(self):
+                    return [_FakeOutput()]
+
+                def run(self, _names, feed):
+                    captured['shape'] = feed['pixel_values'].shape
+                    captured['dtype'] = feed['pixel_values'].dtype
+                    return [np.ones((1, 8), dtype=np.float16)]
+
+            vec = shot_search._siglip2_image_embedding(np.zeros((720, 1280, 3), dtype=np.uint8), _FakeSess())
+            self.assertEqual(captured['shape'], (1, 3, 384, 384))
+            self.assertEqual(captured['dtype'], np.float16)
+            self.assertEqual(vec.shape, (8,))
+
+            # doctor production_profile builds clear local alternatives when Colab absent
+            prof = open_engine._build_production_profile(
+                compute_mode='local',
+                local_models={
+                    'whisper': {'available': True, 'full_strength': False},
+                    'matting': {'available': True, 'full_strength': True},
+                    'siglip2': {'available': False, 'full_strength': False},
+                },
+                routing={'sam2': {'preferred': 'none'}},
+                cloud_ready=False,
+                hyperframes_ok=True,
+                blender_ok=True,
+                deepfilter_ok=True,
+                rife_ok=True,
+                sam2_ok=False,
+                music_local_ok=False,
+                core_ok=True,
+            )
+            self.assertEqual(prof['profile_id'], 'local_full')
+            self.assertTrue(prof['legacy_lite_models'])
+            caps = [item['capability'] for item in prof['unavailable_and_alternatives']]
+            self.assertTrue(any('SeedVR2' in c for c in caps))
+            self.assertTrue(any('ACE-Step' in c for c in caps))
+
+            self.assertTrue(any('SeedVR2' in m['display_name'] for m in st['cloud_exclusive_models']))
+
+            # Built HTML and guides include plain 3-column model selector & adaptive rule
+            panel_html = (api.RUNTIME / 'ui' / 'workbench_panel.html').read_text(encoding='utf-8')
+            sidecar_html = (api.RUNTIME / 'plugins' / 'editing-workbench' / 'sidecars' / 'workbench_ui' / 'index.html').read_text(encoding='utf-8')
+            for html_text in (panel_html, sidecar_html):
+                self.assertIn('model-table', html_text)
+                self.assertIn('cloud_exclusive_models', html_text)
+                self.assertIn('model-col-name', html_text)
+                self.assertIn('job-progress-track', html_text)
+                self.assertIn('job-log-wrap', html_text)
+            self.assertIn('cancel_job', panel_html)
+            self.assertIn('/api/job/cancel', sidecar_html)
+            self.assertIn('production_profile', (api.RUNTIME / 'guides' / 'production.md').read_text(encoding='utf-8'))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -51,9 +51,20 @@ def _build_capability_routing(
         'blooper_qc': False,
         'render_build': bool(core_ok),
     }
+    local_full_map = {
+        **local_ready_map,
+        'matting': bool(
+            (local_models.get('matting') or {}).get('full_strength')
+            or (local_models.get('rvm') or {}).get('available')
+            or (local_models.get('matanyone2') or {}).get('available')
+        ),
+        'transcribe': bool((local_models.get('whisper') or {}).get('full_strength') or whisperx_ok),
+        'shot_search': bool((local_models.get('siglip2') or {}).get('full_strength')),
+    }
     routing = {}
     for cap_id, cap_meta in cloud_caps.items():
         l_ok = bool(local_ready_map.get(cap_id, False))
+        l_full_ok = bool(local_full_map.get(cap_id, l_ok))
         c_ok = bool(cap_meta.get('cloud_ready', False))
         if l_ok and c_ok:
             mode = 'both'
@@ -70,7 +81,7 @@ def _build_capability_routing(
             else:
                 preferred = 'cloud' if c_ok else ('local' if l_ok else 'none')
         elif compute_mode == 'hybrid':
-            preferred = 'cloud' if (c_ok and not l_ok) else ('local' if l_ok else ('cloud' if c_ok else 'none'))
+            preferred = 'cloud' if (c_ok and not l_full_ok) else ('local' if l_ok else ('cloud' if c_ok else 'none'))
         else:
             preferred = 'local' if l_ok else ('cloud' if c_ok else 'none')
 
@@ -78,6 +89,7 @@ def _build_capability_routing(
             'mode': mode,
             'preferred': preferred,
             'local_ready': l_ok,
+            'local_full_strength': l_full_ok,
             'cloud_ready': c_ok,
             'cloud_model': cap_meta.get('model_id'),
             'cloud_profile': cloud_status.get('profile', {}).get('id'),
@@ -86,6 +98,143 @@ def _build_capability_routing(
             'manifest_verified': bool(cap_meta.get('manifest_verified')),
         }
     return routing
+
+
+def _build_production_profile(
+    *,
+    compute_mode,
+    local_models,
+    routing,
+    cloud_ready,
+    hyperframes_ok,
+    blender_ok,
+    deepfilter_ok,
+    rife_ok,
+    sam2_ok,
+    music_local_ok,
+    core_ok,
+):
+    """Build tier-adaptive filmmaking guidance so Agents tailor plans cleanly even without Colab."""
+    ready_techniques = []
+    if core_ok:
+        ready_techniques.extend([
+            '多轨专业剪辑、调色、字幕与导出 (FilmCraft)',
+            '高级文字动效、表达式与透明叠加层 (EffectCraft)',
+        ])
+    if hyperframes_ok:
+        ready_techniques.append('数据图表与 HTML/GSAP 动态包装 (HyperFrames)')
+    if blender_ok:
+        ready_techniques.append('本机 Blender 3D 场景与产品模型渲染')
+
+    m_info = local_models.get('matting') or {}
+    rvm_ok = bool((local_models.get('rvm') or {}).get('available'))
+    m2_ok = bool((local_models.get('matanyone2') or {}).get('available'))
+    if m_info.get('full_strength') or m2_ok:
+        ready_techniques.append('非绿幕满血前景抠像与图层分层')
+    elif rvm_ok:
+        ready_techniques.append('连续人像视频抠图 (RVM)')
+    elif m_info.get('available'):
+        ready_techniques.append('本机基础抠像（旧轻量版，建议升级满血版或走 Colab）')
+
+    w_info = local_models.get('whisper') or {}
+    if w_info.get('full_strength'):
+        ready_techniques.append('Whisper large-v3-turbo 高精度听写字幕与对齐')
+    elif w_info.get('available'):
+        ready_techniques.append('本机语音转写（旧轻量版，建议升级大版模型或走 Colab）')
+
+    s_info = local_models.get('siglip2') or {}
+    if s_info.get('full_strength'):
+        ready_techniques.append('SigLIP 2 SO400M 中文自然语言搜镜')
+    elif s_info.get('available'):
+        ready_techniques.append('本机语义搜镜（旧轻量版，建议升级 SO400M）')
+
+    if (local_models.get('demucs') or {}).get('available'):
+        ready_techniques.append('Demucs 人声、鼓点与伴奏四轨分离')
+    if deepfilter_ok:
+        ready_techniques.append('DeepFilterNet 口播降噪')
+    if (local_models.get('vad') or {}).get('available'):
+        ready_techniques.append('Silero VAD 自动剪气口')
+    if (local_models.get('beat_this') or {}).get('available'):
+        ready_techniques.append('Beat This 自动音乐卡点')
+    if (local_models.get('depth') or {}).get('available'):
+        ready_techniques.append('Depth Anything V2 景深图与 2.5D 立体视差')
+    if rife_ok:
+        ready_techniques.append('RIFE 丝滑慢动作与高帧率补帧')
+    if music_local_ok:
+        ready_techniques.append('本机 ACE-Step 1.5 原创商用配乐')
+    if cloud_ready:
+        ready_techniques.append('Colab 云端满血套件（4K 超分 / Wan-VACE 修复 / 图生 3D / SAM 2.1 / 2K 超精抠 / AI 审片）')
+
+    legacy_lite = []
+    if w_info.get('available') and not w_info.get('full_strength'):
+        legacy_lite.append('Whisper 旧轻量版（可一键升级 Whisper large-v3-turbo）')
+    if m_info.get('available') and not m_info.get('full_strength'):
+        legacy_lite.append('BiRefNet 旧轻量版（可一键升级 BiRefNet 满血版）')
+    if s_info.get('available') and not s_info.get('full_strength'):
+        legacy_lite.append('SigLIP 2 旧轻量版（可一键升级 SigLIP 2 SO400M）')
+
+    alternatives = []
+    if not cloud_ready:
+        alternatives.append({
+            'capability': 'SeedVR2 4K 视频超分',
+            'fallback': '网页 AI 生成阶段直接选高分辨率成片，静态镜头用 2K 图做亚像素缓推保清，不靠后期超分救低清片',
+        })
+        alternatives.append({
+            'capability': 'Wan-VACE 局部穿帮修复与扩图',
+            'fallback': '抽卡多留备选镜头剪除瑕疵段，或用构图裁切与前景/字幕层自然遮挡',
+        })
+        alternatives.append({
+            'capability': 'TRELLIS 图生 3D 模型',
+            'fallback': '改用抠像 + 深度图（BiRefNet + Depth）做 2.5D 立体视差，或用本机 Blender 渲染现成 3D 资产' if blender_ok else '改用抠像 + 深度图做 2.5D 视差或 EffectCraft 空间图层',
+        })
+        if not music_local_ok:
+            alternatives.append({
+                'capability': 'ACE-Step AI 原创配乐',
+                'fallback': '用商用免版税音乐与拟音素材 + Beat This 抓重拍 + Demucs 抽鼓做情绪反差',
+            })
+        if not sam2_ok:
+            alternatives.append({
+                'capability': 'SAM 2.1 任意物体点选追踪',
+                'fallback': '改用 BiRefNet / RVM 前景抠像配合几何蒙版与关键帧追踪',
+            })
+        alternatives.append({
+            'capability': 'Qwen-VL 云端 AI 导演审片',
+            'fallback': '用本机 openedit audit --contact-sheet 拼图逐帧目视核查 + FFmpeg 严格解码质检代替',
+        })
+
+    if not m_info.get('available') and not rvm_ok and not m2_ok and not cloud_ready:
+        alternatives.append({
+            'capability': '非绿幕前景抠像',
+            'fallback': '方案主走全画幅网页 AI 镜头剪辑、分屏构图与 HyperFrames 透明文字包装，不设计强依赖抠图遮罩的镜头',
+        })
+    if not w_info.get('available') and not cloud_ready:
+        alternatives.append({
+            'capability': '本机离线语音听写字幕',
+            'fallback': '优先根据用户文稿/既有 SRT 直接对齐排版，或提示用户在工作台按需安装 Whisper large-v3-turbo',
+        })
+
+    if cloud_ready:
+        profile_id = 'cloud_full'
+        label = '云端 + 本机满血协同档（全能力开放）'
+    elif sam2_ok or m2_ok or music_local_ok:
+        profile_id = 'local_heavy'
+        label = '本机满血 GPU 独立制作档'
+    elif hyperframes_ok or m_info.get('available') or w_info.get('available') or s_info.get('available'):
+        profile_id = 'local_full'
+        label = '本机标准完全体（无 Colab 自动走本机替代路线）'
+    else:
+        profile_id = 'local_core'
+        label = '本机核心剪辑轻量档（无 Colab 轻量精剪包装路线）'
+
+    return {
+        'profile_id': profile_id,
+        'label': label,
+        'compute_mode': compute_mode,
+        'cloud_ready': bool(cloud_ready),
+        'ready_techniques': ready_techniques,
+        'legacy_lite_models': legacy_lite,
+        'unavailable_and_alternatives': alternatives,
+    }
 
 
 def doctor():
@@ -168,15 +317,31 @@ def doctor():
     cloud_status = cloud_runtime.probe_cloud_status(live=False)
     compute_mode = cloud_status.get('compute_mode') or 'local'
     blender_info = blender_backend.probe_status(probe_gpu=False)
+    sam2_ready = bool(sam2_py and sam2_ckpt_ok)
+    music_local_ok = acestep_py is not None
+    blender_ok = bool(blender_info.get('available'))
     capability_routing = _build_capability_routing(
         compute_mode=compute_mode,
         local_models=local_models,
-        sam2_ok=bool(sam2_py and sam2_ckpt_ok),
-        music_local_ok=acestep_py is not None,
+        sam2_ok=sam2_ready,
+        music_local_ok=music_local_ok,
         whisperx_ok=whisperx_py is not None,
-        blender_ok=bool(blender_info.get('available')),
+        blender_ok=blender_ok,
         core_ok=ready,
         cloud_status=cloud_status,
+    )
+    production_profile = _build_production_profile(
+        compute_mode=compute_mode,
+        local_models=local_models,
+        routing=capability_routing,
+        cloud_ready=bool(cloud_status.get('ready')),
+        hyperframes_ok=hf_exe is not None,
+        blender_ok=blender_ok,
+        deepfilter_ok=df_exe is not None,
+        rife_ok=rife_exe is not None,
+        sam2_ok=sam2_ready,
+        music_local_ok=music_local_ok,
+        core_ok=ready,
     )
 
     return {
@@ -240,6 +405,7 @@ def doctor():
             'live': cloud_status.get('live'),
         },
         'capability_routing': capability_routing,
+        'production_profile': production_profile,
         'optional_ai_packages': optional,
         'instructions': instructions,
         'warnings': warnings,
