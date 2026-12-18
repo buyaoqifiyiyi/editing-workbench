@@ -17,22 +17,19 @@
 
 ## 二、2025–2026 主流视频模型官方编译差异
 
-结合 [六大视频模型提示词规范对照](ai-video-prompting-and-appeal.md#一六大主流视频模型提示词规范对照) 执行（时长与参考上限为**时效性运行参数**，提交前按当前平台核实，严禁跨模型硬套专属能力）：
+结合 [六大+主流视频模型规范](ai-video-prompting-and-appeal.md#一六大主流视频模型提示词规范对照) 与 [AIGC 全片型工作流](aigc-production-workflows.md) 执行（参数以实时平台核实为准）：
 
-1. **Google Veo 3 / 3.1（原生多模态音画层 + 对白字数预算）**：
-   - **官方结构**：`[Cinematography / Camera] + [Subject & Action] + [Context] + [Style & Lighting] + [Dialogue in "Quotes"] + [SFX: ...] + [Ambient noise: ...]`。
-   - **对白硬预算**：角色后紧跟语气/语速再放引号对白，受 **4s / 6s / 8s** 固定时长限制严控词数——**4s 约 6–8 英文词（中文约 10–14 字）、6s 约 12–14 词（中文 18–22 字）、8s 约 18–22 词（中文 26–32 字）**，超时必截断嘴型。
-   - **拟音与防 BGM**：`SFX:` 必须绑定画面内可见物理撞击/触碰；用 `Ambient noise: faint distant traffic, soft room tone, no background music.` 阻断自动生成廉价配乐。
-2. **OpenAI Sora 2（摄影指导物理材质简报法）**：
-   - 以“给没看过分镜的摄影指导写简报”的方式分层描写 `Scene Setup / Subject & Action / Camera Grammar`；重点刻画水花溅湿布料、柔体形变、蒸汽与镜面反射等物理交互，并保留少量环境弹性供自然演化。
-3. **Seedance 2.5 / 2.0（整数秒门控 + 单责参考与三态尾帧）**：
-   - 目标生成时长参数只接受整数秒（如 2.0 为 4–15s、2.5 为 4–30s，16–30s 须过长时长预检）；2.5 多段节奏正文中间界可用递进小数（如 `0–3.2秒`），末界对齐目标整数；每个 `@素材` 唯一 Primary Role；`REF-SKETCH` 只管站位/轴线/朝向；`REF-TAIL` 按 `A` 直接首帧 / `B` 连续性参考 / `C` 切场禁止继承防残影处理。
-4. **MiniMax Hailuo / H3（海螺 3 官方三段式）**：
-   - 4–15s；全能参考上限 9 图/3 视频/3 音频（混合 `<=12` 项，音频伴随图/视频提交）；固定结构：`参考素材说明 → 核心创意（主风格四锁 + 主体/地点/事件/运镜）→ 画面过程说明（多 Shot 分段，或显式写“不要切镜”做一镜到底；支持显式 J/L-cut）→ 反向提示词（含非叙事性音乐：N/A）`；2 张首尾帧不自动切镜。
-5. **Kling 2.5 / Wan 2.2 / Runway Gen-4 实战差异**：
-   - **Kling 2.5**：`[主体动作] + [环境时间] + [风格] + [运镜] + [光影氛围]`；用高动能动词激活物理引擎，**单镜严格限 1 主体 + 1 运镜**，多轨并行运镜必抖动变形。
-   - **Wan 2.2**：把运动拆成**主体运动 + 环境微运动**（风吹衣角/微尘浮光）拉出纵深；需定机位时显式写 `unmoving wide-angle shot, camera remains fixed and steady` 防 AI 镜头漂移（常见本地/API 基准 CFG ~8、25 steps）。
-   - **Runway Gen-4**：**删一切寒暄废话，且官方明确不建议写 Negative Prompt**，全正向直陈；I2V 模式 90% 文字专注描述运动速率与时间演变。
+1. **Google Veo 3.1（`Ingredients` 资产参考 vs `Frames` 首尾桥接 + 对白字数预算）**：
+   - `[Cinematography / Camera] + [Subject & Action] + [Context] + [Style & Lighting] + [Dialogue in "Quotes"] + [SFX: ...] + [Ambient noise: ...]`；支持时间戳 Multi-Shot。
+   - **对白字数预算**：**4s 约 6–8 英文词（中文 10–14 字）、6s 约 12–14 词（中文 18–22 字）、8s 约 18–22 词（中文 26–32 字）**；`Ambient noise: ..., no background music.` 阻断自动配乐。
+2. **Seedance 2.5（整数秒多镜 + `@Image/@Video/@Audio` + 音画括号）**：
+   - 目标时长只接受整数秒（2.0 为 4–15s，2.5 为 4–30s；可先跑 `480P Draft`）；用 `{对白}`/`<SFX>`/`(BGM)` 分轨；每个 `@素材` 唯一 Primary Role，`REF-TAIL` 按 A 首帧 / B 连续性 / C 切场禁继承。
+3. **Kling 3.0 / O3 / 4.x、Wan 2.6–3.0、Runway Gen-4.5/Aleph & Vidu / Luma / PixVerse / OmniHuman**：
+   - **Kling 3.0–4.5**：单镜严格限 `1 主体 + 1 运镜`，高动能动词激活物理，支持 6 切导演模式与 `Motion Control` 动作迁移。
+   - **Wan 2.6–3.0（及开源 Wan 2.2+VACE）**：主体运动 + 环境微运动拉纵深；定机位写 `fixed and steady`；`2.7`/`VACE` 可做原位修改、换品与局部重绘。
+   - **Runway Gen-4.5 / Aleph & Luma Ray 3**：**均不建议写负向词**，全正向物理描述；`Aleph` 负责视频换品/重打光，`Ray 3` 支持 HDR EXR 与帧标注。
+   - **Vidu Q3/Q4、PixVerse V7、OmniHuman 1.5 & Hailuo H3**：`Vidu` 强剧情表演与多语对白；`PixVerse V7` 对齐音乐节拍运镜；`OmniHuman 1.5` 写明真实肤质防磨皮；`Hailuo H3` 保持三段式并附 `非叙事性音乐：N/A`。
+   - **OpenAI Sora 2（历史兼容）**：**2026-04 停 App、2026-09 停 API**，仅留既有编译模板兼容，新片不再选用。
 
 ---
 
@@ -42,10 +39,10 @@
 
 | 模型 / 渠道 | 核心写法与规则 | 关键禁忌与防坑 |
 |---|---|---|
-| **FLUX（T5-XXL）** | 完整自然语言长句：`[Subject & Action] + [Composition & Spatial] + [Setting & Atmosphere] + [Lighting & Color] + [Camera Specs]`；文字用引号包裹（如 `reading 'MORNING'`） | **官方不支持 Negative Prompt**（写 `without cars` 反而更容易画出一堆车），必须全部改为正向替代（`empty polished wooden floor`） |
-| **Midjourney v7** | 越靠前的词权重越高：`[Subject & Action] + [Environment] + [Lighting] + [Camera/Medium] + [Parameters]`；加 `--style raw` 抑制过度 AI 美化 | 用 `--oref [URL]` 跨镜锁角色/产品结构，用 `--sref [URL] --sw 0..1000` 锁画风色盘，配合 Wide/Medium/Close-up 连续出分镜格；仅带用户明确给出的参数 |
-| **GPT Image** | 结构化自然语言分层描述；角色/产品母版用 `opaque` 中性底方便对照抠图 | `gpt-image-2` 支持原生 `16:9`/`9:16` 2K/4K；`gpt-image-1/1.5` 仅支持 `1:1`、`3:2`、`2:3`（出不了真 `16:9`） |
-| **Seedream / Nano2** | 写实四约束：**空场 + 真实比例 + 接触影与桌面/水台垂直倒影 + 统一光温** | 密集汉字包装走高字准 2K 渠道（如 Seedream）+ `1:1` 汉字裁切核验；长文案/价签/Logo 一律留后期叠加；空镜材质走 `nano2` |
+| **FLUX.2 / Genesis F.3** | 完整自然语言长句：`[Subject & Action] + [Composition & Spatial] + [Setting & Atmosphere] + [Lighting & Color] + [Camera Specs]`；多图参考 + Hex 色值；文字用引号包裹 | **官方不支持 Negative Prompt**（写 `without cars` 反而更容易画出一堆车），必须全部改为正向替代（`empty polished wooden floor`） |
+| **Midjourney v7/v8.2 & Niji 8** | 越靠前的词权重越高：`[Subject & Action] + [Environment] + [Lighting] + [Camera/Medium] + [Parameters]`；加 `--style raw` 抑制过度 AI 美化 | 用 `--oref [URL]` 跨镜锁角色/产品结构，用 `--sref [URL] --sw 0..1000` 锁画风色盘，Niji 8 出动漫多格；仅带用户明确给出的参数 |
+| **GPT Image / General Image 3** | 结构化自然语言分层描述；角色/产品母版用 `opaque` 中性底方便对照抠图 | `gpt-image-2`/新版支持宽画幅；`gpt-image-1/1.5` 仅支持 `1:1`、`3:2`、`2:3` |
+| **Seedream 5.5 / Qwen Image 3.0 / Nano3** | 写实四约束：**空场 + 真实比例 + 接触影与垂直倒影 + 统一光温** | 密集中文包装/多字海报首选 **`Qwen Image 3.0`** 或 **`Seedream 5.5`**（支持透明底）+ `1:1` 汉字裁切核验；14 图融图与透明拆层/分层 SVG 走 **`Nano Banana 3`** |
 
 ---
 
@@ -84,7 +81,7 @@
 ### 跨镜连续性、空间调度与非人角色解剖锁定
 
 - **单段禁混切不同日夜/光温场景**：冷夜、阴天、晴天等不同光照场次必须拆成独立视频片段，严禁在同段提示词内让模型自己从夜晚切回白天。
-- **同场连续戏串行尾帧续接**：同一战局/对话跨段续拍时，严禁两段并行独立抽卡，必须等前段成片验收后抽最后一帧作为下段首帧（`startFrameNode` / `REF-TAIL`）锁死天色、背景与人物细节。
+- **同场连续戏串行尾帧续接（仅限 `continuity_first` 叙事剧集）**：同一战局/对话跨段续拍时，严禁两段并行独立抽卡，必须等前段验收后抽尾帧作下段首帧（`startFrameNode` / `REF-TAIL`）；若为美妆/商业产品片（`motion_first`），改走 `T2V` + 资产 `R2V`，禁逐镜强锁首帧，详见 [AIGC 全片型工作流](aigc-production-workflows.md)。
 - **非人形角色禁用人类手脚动词**：写蟹、虾等拟人角色时，严禁使用“叉腰、握拳、攥缰绳、竖大拇指”等词（会诱发五指人手畸变），须改写为对应解剖词并显式声明`左右双臂末端均为大蟹钳，严禁出现人类五指手掌`，同时严防传令配角染成熟海鲜红。
 - **非人形群演锁物种防回退成人脸**：当非人题材出现大军、小兵或群演入画时，绝不能只写“黑甲蟹大军”，必须显式写清中近景群演的物种面部与肢体（如“非人类暗青灰蟹脸、一对黑眼柄、双臂小蟹钳”）并加负面词`严禁肉色人脸/人类士兵`。
 - **逃跑/溃退人潮锁死单一屏幕方向矢量**：群演撤退并擦撞主角时，须锁死单一屏幕跑动方向（如“全员面向右侧、清一色从左向右同向狂奔穿过画面，顺路擦肩挤转站在路中的主角”），禁止只写“慌乱挤撞”导致四周小兵朝主角身上聚拢围靠。
@@ -94,3 +91,15 @@
 
 - **缺席即否定，正面即标准（防“粉红大象效应”）**：在单通道正向文本中连篇写“严禁人脸、不要人手、不戴圆盔”反而会先激活这些概念导致反长出来（参考 `no-pink-elephant`）；应改为正面视觉锚点（如“扁宽青灰蟹壳+双黑眼柄”），并用独立纯净 `ref_*.jpg` 约束外貌。
 - **单主体参考隔离防串染（防 Attribute Bleeding）**：3 个以上角色同框时避免只用一条无锚点长句堆砌外观；优先传多张单角色纯净 `ref_*.jpg` 或走 `gflow lint --cast-bible cast-bible.json --shots shots.json` 在生图/生视频前先拦截污染、串色与接续断层。
+
+### LibTV 全流程 Skill 0 积分抽词与本地三步清洗
+
+- **全流程按需 0 积分借力（严禁开 `autoGenerate: true` 托管扣费）**：已接入 `LibTV` MCP 时，不仅第 0 阶段可用在线 Skill 做免费策划、拉片与剧本压力测试，**第 1 阶段关键资产与第 2 阶段专项难镜**同样可按需调用高迭代垂类 Skill（优先 `v1.0.5+` / `v1.0.10+`；用 `search_skill_templates` 传**单个无空格中文关键词**检索）以 `autoGenerate: false` 抽微控语法与参考结构：
+  - **第 0 阶段（策划/压测/拉片）**：片型策划、已有剧本压力测试、爆款拉片拆解与镜头规范；
+  - **第 1 阶段（核心资产与画风）**：人物定脸/三视图微控（皮肤分区反光、鼻翼/下颌暗度、瞳孔 `catchlight + limbal ring`、唇纹与碎发）、场景多视角与光影配色拆解、产品棚拍尺寸参照、陌生垂直画风字典；
+  - **第 2 阶段（专项难镜）**：分镜升镜、多镜头打光、复杂运镜/一镜到底、打斗表演及 `Seedance 2.5` 等专项视频提示词。
+- **本地三步清洗门禁（出图/生镜前必做）**：
+  1. **去私有 IP 包袱**：核清并剥离原 Skill 绑定的默认人设与多余私货（如未经 Brief 要求的酒窝、呆毛、强制删饰品禁令、或易与黑发粘连的纯黑 `#000000` 背景），展开公共微控块并替换未绑定占位符（`[+...]`、`{{中文节点}}`），100% 忠于本片 Brief；
+  2. **正向化去污**：剥离独立 `NEG:` 负面框，将正文内联 `NOT ...` 负向禁令全部转写为正向视觉载体，仅保留高价值微控词块并通过 `openedit prompt-craft lint`（确保零 `Pink-elephant` 与 `Skill-template residue` 告警）；
+  3. **下游单图拆分**：三视图/九宫格拼版仅作定妆审核与生图辅助，进下游 `HappyWan` / Flow `Ingredients` / `I2V` 视频参考前必须拆为单主体纯净 `ref_*.jpg`。
+- **资产用户确认硬门禁**：从零开始制片时，人物定妆、场景/环境与关键道具/产品母版经本地清洗与自检后，**必须先呈交用户看图确认无误**，获明确拍板后再进入正式生视频与合成阶段。

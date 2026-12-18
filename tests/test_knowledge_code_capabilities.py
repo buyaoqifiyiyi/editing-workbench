@@ -61,7 +61,8 @@ class KnowledgeCodeCapabilitiesTests(unittest.TestCase):
             set(profiles),
             {
                 'anime_mix', 'lyrical_mv', 'vlog', 'explainer_vertical', 'explainer_horizontal',
-                'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary', 'cinema_trailer',
+                'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary',
+                'cinema_trailer', 'motion_showreel',
             },
         )
         cfg = style_profiles.get_profile('lyrical_mv')
@@ -512,14 +513,85 @@ class KnowledgeCodeCapabilitiesTests(unittest.TestCase):
                         red_mask = (rgba[..., 3] > 200) & (rgba[..., 0] > 160) & (rgba[..., 1] < 90)
                         self.assertGreater(int(red_mask.sum()), 300, 'knockout_outline must stay hollow (applyFill=False)')
 
+                # velocity_cut settle_to_100: zero-pop spin/zoom ends at 100% scale & 0 deg rotation and renders cleanly
+                vel_spin_spec = {
+                    'name': 'ec_vel_zero_pop', 'duration': 0.34, 'recipe': 'velocity_cut',
+                    'params': {'clip_a': str(bg), 'clip_b': str(c2), 'mode': 'spin_cw', 'settle_to_100': True},
+                }
+                vel_spin_res = effectcraft_backend.build_overlay(
+                    vel_spin_spec, root / 'ec_vel_spin', width=320, height=180, fps=30, render_video=True,
+                )
+                self.assertEqual(vel_spin_res['status'], 'passed')
+                self.assertEqual(vel_spin_res['overlay_video']['strict_decode'], 'passed')
+
+            for zmode in ('spin_cw', 'zoom_in', 'zoom_out', 'slide_left'):
+                exp_z = overlay_recipes.expand_recipe({
+                    'name': f'zp_{zmode}', 'duration': 0.34, 'recipe': 'velocity_cut',
+                    'params': {'clip_a': str(bg), 'clip_b': str(c2), 'mode': zmode, 'settle_to_100': True},
+                })
+                la, lb = exp_z['layers']
+                self.assertEqual(la['scale'], [100.0, 100.0], zmode)
+                b_scale_keys = next(k['keys'] for k in lb['keyframes'] if k['path'] == 'scale')
+                self.assertEqual(b_scale_keys[-1]['value'], [100.0, 100.0], zmode)
+                if zmode == 'spin_cw':
+                    b_rot_keys = next(k['keys'] for k in lb['keyframes'] if k['path'] == 'rotation')
+                    self.assertEqual(b_rot_keys[-1]['value'], 0.0)
+                mt_w = la['effects'][0]['values']['outputWidth']
+                if zmode in ('zoom_in', 'zoom_out'):
+                    self.assertGreaterEqual(mt_w, 230)
+                elif zmode == 'spin_cw':
+                    self.assertGreaterEqual(mt_w, 185)
+
+            # motion_showreel gates & updated connection_qc bridge recognition
+            show_dups_plan = {
+                'schema_version': 2, 'name': 'dup_show', 'canvas': {'width': 1920, 'height': 1080, 'fps': 30},
+                'clips': [
+                    {'path': str(bg), 'start': i * 1.2, 'duration': 1.2 if i < 4 else 2.6, 'track': 'video'}
+                    for i in range(9)
+                ],
+                'overlays': [],
+            }
+            show_bad = style_profiles.evaluate_plan_against_profile(show_dups_plan, 'motion_showreel')
+            bad_rules = {v['rule'] for v in show_bad['violations']}
+            self.assertIn('duplicate_source_files', bad_rules)
+            self.assertIn('excess_hard_cut_ratio', bad_rules)
+            self.assertIn('back_half_pace_collapse', bad_rules)
+
+            unique_srcs = []
+            for ui in range(9):
+                up = root / f'u_{ui}.mp4'
+                _make_clip(up, '#1E293B' if ui % 2 == 0 else '#DC2626', width=320, height=180, duration=1.5)
+                unique_srcs.append(up)
+            good_show_plan = {
+                'schema_version': 2, 'name': 'ok_show', 'canvas': {'width': 1920, 'height': 1080, 'fps': 30},
+                'clips': [
+                    *[{'path': str(unique_srcs[i]), 'start': round(i * 0.7, 3), 'duration': 0.7, 'track': 'video'} for i in range(9)],
+                    {'path': str(bg), 'start': 1.97, 'duration': 0.26, 'track': 'trans_geo'},
+                ],
+                'overlays': [
+                    {'name': 'w1', 'start': 0.55, 'duration': 0.30, 'recipe': 'match_cut_mask_wipe', 'params': {'clip_a': str(unique_srcs[0]), 'clip_b': str(unique_srcs[1])}},
+                    {'name': 'w2', 'start': 1.10, 'duration': 0.30, 'recipe': 'progressive_split_reveal', 'params': {'clip_1': str(unique_srcs[2]), 'clip_2': str(unique_srcs[2])}},
+                    {'name': 'w3', 'start': 2.65, 'duration': 0.30, 'recipe': 'whip_transition', 'params': {'clip_a': str(unique_srcs[3]), 'clip_b': str(unique_srcs[4])}},
+                    {'name': 'w4', 'start': 3.35, 'duration': 0.30, 'recipe': 'velocity_cut', 'params': {'clip_a': str(unique_srcs[4]), 'clip_b': str(unique_srcs[5]), 'settle_to_100': True}},
+                    {'name': 'w5', 'start': 4.05, 'duration': 0.30, 'recipe': 'wipe_transition', 'params': {'direction': 'left'}},
+                    {'name': 'w6', 'start': 4.75, 'duration': 0.30, 'recipe': 'whip_transition', 'params': {'clip_a': str(unique_srcs[6]), 'clip_b': str(unique_srcs[7])}},
+                ],
+            }
+            v1_good = [c for c in good_show_plan['clips'] if c['track'] == 'video']
+            conn_good = audit_project._analyze_connection_qc(good_show_plan, v1_good)
+            self.assertLessEqual(conn_good['hard_cut_ratio'], 0.25, conn_good)
+            show_ok = style_profiles.evaluate_plan_against_profile(good_show_plan, 'motion_showreel', connection_qc=conn_good)
+            self.assertTrue(show_ok['pass_profile_qc'], show_ok)
+
     def test_api_schema_and_slimmed_doc_contracts(self):
         schemas = operation_schemas()
         self.assertIn('style-profile', schemas)
         self.assertEqual(set(schemas['style-profile']['subcommands']), {'list', 'show', 'scaffold'})
         self.assertIn('chain', schemas['shader-fx']['subcommands'])
         self.assertIn('profile', schemas['audit']['params'])
-        self.assertEqual(len(schemas['audit']['params']['profile']['choices']), 11)
+        self.assertEqual(len(schemas['audit']['params']['profile']['choices']), 12)
         self.assertIn('cinema_trailer', schemas['audit']['params']['profile']['choices'])
+        self.assertIn('motion_showreel', schemas['audit']['params']['profile']['choices'])
 
         for name in (
             'reference/layered-reveal', 'reference/subject-graphic-interleave',

@@ -661,7 +661,11 @@ def cmd_lint(args):
         bible = editor.read_json(args.cast_bible) if getattr(args, 'cast_bible', None) else {}
         shots_payload = editor.read_json(args.shots) if getattr(args, 'shots', None) else []
         shots_list = shots_payload.get('shots', shots_payload) if isinstance(shots_payload, dict) else shots_payload
-        board_res = prompt_guard.validate_cast_and_blocking(bible, shots_list)
+        wf_mode = getattr(args, 'workflow_mode', None) or (shots_payload.get('workflow_mode') if isinstance(shots_payload, dict) else None)
+        genre = getattr(args, 'genre', None) or (shots_payload.get('genre') if isinstance(shots_payload, dict) else None)
+        board_res = prompt_guard.validate_cast_and_blocking(
+            bible, shots_list, workflow_mode=wf_mode, genre=genre,
+        )
     status = board_res['status'] if board_res is not None else 'passed'
     errors = list(board_res['errors']) if board_res is not None else []
     warnings = prompt_warnings + (list(board_res['warnings']) if board_res is not None else [])
@@ -828,6 +832,8 @@ def main():
     p_lint.add_argument('--is-video', action='store_true', help='Lint as video prompt')
     p_lint.add_argument('--cast-bible', help='Optional cast-bible.json path')
     p_lint.add_argument('--shots', help='Optional shots JSON path (list or {"shots": [...]})')
+    p_lint.add_argument('--workflow-mode', choices=prompt_guard.WORKFLOW_MODES, help='Workflow mode override')
+    p_lint.add_argument('--genre', choices=tuple(sorted(prompt_guard.GENRE_TO_WORKFLOW_MODE)), help='Target genre')
 
     args = parser.parse_args()
     try:

@@ -266,6 +266,37 @@ STYLE_PROFILES = {
             'require_delayed_bgm_open': False,
         },
     },
+    'motion_showreel': {
+        'label': '原创视觉动效与工作室炫技宣传片',
+        'source_doc': 'camera-transitions-rhythm.md',
+        'canvas': {'width': 1920, 'height': 1080, 'fps': 30.0},
+        'loudness_preset': 'streaming',
+        'theme': 'cinema_clean',
+        'grading_preset': None,
+        'preferred_transitions': [
+            'velocity_cut', 'whip_transition', 'match_cut_mask_wipe',
+            'wipe_transition', 'progressive_split_reveal', 'xfade:custom_chevron',
+        ],
+        'preferred_recipes': [
+            'velocity_cut', 'whip_transition', 'match_cut_mask_wipe', 'wipe_transition',
+            'progressive_split_reveal', 'ghost_clone_echo', 'impact_punch', 'beat_flash',
+        ],
+        'forbidden_recipes': [
+            'kpi_bar_chart', 'candlestick_chart', 'kpi_counter_banner',
+            'milestone_progress', 'ui_flow_stage', 'reaction_circle_pip', 'lower_third',
+        ],
+        'audit_policy': {
+            'require_aspect': 'horizontal',
+            'forbid_duplicate_sources': True,
+            'max_hard_cut_ratio': 0.35,
+            'max_back_half_asl_ratio': 1.45,
+            'forbid_web_ui_chrome': True,
+            'forbid_caption_stroke_swallow': True,
+            'allow_light_ui_blowout': True,
+            'require_delayed_bgm_open': False,
+            'strip_trailing_periods': False,
+        },
+    },
 }
 
 
@@ -291,7 +322,7 @@ def get_profile(name):
     return STYLE_PROFILES[name]
 
 
-def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual_qc=None, editorial_qc=None, plan_dir=None):
+def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual_qc=None, editorial_qc=None, duplicate_sources=None, connection_qc=None, plan_dir=None):
     """Check an edit plan against genre-specific style discipline policies."""
     cfg = get_profile(profile_name)
     policy = cfg['audit_policy']
@@ -465,6 +496,68 @@ def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual
             f'Profile {profile_name}: light/high-key UI blowout alerts ({len(visual_qc["blowout_frames"])}) are expected '
             'and must not be darkened artificially.'
         )
+
+    if policy.get('forbid_duplicate_sources') and v1:
+        dups = duplicate_sources
+        if dups is None:
+            grouped = {}
+            for clip in v1:
+                raw_p = str(clip.get('path') or '')
+                if Path(raw_p).suffix.lower() in ('.png', '.jpg', '.jpeg', '.bmp', '.webp', '.tif', '.tiff'):
+                    continue
+                resolved = str(Path(raw_p).resolve())
+                grouped.setdefault(resolved, []).append(round(float(clip.get('start', 0.0)), 4))
+            dups = [
+                {'path': p, 'name': Path(p).name, 'count': len(starts), 'timeline_starts': starts}
+                for p, starts in grouped.items() if len(starts) >= 2
+            ]
+        if dups:
+            names = ', '.join(f"{d.get('name', Path(d['path']).name)}x{d['count']}" for d in dups[:6])
+            msg = (
+                f'Profile {profile_name} forbids repeated main-track worlds/sources '
+                f'({len(dups)} reused source(s): {names}).'
+            )
+            violations.append({'rule': 'duplicate_source_files', 'count': len(dups), 'items': dups})
+            warnings.append(msg)
+
+    max_hc_ratio = policy.get('max_hard_cut_ratio')
+    if max_hc_ratio is not None and len(v1) >= 4:
+        c_qc = connection_qc
+        if c_qc is None:
+            import audit_project
+            c_qc = audit_project._analyze_connection_qc(plan, v1)
+        hc_ratio = float(c_qc.get('hard_cut_ratio', 0.0))
+        if hc_ratio > float(max_hc_ratio):
+            msg = (
+                f'Profile {profile_name} limits plain hard cuts to <= {int(float(max_hc_ratio) * 100)}% '
+                f'(got {hc_ratio:.0%}: {c_qc.get("hard_cuts", 0)}/{c_qc.get("cuts", 0)}).'
+            )
+            violations.append({'rule': 'excess_hard_cut_ratio', 'ratio': round(hc_ratio, 3), 'max': float(max_hc_ratio)})
+            warnings.append(msg)
+
+    max_bh_ratio = policy.get('max_back_half_asl_ratio')
+    if max_bh_ratio is not None and len(v1) >= 8:
+        body = sorted(v1, key=lambda c: float(c.get('start', 0.0)))[:-1]
+        mid = len(body) // 2
+        front_durs = [float(c.get('duration', 0.0)) for c in body[:mid] if float(c.get('duration', 0.0)) > 0.0]
+        back_durs = [float(c.get('duration', 0.0)) for c in body[mid:] if float(c.get('duration', 0.0)) > 0.0]
+        if front_durs and back_durs:
+            asl_front = sum(front_durs) / len(front_durs)
+            asl_back = sum(back_durs) / len(back_durs)
+            if asl_front > 0.0 and (asl_back / asl_front) > float(max_bh_ratio):
+                ratio = asl_back / asl_front
+                msg = (
+                    f'Profile {profile_name} detected back-half pace collapse '
+                    f'(front ASL {asl_front:.2f}s -> back ASL {asl_back:.2f}s, {ratio:.2f}x > {float(max_bh_ratio):.2f}x).'
+                )
+                violations.append({
+                    'rule': 'back_half_pace_collapse',
+                    'front_asl': round(asl_front, 3),
+                    'back_asl': round(asl_back, 3),
+                    'ratio': round(ratio, 3),
+                    'max_ratio': float(max_bh_ratio),
+                })
+                warnings.append(msg)
 
     _evaluate_emotion_curve(plan, profile_name, policy, violations, warnings)
 

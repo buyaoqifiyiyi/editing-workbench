@@ -2147,10 +2147,45 @@ def list_state(
         'tiers': tiers_out,
         'extensions': extensions_out,
         'components': components_out,
+        'companions': probe_companion_workbenches(plug_root),
         'cloud': cloud_status,
         'accounts': accounts_bundle,
         'settings': settings,
     }
+
+
+def probe_companion_workbenches(plugins_dir=None):
+    """Detect peer Antigravity workbenches (such as retouch-workbench) for cross-workbench collaboration."""
+    import retouch_bridge
+
+    plug_root = _resolve_plugins_dir(plugins_dir)
+    retouch_dir = plug_root / 'retouch-workbench'
+    retouch_manifest = retouch_dir / 'plugin.json'
+    retouch_ver = None
+    if retouch_manifest.is_file():
+        try:
+            retouch_ver = json.loads(retouch_manifest.read_text(encoding='utf-8')).get('version')
+        except (OSError, ValueError):
+            retouch_ver = None
+
+    local_app = Path(os.environ.get('LOCALAPPDATA') or (Path.home() / 'AppData' / 'Local'))
+    retouch_py = local_app / 'RetouchTools' / 'venv' / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    pc_cli = retouch_bridge._find_artcraft_cli('PhotoCraft', 'photocraft-cli', 'PHOTOCRAFT_CLI')
+    lc_cli = retouch_bridge._find_artcraft_cli('LightCraft', 'lightcraft-cli', 'LIGHTCRAFT_CLI')
+    ready = bool(retouch_manifest.is_file() and retouch_py.is_file() and pc_cli is not None)
+    return [
+        {
+            'id': 'retouch-workbench',
+            'display_name': 'PS 修图工作台 (Retouch Workbench)',
+            'installed': retouch_manifest.is_file(),
+            'ready': ready,
+            'version': retouch_ver,
+            'plugin_dir': str(retouch_dir),
+            'photocraft_installed': pc_cli is not None,
+            'lightcraft_installed': lc_cli is not None,
+            'capabilities': ['pcraft_layered_export', 'beauty_first_keyframe', 'cinema_luts', 'shared_config_env'],
+        }
+    ]
 
 
 def main(argv=None):

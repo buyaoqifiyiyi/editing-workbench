@@ -25,7 +25,8 @@ FC/EC 新版本进入 `upstream-upgrade` 的候选验证时，完整 `contract-c
    - 未经用户明确指令执行 `git commit` 或 `git push`；
    - 启动任何 GUI 窗口进程（FilmCraft / EffectCraft / 商业软件前端）；
    - 修改外部商业软件用户数据目录或历史草稿；
-   - 在代码或指南中写回假定商业硬件锁（如 640x360/2s 限制）。
+   - 在代码或指南中写回假定商业硬件锁（如 640x360/2s 限制）；
+   - 集成需网页手动审批或强制 `HF_TOKEN` 才能拉取的非开箱即用（Gated）云端模型（如 `BusterX-plusplus`）；云端模型须同时满足商用安全（MIT / Apache-2.0 / GPL-3.0）与公开可匿名拉取。
 
 ## 分层回归验收清单
 

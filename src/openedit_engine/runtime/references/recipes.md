@@ -139,7 +139,7 @@
 ### 14. `velocity_cut` — AE 速度曲线跨切点动势接力（素材 Hero 配方）
 
 - **必填**：`clip_a`（出画素材路径）、`clip_b`（入画素材路径）。
-- **可选**：`mode`（`zoom_in` | `zoom_out` | `slide_left` | `slide_right` | `slide_up` | `slide_down` | `spin_cw` | `spin_ccw`，默认 `zoom_in`）、`cut_ratio`（`0.2..0.8`，默认 `0.48`）、`velocity_curve`（`expo` | `snap` | `overshoot`，默认 `expo`）、`strength`（`0.3..2.0`，默认 `1.0`）、`drift_scale`（`0.0..0.15` 落位后持续微呼吸漂移，默认 `0.05`，绝不死停）、`blur_strength`（`0..120`，默认 `48`）、`optics_fov`（`0..95`，默认 `52`）、`chromatic`（`0..28`，默认 `9`）、`glow`（默认 `false`，`true` 时施加柔和高光微闪）、`time_ramp_boost`（`1.0..4.0` 可选源 `timeRemap` 速度坡道，默认 `1.0`）。自动开启 `motion_blur: true` 与 `motiontile` 镜像扩边。
+- **可选**：`mode`（`zoom_in` | `zoom_out` | `slide_left` | `slide_right` | `slide_up` | `slide_down` | `spin_cw` | `spin_ccw`，默认 `zoom_in`）、`cut_ratio`（`0.2..0.8`，默认 `0.48`）、`velocity_curve`（`expo` | `snap` | `overshoot`，默认 `expo`）、`strength`（`0.3..2.0`，默认 `1.0`）、`drift_scale`（`0.0..0.15` 落位后持续微呼吸漂移，默认 `0.05`，绝不死停）、`blur_strength`（`0..120`，默认 `48`）、`optics_fov`（`0..95`，默认 `52`）、`chromatic`（`0..28`，默认 `9`）、`glow`（默认 `false`，`true` 时施加柔和高光微闪）、`time_ramp_boost`（`1.0..4.0` 可选源 `timeRemap` 速度坡道，默认 `1.0`）、`settle_to_100`（默认 `false`，设 `true` 强制首尾精确回到 `100%` 缩放与 `0°` 旋转并扩展镜像 `MotionTile` 至 `230%`/`185%`，消除覆盖主轨 V1 时的接缝跳变与黑边）。自动开启 `motion_blur: true` 与 `motiontile` 镜像扩边。
 
 ### 15. `impact_punch` — 重拍冲击与可选 `timeRemap` 速度坡道（素材 Hero 配方）
 

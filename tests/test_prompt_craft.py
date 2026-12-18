@@ -29,10 +29,19 @@ class PromptCraftTests(unittest.TestCase):
         self.assertEqual(len(cat['film_stock']), 5)
         self.assertEqual(set(cat['models']['video']), {
             'veo', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan',
+            'vidu', 'luma', 'pixverse', 'omnihuman',
         })
         self.assertEqual(set(cat['models']['image']), {
-            'flux', 'midjourney', 'gpt_image', 'seedream', 'nano3',
+            'flux', 'midjourney', 'gpt_image', 'seedream', 'nano3', 'qwen_image',
         })
+        self.assertEqual(set(cat['workflows']), {
+            'motion_first', 'hybrid_precision', 'continuity_first', 'performance_driven',
+        })
+        self.assertEqual(len(cat['genres']), 10)
+        self.assertEqual(cat['model_profiles']['sora']['status'], 'discontinued_2026_09')
+        self.assertEqual(prompt_craft.list_catalog('genres')['category'], 'genres')
+        self.assertEqual(prompt_craft.list_catalog('workflows')['category'], 'workflows')
+        self.assertEqual(prompt_craft.list_catalog('model_profiles')['category'], 'model_profiles')
         for move_id, info in cat['camera'].items():
             self.assertTrue(info['en'] and info['zh'], move_id)
             self.assertTrue(info['anime_2d_en'] and info['anime_2d_zh'], move_id)
@@ -56,15 +65,18 @@ class PromptCraftTests(unittest.TestCase):
             'sfx': 'porcelain cup clink',
             'duration': 6,
         }
-        for model in ('veo', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan'):
+        for model in ('veo', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan',
+                      'vidu', 'luma', 'pixverse', 'omnihuman'):
             for lang in ('zh', 'en'):
                 with self.subTest(model=model, lang=lang):
                     res = prompt_craft.compile_shot_prompt({**base, 'model': model, 'lang': lang})
                     self.assertEqual(res['status'], 'passed', res)
                     self.assertTrue(res['prompt'])
                     self.assertEqual(res['warnings'], [], (model, lang, res['warnings']))
-                    if model == 'runway':
+                    if model in ('runway', 'luma'):
                         self.assertEqual(res['negative_prompt'], '')
+                    if model == 'sora':
+                        self.assertEqual(res['model_status'], 'discontinued_2026_09')
                     if model == 'hailuo':
                         self.assertIn('N/A', res['prompt'])
                     if model == 'veo':
@@ -101,6 +113,13 @@ class PromptCraftTests(unittest.TestCase):
             'aspect': '16:9',
         })
         self.assertIn('--ar 16:9', mj_res['prompt'])
+
+        qw_res = prompt_craft.compile_shot_prompt({
+            'model': 'qwen_image', 'lang': 'zh', 'scale': 'cu',
+            'camera_move': 'static_hold', 'subject': '玻璃精华瓶身中文标签特写',
+        })
+        self.assertEqual(qw_res['status'], 'passed')
+        self.assertEqual(qw_res['warnings'], [])
 
     def test_medium_safeguards_2d_anime_and_3d_animation(self):
         anime = prompt_craft.compile_shot_prompt({
@@ -183,6 +202,42 @@ class PromptCraftTests(unittest.TestCase):
         self.assertTrue(any('unknown camera_move' in e for e in res_bad['errors']))
         self.assertTrue(any('180-degree axis jump' in w for w in res_bad['warnings']))
 
+        # Workflow mode differentiation: short_drama enforces tail_chain, beauty_cosmetics releases tail_chain & warns on stiff I2V overlock
+        sd_missing_tail = prompt_guard.validate_cast_and_blocking({}, [
+            {'id': 'D1', 'scene_id': 'living_room', 'lighting': 'warm_night'},
+            {'id': 'D2', 'scene_id': 'living_room', 'lighting': 'warm_night'},
+        ], genre='short_drama')
+        self.assertEqual(sd_missing_tail['status'], 'failed')
+        self.assertEqual(sd_missing_tail['workflow_mode'], 'continuity_first')
+        self.assertTrue(any('must chain from previous shot tail frame' in e for e in sd_missing_tail['errors']))
+
+        cosmetics_free = prompt_guard.validate_cast_and_blocking({}, [
+            {'id': 'C1', 'scene_id': 'studio', 'lighting': 'soft_day', 'shot_role': 'sensory_broll', 'generation_mode': 't2v'},
+            {'id': 'C2', 'scene_id': 'studio', 'lighting': 'soft_day', 'shot_role': 'product_action', 'generation_mode': 'r2v', 'refs': ['serum_packshot.png']},
+            {'id': 'C3', 'scene_id': 'studio', 'lighting': 'soft_day', 'shot_role': 'hero_packshot', 'initial_frame': 'hero_2k.png'},
+        ], genre='beauty_cosmetics')
+        self.assertEqual(cosmetics_free['status'], 'passed', cosmetics_free)
+        self.assertEqual(cosmetics_free['workflow_mode'], 'motion_first')
+        self.assertEqual(cosmetics_free['warnings'], [], cosmetics_free)
+
+        cosmetics_stiff = prompt_guard.validate_cast_and_blocking({}, [
+            {'id': 'C1', 'scene_id': 'studio', 'lighting': 'soft_day', 'shot_role': 'sensory_broll', 'initial_frame': 'kf1.png'},
+            {'id': 'C2', 'scene_id': 'studio', 'lighting': 'soft_day', 'shot_role': 'product_action', 'initial_frame': 'kf2.png'},
+            {'id': 'C3', 'scene_id': 'studio', 'lighting': 'soft_day', 'shot_role': 'hero_packshot', 'initial_frame': 'kf3.png'},
+        ], genre='beauty_cosmetics')
+        self.assertEqual(cosmetics_stiff['status'], 'passed')
+        joined_w = '\n'.join(cosmetics_stiff['warnings'])
+        self.assertIn('Stiff I2V risk', joined_w)
+        self.assertIn('Stiff I2V overlock warning', joined_w)
+
+        # recommend_workflow coverage
+        r_cos = prompt_craft.recommend_workflow('beauty_cosmetics', shot_role='sensory_broll')
+        self.assertEqual(r_cos['workflow_mode'], 'motion_first')
+        self.assertIn('T2V', r_cos['shot_role_advice'])
+        r_sd = prompt_craft.recommend_workflow('short_drama', shot_role='dialogue_continuity')
+        self.assertEqual(r_sd['workflow_mode'], 'continuity_first')
+        self.assertIn('cast-bible', r_sd['shot_role_advice'])
+
     def test_cli_end_to_end_and_self_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
@@ -211,9 +266,45 @@ class PromptCraftTests(unittest.TestCase):
             )
             self.assertEqual(proc_dup.returncode, 2)
 
+            # Route CLI check
+            proc_route = subprocess.run(
+                [
+                    sys.executable, '-m', 'openedit_engine', 'prompt-craft', 'route',
+                    '--genre', 'beauty_cosmetics', '--shot-role', 'product_action',
+                ],
+                cwd=tmp_dir, capture_output=True, text=True, encoding='utf-8',
+            )
+            self.assertEqual(proc_route.returncode, 0, proc_route.stderr)
+            route_payload = json.loads(proc_route.stdout)
+            self.assertEqual(route_payload['workflow_mode'], 'motion_first')
+            self.assertIn('R2V', route_payload['shot_role_advice'])
+
             # Self-check runner
             sc = prompt_craft_self_check.check(tmp_dir / 'self_check')
             self.assertEqual(sc['status'], 'passed')
+
+    def test_skill_template_cleanup_and_inline_not_guards(self):
+        raw_skill = (
+            'CHARACTER: 夏目穗, NOT influencer makeup, NOT Korean retouch, NOT digital HDR.\n'
+            'Use {{S1定脸母版}} as reference.\n'
+            '[+正向质感块 + 光影块A + 胶片grade模块]\n'
+            'NEG: [资产图负面框 + 角色专属负面框]'
+        )
+        raw_warnings = prompt_guard.lint_prompt(raw_skill)
+        self.assertTrue(any('Pink-elephant prompt pollution' in w for w in raw_warnings), raw_warnings)
+        self.assertTrue(any('Skill-template residue warning' in w for w in raw_warnings), raw_warnings)
+        self.assertTrue(any('Model negative-prompt' in w for w in prompt_guard.lint_prompt(
+            'soft daylight portrait, NOT overexposed, NOT HDR', model='flux'
+        )))
+
+        cleaned_c = (
+            'Analog 35mm Japanese film character reference portrait, 50mm prime lens f/2.2, '
+            'soft even diffused natural upper-front window daylight (5200K), '
+            'fine natural lip lines and subtle matte muted cherry-pink finish, '
+            'not only clear catchlight on iris but also visible limbal ring.'
+        )
+        self.assertEqual(prompt_guard.lint_prompt(cleaned_c, model='flux'), [])
+        self.assertEqual(prompt_guard.lint_prompt('使用 {{Node 12}} 生成日系定妆照'), [])
 
 
 if __name__ == '__main__':

@@ -46,12 +46,15 @@ OPERATIONS = {
     'cloud_birefnet_hr': 'cloud', 'cloud_sam2': 'cloud', 'cloud_siglip2': 'cloud',
     'cloud_whisper_v3': 'cloud', 'cloud_wan21_vace': 'cloud', 'cloud_qwen_vl': 'cloud',
     'cloud_qwen3_vl': 'cloud', 'cloud_trellis2': 'cloud', 'cloud_blender': 'cloud',
+    'cloud_videoscore2': 'cloud', 'cloud_grounding_dino': 'cloud',
+    'cloud_opencv_yunet': 'cloud', 'cloud_opencv_sface': 'cloud',
 }
 
 CLOUD_GROUP_ITEMS = (
     'rclone', 'cloud_seedvr2', 'cloud_trellis', 'cloud_trellis2', 'cloud_practical_rife', 'cloud_whisperx',
     'cloud_birefnet_hr', 'cloud_sam2', 'cloud_siglip2', 'cloud_whisper_v3',
     'cloud_wan21_vace', 'cloud_qwen_vl', 'cloud_qwen3_vl', 'cloud_blender',
+    'cloud_videoscore2', 'cloud_grounding_dino', 'cloud_opencv_yunet', 'cloud_opencv_sface',
 )
 
 _CLOUD_HF_TARGETS = {
@@ -62,6 +65,10 @@ _CLOUD_HF_TARGETS = {
     'cloud_wan21_vace': 'Wan-AI/Wan2.1-VACE-1.3B-diffusers',
     'cloud_qwen_vl': 'Qwen/Qwen2.5-VL-7B-Instruct',
     'cloud_qwen3_vl': 'Qwen/Qwen3-VL-8B-Instruct',
+    'cloud_videoscore2': 'TIGER-Lab/VideoScore2',
+    'cloud_grounding_dino': 'IDEA-Research/grounding-dino-base',
+    'cloud_opencv_yunet': 'opencv/face_detection_yunet',
+    'cloud_opencv_sface': 'opencv/face_recognition_sface',
 }
 
 _CLOUD_PINNED_MAP = {

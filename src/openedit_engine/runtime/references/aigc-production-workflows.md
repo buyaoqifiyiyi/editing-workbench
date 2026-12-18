@@ -1,0 +1,88 @@
+# 2026 市面全片型 × 主流模型 AIGC 商业工作流与防死板实战手册
+
+本手册解决“把短剧逐镜锁关键帧（`I2V`）硬套到化妆品/产品宣传片导致画面僵硬死板”的问题，统一打通 **5 种生成模式边界 × 4 大工作流范式 × 市面 10 大片型路由 × 2026 主流视频/生图/开源模型选型**，代码化路由与防死板预检入口见 `openedit prompt-craft route / list / lint`。
+
+---
+
+## 一、核心分水岭：五种生成模式边界与“防死板”原则
+
+AI 视频之所以会“像动图 PPT 一样死板”，根源在于**把“锁构图的分镜首帧 `I2V`”当成了默认起点**。`I2V` 强制第 0 帧像素几何与静帧 100% 绑定，模型为保原图只敢做微幅晃动或机械假推拉；而 2026 年商业 AIGC 已转向**按镜头职责拆解模式**：
+
+| 生成模式 | 锁定对象 | 释放维度 | 适用场景与商业红线 |
+|---|---|---|---|
+| **纯文生 `T2V`** | 物理法则与运镜语言 | **全部构图、流体、惯性与大动态** | 化妆品精华液滴落、水花飞溅、粉雾飘散、汽车追拍、情绪空镜；**禁传任何首帧静图** |
+| **资产参考 `R2V`**（Flow `Ingredients` / Seedance `@Image` / Kling `Elements` / HappyWan `reference`） | **产品外观、人物脸谱、品牌色调** | **机位、景别、动作轨迹与环境光影** | **产品片主力模式**：只传产品净图/模特定妆图（`图管长什么样，文管怎么动与怎么拍`），不画单镜分镜首帧 |
+| **首尾帧 `I2V`**（Flow `Frames to Video` / `tail_chain`） | **起点像素 + 终点像素** | 中间有限插值过渡 | **仅两类场景使用**：① 短剧/漫剧同场连续叙事防变脸跳光；② 密集中文包装特写与片尾 Hero 定版 |
+| **视频驱动/局部重绘 `V2V`** | 动作节奏、姿态或原片机位 | 皮肤纹理、产品替换、光影时段 | Kling `Motion Control`、Runway `Aleph`/`Act-Two`、Wan `2.7`、`Wan 2.2+VACE`、`openedit whitebox` |
+| **原生多镜 `Multi-Shot`** | 单次 8–30s 多切段剧本与声场 | 自动正反打与镜头调度 | `Veo 3.1`（时间戳分段）、`Seedance 2.5`（30s 整数秒）、`Kling 3.0`（6 切导演模式）、`Wan 2.6` |
+
+---
+
+## 二、四大 AIGC 范式 × 市面 10 大主流片型全覆盖矩阵
+
+可执行路由入口：`openedit prompt-craft route --genre <片型> [--shot-role <镜头角色>]`
+
+| 工作流范式 | 适用片型（`genre`） | 模式配比参考 | 主力视频 / 生图模型 | 核心铁律与防死板红线 |
+|---|---|---|---|---|
+| **1. 动势优先流**<br>`motion_first` | **美妆化妆品** `beauty_cosmetics`<br>**餐饮酒水** `food_beverage`<br>**汽车出行** `automotive_brand` | `T2V` 40–50%<br>`R2V` 35–45%<br>`I2V/3D` 10–15% | 视频：`Veo 3.1`、`Seedance 2.5`、`Kling 4.0/3.0`、`HappyWan`、`Runway Gen-4.5`<br>生图：`Seedream 5.5`、`Qwen Image 3.0`、`Nano3` | **禁止逐镜画分镜首帧再跑 `I2V`**；感官流体与空镜全走 `T2V`；产品互动走资产 `R2V`；仅密字瓶身与片尾 Hero 定版用 2K `I2V`/3D 或亚像素缓推；汽车高速追拍禁用静态车图拉 `I2V` 防轮毂滑步 |
+| **2. 精准混合流**<br>`hybrid_precision` | **3C 硬件/UI** `hardware_3c`<br>**时尚奢品/婚纱** `fashion_luxury`<br>**企业宣传片** `corporate_promo` | `3D/实拍/R2V` 45–55%<br>`T2V` 20–25%<br>`HyperFrames/后期` 20–35% | 视频：`Veo 3.1`、`Luma Ray 3`、`Runway Gen-4.5/Aleph`、`HappyWan`<br>生图：`FLUX.2`、`Seedream 5.5`、`Midjourney v8.2` | 3C 结构爆炸走 `matting` + `colab-3d`/`blender render-glb` + 共用棚拍 HDRI；穿镜/倒影/分身严禁 AI 抽卡，交 `MatAnyone 2` + `EffectCraft`/`shader-fx`；企业实景保留真实门头/产线不造假；禁止均速卡片平铺 |
+| **3. 连续叙事流**<br>`continuity_first` | **竖屏微短剧** `short_drama`<br>**AI 漫剧/2D·3D剧** `ai_comic_drama` | `I2V/尾帧接力` 55–70%<br>`R2V/Multi-Shot` 20–35%<br>`T2V` 10% | 视频：`Seedance 2.5`、`Vidu Q3/Q4`、`Kling 4.5/3.0`、`HappyWan`、`Hailuo 2.3/H3`<br>生图：`Nano3`、`Niji 8`、`Seedream 5.5` | 必建 `cast-bible.json`（含群演 `ref_*.jpg` 与时代服装转译）；同场连续镜强制 `start_frame_from` / `tail_chain`；短剧前 3s 强钩子、声画错位与 `>=0.8s` 谷底静默；2D 动漫禁写实拍光学词，3D 禁写写实词；复杂打斗先走 `whitebox` 白模 |
+| **4. 表演节奏流**<br>`performance_driven` | **电商 UGC 带货** `ecommerce_ugc`<br>**知识口播/MV/预告** `explainer_mv_trailer` | `数字人/实拍/V2V` 45–50%<br>`R2V/拼贴` 25–30%<br>`T2V` 20–25% | 视频：`OmniHuman 1.5`、`PixVerse V7`、`Kling Motion Control`、`Veo 3.1`、`Seedance 2.5`<br>生图：`Seedream 5.5`、`Nano3`、`Qwen Image 3.0` | UGC 保留真实肤质纹理、自然气口与手持微晃，禁塑料磨皮；产品款/背景测品用 `V2V`（`Aleph`/`Wan 2.7`/`VACE`）快换；MV 靠 `PixVerse V7`+`music-structure` 踩拍；科普抽象概念走 `collage-broll` 或 `Manim`/`HyperFrames` |
+
+---
+
+## 三、2026 主流视频、生图与开源自托管生态选型表
+
+### 1. 主流视频生成模型（实测渠道与提示词分工）
+
+| 模型家族 | 核心定位与 2026 关键能力 | 原生音画 / 参考上限 | 适用渠道与避坑 |
+|---|---|---|---|
+| **Google Veo 3.1** | 写实流体物理、空间音频、4K 放大；明确区分 **`Ingredients to Video`**（资产参考）与 **`Frames to Video`**（首尾过渡） | 共享潜空间音画一体；3 张资产图；4/6/8s | Google Flow 网页满血 / `gflow`（`veo-lite`/`omni-1.2`；**`veo-fast`/`veo-quality`/`omni-flash` 已于 2026-12-07 停用**）；对白严格守 4/6/8s 词数预算 |
+| **ByteDance Seedance 2.5** | 商业与短剧全模态旗舰；`@Image`/`@Video`/`@Audio` 独立映射、30s 多镜、`480P Draft` 样片试跑 | 原生 `{对白}`/`<音效>`/`(BGM)` 同步；多图/视频/音频参考 | LibTV（`star-video2.5` / `flash` / `draft`）；只接受整数秒时长（2.5 为 4–30s），不同角色单责绑定防串染 |
+| **Kling 3.0 / O3 / 4.0 / 4.5** | 高动能动作物理；**Multi-Shot 导演模式**（单次最多 6 切）；**Kling 3.0 动作迁移**（1 图 + 1 视频）；**Kling 4.5** 细腻动漫表演 | O3/2.6+ 支持原生音画与多元素绑定 | LibTV（`kling-video-o3` / `kling-v3-omni` / `kling-v4` / `kling-v4-5` / `kling-v3-motion-control`）；单镜限 1 主体 + 1 运镜轴 |
+| **Alibaba Wan 2.6 / 2.7 / 3.0 & HappyWan** | **Wan 2.6** 15s 多机位 + `Starring` 跨镜稳脸；**Wan 2.7** 原位修改视频画面/剧情；**Wan 3.0** 全模态超写实；**HappyWan** 原生 `21:9/16:9` 1080P@24fps | `Wan 2.5+` 与 `HappyWan` 支持同期音画 | LibTV（`wanxiang-v2-6` / `wanx2.7-video` / `wanx3.0` / `happywan`）；`Wan` 定机位须写 `fixed/unmoving`；`HappyWan 21:9` 近景留足 `headroom` |
+| **Vidu Q3 Pro / Q4 Preview** | 强主体一致性与高戏剧张力微表情，Q4 支持多语种对白与 **2K/4K 直出** | 多主体参考 + 多语种音画对白 | LibTV（`viduq3-pro` / `vidu-q4`）；微短剧与情感反打主力 |
+| **MiniMax Hailuo 2.3 / H3** | 微表情细腻、多风格（水墨/CG/动漫）适应与高性价比试作；H3 支持多模态参考（`<=12` 项）与显式 J/L-cut | H3 支持多参、2 图首尾不自动切镜 | LibTV（`MiniMax-Hailuo-2.3` / `MiniMax-Hailuo-H3`）；使用官方三段式并结尾写 `非叙事性音乐：N/A` |
+| **Runway Gen-4.5 / Aleph / Act-Two** | **Gen-4.5** 写实惯性与 HDR/ACEScg；**Aleph** 视频原位换品/重打光/去路人；**Act-Two** 角色演技迁移 | 平台/API 生态联动 | 商业 VFX、汽车大片与成片改光/换品；**官方禁写负向词** |
+| **Luma Ray 3 / 3.2** | 推理驱动自检、Draft→HiFi 流程、**10/12/16-bit ACES EXR HDR** 与帧上手绘轨迹标注 | 原生帧标注轨迹控制 | 高定工业广告与精控运镜；同样不堆负向词 |
+| **PixVerse V7 & OmniHuman 1.5** | **PixVerse V7** 运镜贴合音乐节奏（MV/踩点）；**OmniHuman 1.5** 多模态数字人口播 | 音乐节拍控制 / 音频驱动口播 | LibTV（`pixverse-v7` / `omnihuman-1.5`）；OmniHuman 须显式锚定真实皮肤肌理 |
+| **OpenAI Sora 2（已停服）** | 仅保留历史 Prompt 编译器兼容 | — | **2026-04 停 App / 2026-09 停 API**，新片严禁再选型 |
+
+### 2. 主流生图母版与开源自托管栈（ComfyUI / Colab）
+
+- **生图模型分工**：
+  - **高字准中文包装 / 海报排版**：**`Qwen Image 3.0`**（复杂版面与中英日文字最佳）与 **`Seedream 5.5`**（写实商业棚拍 + 原生透明背景）。
+  - **多参考工业写实 / 精准品牌色**：**`FLUX.2` / `Genesis F.3`**（最多 10 图参考、支持 Hex 色值，**禁用负向词**）。
+  - **快速迭代 / 14 图融合 / 透明拆层 & 分层 SVG**：**`Nano Banana 3`**（Google Flow 网页满血主力）。
+  - **时尚情绪 / 动漫多格**：**`Midjourney v7/v8.2` & `Niji 8`**（配 `--style raw`、`--oref`/`--sref`）。
+- **开源自托管视频管线（ComfyUI + 云端 GPU）**：
+  - **`Wan 2.2 + Wan-VACE`（Apache-2.0）**：配合 `ComfyUI-WanVideoWrapper` / `DiffSynth-Studio` 做局部重绘、产品/角色替换、IC-LoRA 重打光与 `FLF2V` 首尾帧控制。
+  - **`LTX-2`**：开源原生音画同步与深度/姿态多模态低延迟试片。
+  - **`HunyuanVideo 1.5`（8.3B）**：消费级 ~14GB 显存可跑的中英双语 T2V/I2V 开源底座。
+
+---
+
+## 四、“先保动势、后锁产品/修字”商业逆向工艺
+
+做化妆品/饮品/3C 商业片时，不要为了保护包装文字而在第 0 步用静帧把全片动态锁死；应反过来用**动势优先三步救字法**：
+
+1. **先放开动态出片**：流体/环境空镜走 **`T2V`**，模特涂抹/手持/扫光走 **资产 `R2V`**（只喂干净产品图与模特图）。
+2. **仅 1–2 个定版镜用强锁**：需要一字不差读清中文小字的主展示镜，单独走 **2K 母版（`Seedream 5.5` / `Qwen Image 3.0` + `1:1` 裁切核字）+ 微幅 `I2V` / `PIL` 浮点亚像素缓推 / `Blender 3D` 转盘**。
+3. **动态镜出现轻微文字漂移时做“局部手术”而非返工静帧**：
+   - 云端视频局部改绘：用 `Wan 2.7` / `Runway Aleph` / `Wan-VACE` 仅重绘局部文字或替换包装；
+   - 本机工作台精准回贴：用 `openedit sam2`（点/框锁定瓶身出 `foreground.mov` + `tracking.json`）配合 `tracking-apply` / `EffectCraft` / `Blender` 贴回真实高清标签或 3D 瓶身，再用 `openedit colab-sr` 统一超分出片。
+
+---
+
+## 五、可执行 CLI 与防死板自动门禁
+
+```powershell
+# 1. 按片型与镜头角色查询推荐范式、模式配比与模型
+openedit prompt-craft route --genre beauty_cosmetics --shot-role product_action
+openedit prompt-craft list --category genres
+
+# 2. 按片型分流编译与质检（商业片取消同场强制尾帧接力，改查 Stiff I2V overlock 死板预警）
+openedit prompt-craft compile --shots shots.json --genre beauty_cosmetics
+openedit prompt-craft lint --shots shots.json --genre beauty_cosmetics
+openedit gflow lint --shots shots.json --genre short_drama --cast-bible cast-bible.json
+```

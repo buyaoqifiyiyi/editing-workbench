@@ -3,16 +3,376 @@
 import argparse
 import json
 from pathlib import Path
+import sys
 import tempfile
 
 import editor
 import prompt_guard
 
-VIDEO_MODELS = ('veo', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan')
-IMAGE_MODELS = ('flux', 'midjourney', 'gpt_image', 'seedream', 'nano3')
+VIDEO_MODELS = (
+    'veo', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan',
+    'vidu', 'luma', 'pixverse', 'omnihuman',
+)
+IMAGE_MODELS = ('flux', 'midjourney', 'gpt_image', 'seedream', 'nano3', 'qwen_image')
 SUPPORTED_MODELS = VIDEO_MODELS + IMAGE_MODELS
 SUPPORTED_MEDIA = ('live_action', '3d_animation', '2d_anime')
 SUPPORTED_SPEEDS = ('slow', 'medium', 'fast')
+SHOT_ROLES = (
+    'sensory_broll', 'product_action', 'hero_packshot',
+    'dialogue_continuity', 'performance_ugc', 'complex_vfx',
+)
+
+AIGC_WORKFLOW_MODES = {
+    'motion_first': {
+        'title_zh': '动势优先商业流（T2V 感官 + 资产 R2V + 仅 Hero 锁帧）',
+        'summary': '取消逐镜分镜首帧 I2V，优先用 T2V 释放流体/物理动势，用多图资产 R2V 锁产品外观与品牌基因，仅密字特写与片尾定版使用 2K I2V 或 3D/后期回贴。',
+        'keyframe_policy': 'forbid_per_shot_keyframe_lock; sensory_broll=T2V, product_action=asset_R2V, hero_packshot=I2V_or_3D',
+        'same_scene_tail_chain': False,
+        'best_genres': ['beauty_cosmetics', 'food_beverage', 'automotive_brand'],
+        'anti_stiffness_rule': '不要为每段商业切镜先画分镜首帧再 I2V；若局部分字微漂，先保动态后用 SAM2/tracking/VACE/Wan 2.7 回贴真包装。',
+    },
+    'hybrid_precision': {
+        'title_zh': '精准混合商业流（真实 3D / R2V / 定版 I2V 协同）',
+        'summary': '几何零容错产品（3C 硬件/高定表包/大厂门头）走 Blender/Colab-3D 或高字准 2K 静态母版，氛围空镜与人物互动走 T2V/R2V，后期统一 LUT 与 Optical Bridge。',
+        'keyframe_policy': 'geometry_or_3d_for_hero; T2V_or_R2V_for_lifestyle_and_environment',
+        'same_scene_tail_chain': False,
+        'best_genres': ['hardware_3c', 'fashion_luxury', 'corporate_promo'],
+        'anti_stiffness_rule': '严禁所有镜头都用静态图微动代替实拍动态；生活化交互镜用 R2V 释放手势与运镜。',
+    },
+    'continuity_first': {
+        'title_zh': '连续叙事流（角色表 + 首尾帧接力 I2V + 轴线锁定）',
+        'summary': '剧情短剧与 AI 漫剧优先保证主角脸谱、服装时代、日夜光温与 180° 视线轴线连续，同场连续切镜强制走 cast-bible 与尾帧接力（I2V/R2V）。',
+        'keyframe_policy': 'cast_bible_plus_same_scene_tail_frame_chain',
+        'same_scene_tail_chain': True,
+        'best_genres': ['short_drama', 'ai_comic_drama'],
+        'anti_stiffness_rule': '同场动作避免站桩念白，结合多角度正反打与原生 Multi-Shot/Motion Control 保持戏剧张力。',
+    },
+    'performance_driven': {
+        'title_zh': '表演与节奏驱动流（口播/数字人/实拍混编 + 节拍/V2V）',
+        'summary': '电商 UGC/信息流/知识口播/MV/预告片以真实口型表演、动作迁移 V2V、节拍混剪与 HyperFrames 图文包装为核心，不强求逐镜尾帧接力。',
+        'keyframe_policy': 'avatar_or_v2v_motion_plus_beat_synced_broll',
+        'same_scene_tail_chain': False,
+        'best_genres': ['ecommerce_ugc', 'explainer_mv_trailer'],
+        'anti_stiffness_rule': '拒绝数字人僵硬念稿与全屏静态 PPT；用呼吸气口、手持微动、PixVerse/Veo 节拍镜与活视频容器提鲜。',
+    },
+}
+
+GENRE_WORKFLOW_MATRIX = {
+    'beauty_cosmetics': {
+        'name_zh': '美妆 / 化妆品 / 护肤 / 香氛商业广告',
+        'workflow_mode': 'motion_first',
+        'style_profile': 'product_promo',
+        'mode_mix': {'t2v': '45%', 'r2v': '40%', 'i2v_or_3d': '15%'},
+        'recommended_video_models': ['veo', 'seedance', 'kling', 'happywan', 'wan'],
+        'recommended_image_models': ['seedream', 'qwen_image', 'nano3', 'flux'],
+        'keyframe_policy': '仅密集中文瓶身特写与片尾 Hero 定版用 2K+I2V/3D；流体/精华/水雾/肤质动态全走 T2V 或资产参考 R2V。',
+        'anti_stiffness_rules': [
+            '严禁为每个分镜先画静态关键帧再强锁 I2V（必成动图 PPT）',
+            'R2V 只传干净产品白底/棚拍资产图或模特定妆图（图管外观，文管运镜与物理流体）',
+            '瓶身文字轻微漂移优先后段用 openedit sam2 + tracking 或 Wan 2.7/Runway Aleph/VACE 回贴，不牺牲全片动感',
+        ],
+        'post_rescue_tools': ['sam2', 'tracking', 'interpolate', 'shader-fx', 'colab-sr'],
+        'shot_role_overrides': {
+            'sensory_broll': '首选纯 T2V（Veo 3.1 / Kling 4.0 / Seedance 2.5），用高速升格与 Probe Lens 描写水滴/膏体/光斑，不传任何首帧图。',
+            'product_action': '首选资产参考 R2V（Flow Ingredients / Seedance @Image / HappyWan reference），只放产品净图与手势动作描述，释放环绕或推拉运镜。',
+            'hero_packshot': '用 Seedream 5.5 / Qwen Image 3.0 出 2K 母版并 1:1 核字，再走 Veo/Seedance I2V 微推或 Blender 3D + 亚像素仿射缓推。',
+            'complex_vfx': '玻璃穿镜、对称倒影、液体折射先拆层，交 EffectCraft/shader-fx/Blender 合成，不靠 AI 硬抽。',
+        },
+    },
+    'food_beverage': {
+        'name_zh': '餐饮美食 / 茶饮酒水感官宣传片',
+        'workflow_mode': 'motion_first',
+        'style_profile': 'product_promo',
+        'mode_mix': {'t2v': '50%', 'r2v': '35%', 'i2v_or_3d': '15%'},
+        'recommended_video_models': ['veo', 'kling', 'seedance', 'luma'],
+        'recommended_image_models': ['seedream', 'nano3', 'qwen_image'],
+        'keyframe_policy': '蒸汽、拉丝、倾倒溅落优先 T2V 释放流体惯性；带商标瓶罐用 R2V 资产图或局部回贴，汉字招牌/礼盒定版才用 I2V。',
+        'anti_stiffness_rules': [
+            '给食欲特写保留 3-4.5s 呼吸停留与原生脆响/沸腾 Foley，不用 1s 碎切破坏热气感',
+            '液体后半段发糊时裁剪干净前段配 RIFE/minterpolate 慢放',
+        ],
+        'post_rescue_tools': ['interpolate', 'sfx-search', 'shader-fx', 'sam2'],
+        'shot_role_overrides': {
+            'sensory_broll': '纯 T2V 微距升格（沸油气泡、拉丝、冰块落杯），配原生 SFX 拟音。',
+            'product_action': '资产 R2V 传品牌杯身/瓶身净图，控制手部倾倒或举杯交互。',
+            'hero_packshot': '高字准 2K 母版 + 1:1 汉字裁切核验后走轻量 I2V 扫光或亚像素缓推。',
+        },
+    },
+    'hardware_3c': {
+        'name_zh': '3C 数码 / 智能硬件 / UI 产品发布片',
+        'workflow_mode': 'hybrid_precision',
+        'style_profile': 'product_promo',
+        'mode_mix': {'cg_3d_hyperframes': '45%', 'r2v_or_i2v': '35%', 't2v': '20%'},
+        'recommended_video_models': ['veo', 'luma', 'runway', 'seedance'],
+        'recommended_image_models': ['flux', 'seedream', 'qwen_image'],
+        'keyframe_policy': '硬件结构爆炸与转盘必走 Blender/Colab-3D 保 1:1 几何；抽象声学/材质隐喻走 T2V；界面展示走 HyperFrames 活视频容器。',
+        'anti_stiffness_rules': [
+            '禁止用整套均速 HyperFrames 卡片平铺全片（必出快慢波浪节奏）',
+            '多段 3D 统一共用一套 Poly Haven 棚拍 HDRI，velocity_cut 同缩放比衔接',
+        ],
+        'post_rescue_tools': ['colab-3d', 'blender', 'hyperframes-catalog', 'shader-fx'],
+        'shot_role_overrides': {
+            'sensory_broll': '纯 T2V 或 shader-fx 声波/微距粒子隐喻空镜。',
+            'hero_packshot': 'matting + colab-3d shape + 本机 blender render-glb 直出带通道工业级旋转/爆炸镜。',
+            'complex_vfx': 'HyperFrames 448+ 组件/WebGL 着色器 + EffectCraft velocity_cut/parallax_3d_scene。',
+        },
+    },
+    'fashion_luxury': {
+        'name_zh': '时尚穿搭 / 轻奢珠宝 / 婚礼高定短片',
+        'workflow_mode': 'hybrid_precision',
+        'style_profile': 'commercial',
+        'mode_mix': {'r2v': '50%', 't2v_or_i2v': '25%', 'vfx_post': '25%'},
+        'recommended_video_models': ['happywan', 'runway', 'veo', 'luma'],
+        'recommended_image_models': ['midjourney', 'seedream', 'flux'],
+        'keyframe_policy': '人物与礼服/包袋用独立单张正侧定妆图走 R2V（禁拼版三视图），头纱/饰品需先 1:1 放大查零穿帮；穿镜/倒影交后期合成。',
+        'anti_stiffness_rules': [
+            '穿镜变装、对称倒影、残影分身严禁 AI 整段抽卡，拆层交 MatAnyone 2 + portal_mirror_composite',
+            '21:9 近景必须显式保留头顶 headroom 防裁额头',
+        ],
+        'post_rescue_tools': ['matting', 'sam2', 'shader-fx', 'colab-sr'],
+        'shot_role_overrides': {
+            'product_action': '多角度服装/珠宝净图走 R2V（HappyWan / Runway Gen-4.5 / Veo Ingredients），锁定衣料纹理与动态走姿。',
+            'complex_vfx': 'AI 只出干净走路底板，穿镜/折射/残影交给 EffectCraft 与 shader-fx。',
+        },
+    },
+    'automotive_brand': {
+        'name_zh': '汽车出行 / 户外运动 / 宏大品牌大片',
+        'workflow_mode': 'motion_first',
+        'style_profile': 'commercial',
+        'mode_mix': {'t2v': '40%', 'r2v': '45%', 'v2v_or_i2v': '15%'},
+        'recommended_video_models': ['runway', 'veo', 'kling', 'wan'],
+        'recommended_image_models': ['midjourney', 'flux', 'seedream'],
+        'keyframe_policy': '高速追拍、飞沙溅水、航拍穿行优先 T2V 或白模/实拍 V2V 运动引导；车型外观锁靠多角度 R2V，车标尾版用 I2V。',
+        'anti_stiffness_rules': [
+            '严禁用静态车图 I2V 强拉伪追拍（轮毂与地面接触影极易滑步穿帮）',
+            '用 Runway Gen-4.5/Veo 强调物理惯性、悬挂反馈与空间环境音',
+        ],
+        'post_rescue_tools': ['interpolate', 'motion-analyze', 'shader-fx', 'audio-master'],
+        'shot_role_overrides': {
+            'sensory_broll': '纯 T2V 写实公路/雨夜光影空镜与 FPV 穿行（高风险大穿行配合后期剪辑收口）。',
+            'product_action': '多角度车型参考图走 R2V 或 Runway/Kling 运动控制，锁轮毂车漆。',
+        },
+    },
+    'short_drama': {
+        'name_zh': '竖屏微短剧 / 品牌剧情短片（9:16）',
+        'workflow_mode': 'continuity_first',
+        'style_profile': 'short_drama',
+        'mode_mix': {'i2v_tail_chain': '55%', 'r2v_multishot': '35%', 't2v': '10%'},
+        'recommended_video_models': ['seedance', 'vidu', 'kling', 'happywan', 'veo'],
+        'recommended_image_models': ['nano3', 'seedream', 'midjourney'],
+        'keyframe_policy': '强制建 cast-bible.json（含群演兵种 ref_*.jpg）与时代服装转译；同场连续镜必走尾帧接力（start_frame_from / tail_chain）。',
+        'anti_stiffness_rules': [
+            '前 3 秒进强情绪/视觉钩子，拒绝站桩念旁白；正反打声画错位 + 情绪谷底 >=0.8s 音乐静默',
+            '优先用原生音画同步（HappyWan / Seedance 2.5 / Vidu Q3/Q4）出对白，严禁本机机械 TTS',
+        ],
+        'post_rescue_tools': ['audit', 'captions', 'separate', 'music-gen'],
+        'shot_role_overrides': {
+            'dialogue_continuity': '走 cast-bible + 同场尾帧接力 I2V 或 Vidu/Seedance/Kling Multi-Shot 正反打，严守 180° 轴线与时代服装。',
+            'sensory_broll': '即使在短剧内，纯过场空镜/闪回蒙太奇可标 montage=true 解除尾帧强锁。',
+        },
+    },
+    'ai_comic_drama': {
+        'name_zh': 'AI 漫剧 / 2D 动漫 / 3D 风格化连续剧',
+        'workflow_mode': 'continuity_first',
+        'style_profile': 'anime_mix',
+        'mode_mix': {'i2v_or_r2v': '70%', 'v2v_motion': '20%', 't2v': '10%'},
+        'recommended_video_models': ['kling', 'vidu', 'seedance', 'hailuo', 'happywan'],
+        'recommended_image_models': ['nano3', 'midjourney', 'qwen_image'],
+        'keyframe_policy': '2D 动漫严防实拍光学词泄漏（用版面占比/层间视差）；3D 动漫禁写 photorealistic；角色三视图定妆后走 R2V+尾帧接力或 Kling 4.5 动漫精控。',
+        'anti_stiffness_rules': [
+            '打斗/复杂位移优先用白模 V2V（openedit whitebox）或 Kling Motion Control 迁移真动态',
+            '正面透明立绘微动走本机 mesh-avatar 真 Live2D 骨骼，不用视频模型硬抽眨眼',
+        ],
+        'post_rescue_tools': ['whitebox', 'mesh-avatar', 'matting', 'interpolate'],
+        'shot_role_overrides': {
+            'dialogue_continuity': 'cast-bible 锁定画风/时代/非人解剖（如蟹螯禁写五指动词），同场串行尾帧接力。',
+            'complex_vfx': '用 openedit whitebox 先出动作白模，再 Stage-2 换皮生成。',
+        },
+    },
+    'ecommerce_ugc': {
+        'name_zh': '电商带货 / 信息流口播 / UGC 种草广告',
+        'workflow_mode': 'performance_driven',
+        'style_profile': 'explainer_vertical',
+        'mode_mix': {'avatar_or_ugc': '50%', 'r2v_product': '30%', 't2v_hook': '20%'},
+        'recommended_video_models': ['omnihuman', 'seedance', 'kling', 'pixverse', 'veo'],
+        'recommended_image_models': ['seedream', 'nano3', 'qwen_image'],
+        'keyframe_policy': '数字人/真人手持口播走 OmniHuman 1.5 / Kling 动作迁移 / V2V 换品；测品背景/款式快速迭代走 ComfyUI/Wan-VACE/Runway Aleph。',
+        'anti_stiffness_rules': [
+            '加入自然呼吸停顿、手持微晃与真实皮肤纹理（peach fuzz/pores），告别塑料磨皮与播音腔',
+            '前 3 秒静音可读钩子 + 避开平台上下右侧安全区，字幕清句末句号',
+        ],
+        'post_rescue_tools': ['rough-cut', 'captions', 'auto-reframe', 'sam2'],
+        'shot_role_overrides': {
+            'performance_ugc': 'OmniHuman 1.5 / Kling Motion Control 生成自然手持口播与微表情，产品用资产图 R2V 或 V2V 替换嵌入。',
+            'sensory_broll': '前 3 秒质感痛点钩子用 T2V 或实拍高速特写，不用死板首帧。',
+        },
+    },
+    'corporate_promo': {
+        'name_zh': '企业宣传片 / 工厂实力 / 品牌形象片',
+        'workflow_mode': 'hybrid_precision',
+        'style_profile': 'corporate_promo',
+        'mode_mix': {'live_or_r2v': '55%', 't2v': '25%', 'hyperframes_motion': '20%'},
+        'recommended_video_models': ['veo', 'runway', 'luma', 'happywan'],
+        'recommended_image_models': ['flux', 'seedream', 'qwen_image'],
+        'keyframe_policy': '真实厂房/门店必须保留实拍底片或真实门头参考 R2V（禁用假图冒充实景）；概念科技/宏观航拍空镜可用 T2V；数字大字走 HyperFrames 无框排版。',
+        'anti_stiffness_rules': [
+            '硬切比例 >= 85%，杜绝 A->B->A 回弹与廉价网页圆角 UI 徽章盒',
+            '旁白禁用机械 TTS，保留真实车间/门店环境底噪与声桥',
+        ],
+        'post_rescue_tools': ['editorial-ops', 'hyperframes-catalog', 'audio-master', 'audit'],
+        'shot_role_overrides': {
+            'product_action': '实拍素材优先；需补景时传门头/产线真实照走 R2V 或 Luma/Runway 稳定航拍。',
+            'hero_packshot': 'HyperFrames 无框衬线大字 + 朱印/细分隔线，避开 web UI 俗套卡片。',
+        },
+    },
+    'explainer_mv_trailer': {
+        'name_zh': '知识口播 / 节奏 MV / 电影预告片',
+        'workflow_mode': 'performance_driven',
+        'style_profile': 'explainer_horizontal',
+        'mode_mix': {'broll_t2v_or_collage': '45%', 'v2v_style_or_mv': '30%', 'hyperframes_manim': '25%'},
+        'recommended_video_models': ['pixverse', 'runway', 'veo', 'seedance'],
+        'recommended_image_models': ['nano3', 'midjourney', 'qwen_image'],
+        'keyframe_policy': '科普抽象概念用三闸门半调拼贴（collage-broll）或 Manim/HyperFrames；MV 节拍镜用 PixVerse V7 / Runway V2V 转绘 + T2V 奇观空镜。',
+        'anti_stiffness_rules': [
+            '口播 8-15s 模式刷新，网页证据截图与活视频容器混编，拒绝纯黑静态 PPT',
+            'MV 与预告片用 music-structure 抓下行拍与 Drop，配合 80% 匹配切 + 20% GPU Shader 转场',
+        ],
+        'post_rescue_tools': ['music-structure', 'manim', 'shader-fx', 'music-fit'],
+        'shot_role_overrides': {
+            'performance_ugc': '口播主体保留实拍或高表现力音画对位，配 rough-cut/captions。',
+            'sensory_broll': 'PixVerse V7 / Veo / T2V 生成贴合节拍的抽象概念奇观或拼贴动效。',
+        },
+    },
+}
+
+MODEL_PROFILES = {
+    'veo': {
+        'kind': 'video', 'status': 'active', 'local_channel': 'Google Flow (veo-lite / veo-3.1)',
+        'supported_modes': ['t2v', 'r2v_ingredients', 'i2v_frames', 'multi_shot'],
+        'strengths': '高写实流体物理、Ingredients to Video（最多3张资产锁身份不锁构图）、Start/End Frame 桥接与原生空间音画同步（4/6/8s）。',
+        'pitfalls': '对话受 4/6/8s 词数硬预算限制；gflow-cli 下 veo-fast/veo-quality 已于 2026-12-07 停用，优先网页满血或 veo-lite/omni-1.2。',
+    },
+    'seedance': {
+        'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (Seedance 2.5 / 2.5 Flash / 2.5 Draft)',
+        'supported_modes': ['t2v', 'r2v_multimodal', 'i2v', 'v2v_edit', 'multi_shot'],
+        'strengths': '全模态参考旗舰（@Image/@Video/@Audio 多素材映射）、30s 多镜头整数秒时间轴、480P Draft 低成本试片与同步 {对白}/<音效>/(BGM)。',
+        'pitfalls': '只接受整数秒时长（2.0 为 4-15s，2.5 为 4-30s）；不同角色必须单责绑定 @素材 防串染。',
+    },
+    'kling': {
+        'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (Kling 3.0 / O3 / 4.0 / 4.5 / Motion Control)',
+        'supported_modes': ['t2v', 'r2v_elements', 'i2v', 'v2v_motion_control', 'multi_shot'],
+        'strengths': '高动能物理动作与多镜导演模式（单次最多6切）、O3 视频编辑一致性、Kling 3.0 动作迁移与 Kling 4.5 动漫表演。',
+        'pitfalls': '单镜限 1 主体 + 1 运镜轴，多轴并发必抖动；I2V 严禁复述首帧外貌。',
+    },
+    'wan': {
+        'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (Wan 2.6 / 2.7 / 3.0) & Open-Source Wan 2.2+VACE',
+        'supported_modes': ['t2v', 'r2v_starring', 'i2v', 'v2v_edit', 'multi_shot'],
+        'strengths': 'Wan 2.6 15s 多机位与 Starring 跨镜稳脸；Wan 2.7 视频修改画面/剧情/环境；Wan 3.0 全模态超写实；开源 Wan 2.2+VACE 可自托管局部重绘与换品。',
+        'pitfalls': '定机位必须显式写 fixed/unmoving 防漂移；2.2 本地需写 layered composition 拉纵深。',
+    },
+    'runway': {
+        'kind': 'video', 'status': 'active', 'local_channel': 'Cloud API (Gen-4.5 / Aleph / Act-Two)',
+        'supported_modes': ['t2v', 'r2v', 'i2v', 'v2v_relight_swap', 'mocap_act_two'],
+        'strengths': 'Gen-4.5 电影级物理惯性与 HDR/ACEScg；Aleph 原位视频对象替换/重打光/去路人；Act-Two 精细表演迁移。',
+        'pitfalls': '官方不建议写 Negative Prompt，必须全正向运动描述。',
+    },
+    'hailuo': {
+        'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (Hailuo 2.3 / H3 / H3-Max)',
+        'supported_modes': ['t2v', 'r2v', 'i2v_start_end', 'multi_shot'],
+        'strengths': '微表情表演细腻、高性价比快速试作、多画风（水墨/CG/动漫）适应性强；H3 支持多参（<=12 项）与显式 J/L-cut。',
+        'pitfalls': '须用官方三段式并结尾声明“非叙事性音乐：N/A”；首尾帧 2 图不自动切镜。',
+    },
+    'happywan': {
+        'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (HappyWan / HappyWan-Prime)',
+        'supported_modes': ['t2v', 'r2v_reference', 'i2v'],
+        'strengths': '原生 21:9/16:9 1080P@24fps、支持多图全能参考（<=6张）与自然同期声对白，适合 15s×2 并行商业大片与短剧原声镜。',
+        'pitfalls': '21:9 手持道具近景必须显式写中景构图与头顶 headroom，防裁额头；人物用独立单张定妆图。',
+    },
+    'vidu': {
+        'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (Vidu Q2 / Q3 Pro / Q4 Preview)',
+        'supported_modes': ['t2v', 'r2v_subject', 'i2v', 'multi_lingual_dialogue'],
+        'strengths': '强主体参考一致性、高张力戏剧表演与微表情、Q4 支持多语种对白及 2K/4K 直出，极适合短剧与剧情驱动镜。',
+        'pitfalls': '多角色同框需先配独立主体参考图与清晰空间朝向，避免表演抢戏。',
+    },
+    'luma': {
+        'kind': 'video', 'status': 'active', 'local_channel': 'Cloud API (Luma Ray 3 / Ray 3.2)',
+        'supported_modes': ['t2v', 'r2v_character', 'i2v_keyframes', 'v2v_modify'],
+        'strengths': '推理驱动视觉自检、Draft 快速构想→HiFi 成片、原生 10/12/16-bit ACES EXR HDR 输出与帧上手绘轨迹标注。',
+        'pitfalls': '避免堆砌负面提示词，优先用自然语言明确物理状态与光线。',
+    },
+    'pixverse': {
+        'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (PixVerse V5.5 / V7)',
+        'supported_modes': ['t2v', 'r2v_music_sync', 'i2v'],
+        'strengths': 'V7 擅长多模态主体还原与运镜贴合音乐节奏，适合 MV、时尚踩点与高动感转场镜头。',
+        'pitfalls': '注意抽检高频切镜边缘伪影，与音乐波形配合使用效果最佳。',
+    },
+    'omnihuman': {
+        'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (OmniHuman 1.5)',
+        'supported_modes': ['r2v_avatar_audio', 'v2v_lipsync'],
+        'strengths': '多模态数字人视频生成，擅长口播、电商带货与音频驱动全身微动作，气口自然。',
+        'pitfalls': '需写明真实皮肤纹理、自然停顿与手持微景别，防过度磨皮产生“AI 塑料感”。',
+    },
+    'sora': {
+        'kind': 'video', 'status': 'discontinued_2026_09', 'local_channel': '已停服（2026-04 停 App / 2026-09 停 API，仅留历史编译器兼容）',
+        'supported_modes': ['legacy_reference_only'],
+        'strengths': '历史物理模拟与摄影指导简报语法基线。',
+        'pitfalls': 'OpenAI 已于 2026 年 9 月下线 Sora 2 API，新项目请直接切换 Veo 3.1 / Seedance 2.5 / Kling 3.0-4.0 / Runway Gen-4.5。',
+    },
+    'nano3': {
+        'kind': 'image', 'status': 'active', 'local_channel': 'Google Flow Web (nano3) & Built-in image-generator',
+        'supported_modes': ['t2i', 'i2i_14refs', 'layer_extract', 'layered_svg', 'upscale_2k_4k'],
+        'strengths': '最多 14 张参考图融图、思考深度控制、原生透明拆层与分层 SVG 输出、迭代极快。',
+        'pitfalls': '复杂密集中文包装小字仍建议走 Seedream 5.5 / Qwen Image 3.0 并 1:1 裁切核字。',
+    },
+    'seedream': {
+        'kind': 'image', 'status': 'active', 'local_channel': 'LibTV (Seedream 4.6 / 5.0 Pro / 5.5)',
+        'supported_modes': ['t2i', 'i2i_edit', 'transparent_bg', 'zh_typography'],
+        'strengths': '商业摄影质感、稳定交互编辑、文生透明背景（5.5）及高中文包装/海报字准。',
+        'pitfalls': '写实棚拍需写明接触影与垂直倒影，避免悬浮感。',
+    },
+    'qwen_image': {
+        'kind': 'image', 'status': 'active', 'local_channel': 'LibTV (Qwen Image 3.0 / Qwen Edit)',
+        'supported_modes': ['t2i', 'i2i_edit', 'complex_typography'],
+        'strengths': '复杂版面设计与中英日多语种文字渲染精度极高，适合化妆品包装瓶身、品牌海报与多字排版母版。',
+        'pitfalls': '复杂文字出图后仍须做 1:1 裁切人工核字再送下游。',
+    },
+    'flux': {
+        'kind': 'image', 'status': 'active', 'local_channel': 'LibTV (Genesis F.3) / ComfyUI FLUX.2',
+        'supported_modes': ['t2i', 'i2i_multi_ref', 'hex_color_control'],
+        'strengths': 'T5-XXL 长句写实理解、多参考图身份/产品一致（FLUX.2 支持多图与精准 Hex 色值）、开源可控生态丰富。',
+        'pitfalls': '官方不支持 Negative Prompt（写 without/no 易反向激活），全改为正向画面描述。',
+    },
+    'midjourney': {
+        'kind': 'image', 'status': 'active', 'local_channel': 'LibTV (Style Image V7 / V8.2 / Niji 8)',
+        'supported_modes': ['t2i', 'oref', 'sref', 'storyboard_grid'],
+        'strengths': '时尚大片、电影美学氛围、--oref/--sref 跨镜锁风格与 Niji 8 高速多格动漫创作。',
+        'pitfalls': '前缀权重高；需写 --style raw 抑制过度 AI 甜腻磨皮；精字包装不作主力。',
+    },
+    'gpt_image': {
+        'kind': 'image', 'status': 'active', 'local_channel': 'OpenAI / LibTV (General Image 3)',
+        'supported_modes': ['t2i', 'i2i_multi_turn', 'opaque_cutout'],
+        'strengths': '复杂空间逻辑推理、多轮一致性修改与精准布局还原。',
+        'pitfalls': '早期 1/1.5 版本仅固定比例，商业宽画幅用新版或转流。',
+    },
+    'wan_vace_oss': {
+        'kind': 'oss_pipeline', 'status': 'active', 'local_channel': 'ComfyUI + WanVideoWrapper / DiffSynth-Studio (Apache-2.0)',
+        'supported_modes': ['v2v_inpaint', 'product_swap', 'relighting', 'flf2v'],
+        'strengths': '开源可自托管视频局部重绘、产品/角色替换、IC-LoRA 重打光与首尾帧过渡（FLF2V）。',
+        'pitfalls': '本机轻薄本禁强跑 14B 权重，走 Colab/云端算力完成后立刻停机。',
+    },
+    'ltx2_oss': {
+        'kind': 'oss_pipeline', 'status': 'active', 'local_channel': 'Lightricks/LTX-2 (ComfyUI)',
+        'supported_modes': ['t2v', 'i2v', 'native_audio_sync', 'depth_pose_control'],
+        'strengths': '开源音画同步原生生成、低延迟快速出样与深度/姿态多模态控制。',
+        'pitfalls': '受模型参数量限制，极限写实皮肤微距仍建议云端商业模型兜底。',
+    },
+    'hunyuan_video_15_oss': {
+        'kind': 'oss_pipeline', 'status': 'active', 'local_channel': 'Tencent HunyuanVideo 1.5 (8.3B Open-Weight)',
+        'supported_modes': ['t2v', 'i2v', 'bilingual_prompt'],
+        'strengths': '8.3B 轻量级 DiT（~14GB 显存可跑）、原生双语理解与平滑相机运镜。',
+        'pitfalls': '消费级显存需开启 offload；复杂多人物交互建议拆单镜。',
+    },
+}
 
 CINEMATIC_CAMERA_MOVES = {
     'static_hold': {
@@ -416,7 +776,7 @@ _SPEED_LABELS = {
 
 
 def list_catalog(category='all'):
-    """Return structured cinematic camera, phase, scale, lens, lighting, film_stock, and model catalogs."""
+    """Return structured cinematic camera, phase, scale, lens, lighting, film_stock, workflows, genres, and model catalogs."""
     cat = str(category or 'all').strip().lower()
     full = {
         'camera': CINEMATIC_CAMERA_MOVES,
@@ -430,13 +790,55 @@ def list_catalog(category='all'):
             'image': list(IMAGE_MODELS),
             'media': list(SUPPORTED_MEDIA),
             'speeds': list(SUPPORTED_SPEEDS),
+            'shot_roles': list(SHOT_ROLES),
         },
+        'workflows': AIGC_WORKFLOW_MODES,
+        'genres': GENRE_WORKFLOW_MATRIX,
+        'model_profiles': MODEL_PROFILES,
     }
     if cat == 'all':
         return {'status': 'passed', 'category': 'all', **full}
     if cat not in full:
         raise ValueError(f'Unknown catalog category: {category!r}; choose from all, {", ".join(full)}')
     return {'status': 'passed', 'category': cat, cat: full[cat]}
+
+
+def recommend_workflow(genre, shot_role=None):
+    """Recommend AIGC workflow mode, generation mix, models, and anti-stiffness guardrails for a genre."""
+    g = str(genre or '').strip().lower()
+    if g not in GENRE_WORKFLOW_MATRIX:
+        raise ValueError(f'Unknown genre {genre!r}; choose from {", ".join(sorted(GENRE_WORKFLOW_MATRIX))}')
+    entry = GENRE_WORKFLOW_MATRIX[g]
+    wf_mode = entry['workflow_mode']
+    wf_info = AIGC_WORKFLOW_MODES[wf_mode]
+    role_advice = None
+    role_norm = None
+    if shot_role is not None and str(shot_role).strip():
+        role_norm = str(shot_role).strip().lower()
+        if role_norm not in SHOT_ROLES:
+            raise ValueError(f'Unknown shot_role {shot_role!r}; choose from {", ".join(SHOT_ROLES)}')
+        role_advice = entry.get('shot_role_overrides', {}).get(
+            role_norm,
+            f'Follow {wf_mode} default policy: {wf_info["keyframe_policy"]}',
+        )
+    return {
+        'status': 'passed',
+        'genre': g,
+        'name_zh': entry['name_zh'],
+        'workflow_mode': wf_mode,
+        'workflow_title_zh': wf_info['title_zh'],
+        'workflow_summary': wf_info['summary'],
+        'same_scene_tail_chain': wf_info['same_scene_tail_chain'],
+        'style_profile': entry['style_profile'],
+        'mode_mix': entry['mode_mix'],
+        'recommended_video_models': entry['recommended_video_models'],
+        'recommended_image_models': entry['recommended_image_models'],
+        'keyframe_policy': entry['keyframe_policy'],
+        'anti_stiffness_rules': entry['anti_stiffness_rules'],
+        'post_rescue_tools': entry['post_rescue_tools'],
+        'shot_role': role_norm,
+        'shot_role_advice': role_advice,
+    }
 
 
 def _pick_text(entry, *, lang, medium):
@@ -671,6 +1073,46 @@ def _format_for_model(spec, camera_clause, style_clause, *, lang, medium):
         neg = 'subtitles, cropped forehead, watermark' if lang == 'en' else '字幕，裁切额头，水印'
         return prompt, neg
 
+    if model == 'vidu':
+        audio_cue = '；'.join(x for x in (dialogue, sfx, ambient) if x)
+        segs = [subj_action, env, camera_clause, style_clause]
+        if audio_cue:
+            segs.append(f'Audio: {audio_cue}' if lang == 'en' else f'音画对白：{audio_cue}')
+        prompt = (', '.join(x for x in segs if x) if lang == 'en' else '，'.join(x for x in segs if x))
+        neg = 'subtitles, watermark, background music' if lang == 'en' else '字幕，水印，背景音乐'
+        return prompt, neg
+
+    if model == 'luma':
+        segs = [subj_action, env, camera_clause, style_clause]
+        prompt = ('. '.join(x for x in segs if x) if lang == 'en' else '。'.join(x for x in segs if x))
+        return prompt, ''
+
+    if model == 'pixverse':
+        segs = [subj_action, camera_clause, env, style_clause]
+        if sfx or ambient:
+            segs.append(' / '.join(x for x in (sfx, ambient) if x))
+        prompt = (', '.join(x for x in segs if x) if lang == 'en' else '，'.join(x for x in segs if x))
+        neg = 'subtitles, watermark, flicker' if lang == 'en' else '字幕，水印，闪烁'
+        return prompt, neg
+
+    if model == 'omnihuman':
+        skin_anchor = (
+            'natural skin texture with subtle pores, organic breathing pauses' if lang == 'en'
+            else '真实自然肤质纹理，保留呼吸气口与自然微动作'
+        )
+        segs = [subj_action, skin_anchor, env, camera_clause, style_clause]
+        if dialogue:
+            segs.append(f'Speech: "{dialogue}"' if lang == 'en' else f'口播台词：「{dialogue}」')
+        prompt = (', '.join(x for x in segs if x) if lang == 'en' else '，'.join(x for x in segs if x))
+        neg = 'plastic airbrushed skin, subtitles, watermark' if lang == 'en' else '塑料磨皮感，字幕，水印'
+        return prompt, neg
+
+    if model == 'qwen_image':
+        segs = [subj_action, env, camera_clause, style_clause]
+        prompt = ('. '.join(x for x in segs if x) if lang == 'en' else '。'.join(x for x in segs if x))
+        neg = 'garbled text, misspelled typography, watermark' if lang == 'en' else '错别字，乱码排版，水印'
+        return prompt, neg
+
     if model == 'flux':
         segs = [x for x in (subj_action, camera_clause, env, style_clause) if x]
         prompt = ('. '.join(segs) if lang == 'en' else '。'.join(segs))
@@ -795,6 +1237,7 @@ def compile_shot_prompt(spec):
     return {
         'status': 'failed' if errors else 'passed',
         'model': model,
+        'model_status': MODEL_PROFILES.get(model, {}).get('status', 'active'),
         'medium': medium,
         'lang': lang,
         'is_video': is_video,
@@ -814,8 +1257,8 @@ def compile_shot_prompt(spec):
     }
 
 
-def compile_storyboard(shots, cast_bible=None, defaults=None):
-    """Compile a storyboard shot list and run cast-bible + blocking + prompt validation."""
+def compile_storyboard(shots, cast_bible=None, defaults=None, *, workflow_mode=None, genre=None):
+    """Compile a storyboard shot list and run workflow-aware cast-bible + blocking + prompt validation."""
     if not isinstance(shots, list):
         raise ValueError('shots must be a list of shot objects')
     base = dict(defaults or {})
@@ -842,10 +1285,13 @@ def compile_storyboard(shots, cast_bible=None, defaults=None):
         cast_bible or {},
         board_shots,
         valid_camera_moves=CINEMATIC_CAMERA_MOVES,
+        workflow_mode=workflow_mode,
+        genre=genre,
     )
     merged_warnings = list(dict.fromkeys(all_warnings + list(board_res['warnings'])))
     return {
         'status': board_res['status'],
+        'workflow_mode': board_res.get('workflow_mode'),
         'shots': compiled_shots,
         'cast_blocking': board_res,
         'errors': list(board_res['errors']),
@@ -876,6 +1322,10 @@ def cmd_list(args):
     return list_catalog(getattr(args, 'category', 'all'))
 
 
+def cmd_route(args):
+    return recommend_workflow(args.genre, shot_role=getattr(args, 'shot_role', None))
+
+
 def cmd_compile(args):
     defaults = {
         k: getattr(args, k)
@@ -893,8 +1343,10 @@ def cmd_compile(args):
     if getattr(args, 'shots', None):
         payload = editor.read_json(args.shots)
         shots_list = payload.get('shots', payload) if isinstance(payload, dict) else payload
+        wf_mode = getattr(args, 'workflow_mode', None) or (payload.get('workflow_mode') if isinstance(payload, dict) else None)
+        genre = getattr(args, 'genre', None) or (payload.get('genre') if isinstance(payload, dict) else None)
         bible = editor.read_json(args.cast_bible) if getattr(args, 'cast_bible', None) else {}
-        result = compile_storyboard(shots_list, cast_bible=bible, defaults=defaults)
+        result = compile_storyboard(shots_list, cast_bible=bible, defaults=defaults, workflow_mode=wf_mode, genre=genre)
     else:
         result = compile_shot_prompt(defaults)
 
@@ -927,8 +1379,10 @@ def cmd_lint(args):
         bible = editor.read_json(args.cast_bible) if getattr(args, 'cast_bible', None) else {}
         shots_payload = editor.read_json(args.shots) if getattr(args, 'shots', None) else []
         shots_list = shots_payload.get('shots', shots_payload) if isinstance(shots_payload, dict) else shots_payload
+        wf_mode = getattr(args, 'workflow_mode', None) or (shots_payload.get('workflow_mode') if isinstance(shots_payload, dict) else None)
+        genre = getattr(args, 'genre', None) or (shots_payload.get('genre') if isinstance(shots_payload, dict) else None)
         board_res = prompt_guard.validate_cast_and_blocking(
-            bible, shots_list, valid_camera_moves=CINEMATIC_CAMERA_MOVES,
+            bible, shots_list, valid_camera_moves=CINEMATIC_CAMERA_MOVES, workflow_mode=wf_mode, genre=genre,
         )
     if not prompt_text and board_res is None:
         raise ValueError('Provide --prompt or --shots/--cast-bible to lint')
@@ -945,11 +1399,23 @@ def cmd_lint(args):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
+
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
 
-    p_list = sub.add_parser('list', help='List cinematic camera moves, phases, scales, lenses, lighting, film stocks, and models')
-    p_list.add_argument('--category', choices=('all', 'camera', 'phase', 'scale', 'lens', 'lighting', 'film_stock', 'models'), default='all')
+    p_list = sub.add_parser('list', help='List camera moves, phases, scales, lenses, lighting, film stocks, models, workflows, and genres')
+    p_list.add_argument(
+        '--category',
+        choices=('all', 'camera', 'phase', 'scale', 'lens', 'lighting', 'film_stock', 'models', 'workflows', 'genres', 'model_profiles'),
+        default='all',
+    )
+
+    p_route = sub.add_parser('route', help='Recommend AIGC workflow mode, T2V/R2V/I2V mix, models, and anti-stiffness rules by genre')
+    p_route.add_argument('--genre', required=True, choices=tuple(GENRE_WORKFLOW_MATRIX))
+    p_route.add_argument('--shot-role', choices=SHOT_ROLES)
 
     p_cmp = sub.add_parser('compile', help='Compile a single shot or storyboard shots.json into model-native prompts')
     p_cmp.add_argument('--model', choices=SUPPORTED_MODELS, default='veo')
@@ -979,6 +1445,8 @@ def main():
     p_cmp.add_argument('--style-notes')
     p_cmp.add_argument('--shots', help='Optional shots JSON path for batch storyboard compilation')
     p_cmp.add_argument('--cast-bible', help='Optional cast-bible.json path for batch validation')
+    p_cmp.add_argument('--workflow-mode', choices=prompt_guard.WORKFLOW_MODES)
+    p_cmp.add_argument('--genre', choices=tuple(GENRE_WORKFLOW_MATRIX))
     p_cmp.add_argument('--out', help='Optional new JSON output path')
 
     p_lint = sub.add_parser('lint', help='Lint prompt hygiene, camera conflicts, medium leakage, model rules, and storyboard blocking')
@@ -993,10 +1461,12 @@ def main():
     p_lint.add_argument('--ref', action='append', default=[])
     p_lint.add_argument('--cast-bible')
     p_lint.add_argument('--shots')
+    p_lint.add_argument('--workflow-mode', choices=prompt_guard.WORKFLOW_MODES)
+    p_lint.add_argument('--genre', choices=tuple(GENRE_WORKFLOW_MATRIX))
 
     args = parser.parse_args()
     try:
-        dispatch = {'list': cmd_list, 'compile': cmd_compile, 'lint': cmd_lint}
+        dispatch = {'list': cmd_list, 'route': cmd_route, 'compile': cmd_compile, 'lint': cmd_lint}
         result = dispatch[args.command](args)
         editor.emit(result)
         return 2 if isinstance(result, dict) and result.get('status') == 'failed' else 0

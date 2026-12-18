@@ -2,6 +2,22 @@
 """Prompt-hygiene linter, cast-bible coverage check, and spatial/lighting continuity validator."""
 import re
 
+WORKFLOW_MODES = ('motion_first', 'hybrid_precision', 'continuity_first', 'performance_driven')
+GENRE_TO_WORKFLOW_MODE = {
+    'beauty_cosmetics': 'motion_first',
+    'food_beverage': 'motion_first',
+    'automotive_brand': 'motion_first',
+    'hardware_3c': 'hybrid_precision',
+    'fashion_luxury': 'hybrid_precision',
+    'corporate_promo': 'hybrid_precision',
+    'short_drama': 'continuity_first',
+    'ai_comic_drama': 'continuity_first',
+    'ecommerce_ugc': 'performance_driven',
+    'explainer_mv_trailer': 'performance_driven',
+}
+_HERO_LOCK_ROLES = frozenset({'hero_packshot', 'endcard', 'text_closeup', 'transition_bridge', 'bridge'})
+_SENSORY_FREE_ROLES = frozenset({'sensory_broll', 'fluid_macro', 'atmosphere', 'ambient_broll'})
+
 CAMERA_MOVE_IDS = frozenset({
     'static_hold',
     'dolly_in',
@@ -90,6 +106,11 @@ _PINK_ELEPHANT_RE = re.compile(
     r'(?:人脸|人手|人类|肉色|黑夜|圆盔|铁盔|马甲|熟蟹|红壳|麻将|播放键|水印|字幕|'
     r'human|face|faces|fingers|hand|helmet|night|moon|vest|text|watermark)',
     re.IGNORECASE,
+)
+_INLINE_NOT_BAN_RE = re.compile(r'(?<![A-Za-z])NOT\s+[A-Za-z][A-Za-z0-9_-]*')
+_NEG_BLOCK_LEAK_RE = re.compile(r'(?:^|\n)\s*NEG\s*:')
+_SKILL_PLACEHOLDER_RE = re.compile(
+    r'(\[\+[^\]\n]{2,80}\]|NEG\s*:\s*\[[^\]\n]{2,80}\]|\{\{(?!Node\s|Image\s)[^}\n]*[\u4e00-\u9fff][^}\n]*\}\})'
 )
 
 # Attribute-bleeding risk: >=3 distinct subject roles stuffed into one unanchored flat prompt (ml-postech/ALE)
@@ -206,11 +227,28 @@ def lint_pink_elephant(prompt):
         return []
     concrete_bans = _PINK_ELEPHANT_RE.findall(text)
     neg_count = len(_NEG_CLAUSE_RE.findall(text))
-    if concrete_bans or neg_count >= 3:
+    inline_not_count = len(_INLINE_NOT_BAN_RE.findall(text))
+    has_neg_block = bool(_NEG_BLOCK_LEAK_RE.search(text))
+    if concrete_bans or inline_not_count >= 2 or (neg_count + inline_not_count) >= 3 or has_neg_block:
         return [(
             'Pink-elephant prompt pollution warning: placing explicit negative bans in a single positive prompt '
-            '(e.g. "严禁人脸/不要黑夜/no helmet") still activates those visual concepts; rewrite as affirmative visual '
+            '(e.g. "严禁人脸/不要黑夜/no helmet/NOT .../NEG:") still activates those visual concepts; rewrite as affirmative visual '
             'carriers (e.g. 扁宽青灰蟹壳+双黑眼柄, 晴朗日光, 光洁无字画面) and anchor with isolated reference images.'
+        )]
+    return []
+
+
+def lint_skill_template_residue(prompt):
+    """Detect unexpanded Skill-template placeholders, pasted NEG blocks, or untranslated Chinese node tags."""
+    text = str(prompt or '').strip()
+    if not text:
+        return []
+    matches = _SKILL_PLACEHOLDER_RE.findall(text)
+    has_neg_block = bool(_NEG_BLOCK_LEAK_RE.search(text))
+    if matches or has_neg_block:
+        return [(
+            'Skill-template residue warning: expand shared micro-control blocks, strip pasted NEG: blocks and '
+            'unbound template placeholders (e.g. [+...], {{中文节点}}), and verify no private Skill IP defaults leaked in.'
         )]
     return []
 
@@ -279,7 +317,8 @@ def lint_camera_motion_prompt(prompt, *, model=None, is_video=False, strict_came
     warnings = []
     norm_model = str(model or '').strip().lower()
     video_mode = bool(is_video or norm_model in (
-        'veo', 'veo-lite', 'veo3', 'veo31', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan', 'omni-1.2',
+        'veo', 'veo-lite', 'veo3', 'veo31', 'seedance', 'sora', 'kling', 'wan',
+        'runway', 'hailuo', 'happywan', 'omni-1.2', 'vidu', 'luma', 'pixverse', 'omnihuman',
     ))
     if video_mode and not _MULTI_SHOT_MARKER_RE.search(text):
         axes = [axis for axis, pat in _CAMERA_AXIS_PATTERNS.items() if pat.search(text)]
@@ -364,9 +403,11 @@ def lint_physics_and_model_rules(prompt, *, model=None, duration=None, aspect=No
                 f'exceeds {dur:g}s lip-sync budget (<= {max_cjk} zh chars / {max_words} en words).'
             )
 
-    if norm_model in ('flux', 'runway') and _MODEL_NEG_RE.search(text):
+    if norm_model in ('flux', 'runway', 'luma') and (
+        _MODEL_NEG_RE.search(text) or _INLINE_NOT_BAN_RE.search(text) or _NEG_BLOCK_LEAK_RE.search(text)
+    ):
         warnings.append(
-            f'Model negative-prompt warning: {norm_model} discourages/ignores negative clauses (--no/without/严禁/不要); '
+            f'Model negative-prompt warning: {norm_model} discourages/ignores negative clauses (--no/without/严禁/不要/NOT/NEG:); '
             'rewrite as direct affirmative visual descriptions.'
         )
 
@@ -404,6 +445,7 @@ def lint_prompt(
     warnings = []
     warnings.extend(lint_costume_period(prompt, refs))
     warnings.extend(lint_pink_elephant(prompt))
+    warnings.extend(lint_skill_template_residue(prompt))
     warnings.extend(lint_attribute_bleeding(prompt, refs))
     warnings.extend(lint_crowd_and_motion(prompt, refs))
     warnings.extend(lint_vague_buzzwords(prompt))
@@ -420,12 +462,38 @@ def lint_prompt(
     return warnings
 
 
-def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None):
-    """Validate episodic cast reference coverage, same-scene tail-frame chaining, and spatial blocking."""
+def _resolve_workflow_mode(bible, *, workflow_mode=None, genre=None):
+    """Resolve effective AIGC workflow mode from explicit mode, genre, or cast_bible metadata."""
+    if workflow_mode is not None and str(workflow_mode).strip():
+        mode = str(workflow_mode).strip().lower()
+        if mode not in WORKFLOW_MODES:
+            raise ValueError(f'Unknown workflow_mode {workflow_mode!r}; choose from {", ".join(WORKFLOW_MODES)}')
+        return mode
+    if genre is not None and str(genre).strip():
+        g = str(genre).strip().lower()
+        if g not in GENRE_TO_WORKFLOW_MODE:
+            raise ValueError(f'Unknown genre {genre!r}; choose from {", ".join(sorted(GENRE_TO_WORKFLOW_MODE))}')
+        return GENRE_TO_WORKFLOW_MODE[g]
+    bible_mode = str(bible.get('workflow_mode') or '').strip().lower()
+    if bible_mode:
+        if bible_mode not in WORKFLOW_MODES:
+            raise ValueError(f'Unknown cast_bible workflow_mode {bible_mode!r}; choose from {", ".join(WORKFLOW_MODES)}')
+        return bible_mode
+    bible_genre = str(bible.get('genre') or '').strip().lower()
+    if bible_genre:
+        if bible_genre not in GENRE_TO_WORKFLOW_MODE:
+            raise ValueError(f'Unknown cast_bible genre {bible_genre!r}; choose from {", ".join(sorted(GENRE_TO_WORKFLOW_MODE))}')
+        return GENRE_TO_WORKFLOW_MODE[bible_genre]
+    return 'continuity_first'
+
+
+def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None, workflow_mode=None, genre=None):
+    """Validate episodic cast reference coverage, workflow-aware keyframe policy, and spatial blocking."""
     errors = []
     warnings = []
     bible = dict(cast_bible or {})
     shot_list = list(shots or [])
+    effective_mode = _resolve_workflow_mode(bible, workflow_mode=workflow_mode, genre=genre)
     chars = {c.get('id'): c for c in (bible.get('characters') or []) if isinstance(c, dict) and c.get('id')}
     is_period = bool(_PERIOD_ERA_RE.search(str(bible.get('era') or '')))
     allowed_moves = frozenset(valid_camera_moves) if valid_camera_moves is not None else CAMERA_MOVE_IDS
@@ -435,6 +503,8 @@ def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None):
             if not str(char.get('period_tailoring') or '').strip():
                 warnings.append(f'Cast character "{cid}" in period series lacks period_tailoring specification.')
 
+    i2v_count = 0
+    non_hero_i2v = 0
     for idx, shot in enumerate(shot_list):
         if not isinstance(shot, dict):
             errors.append(f'shot[{idx}] must be an object')
@@ -451,17 +521,34 @@ def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None):
                     f'{sid}: unknown camera_move "{cmove_norm}"; choose from {", ".join(sorted(allowed_moves))}'
                 )
 
+        # 0b. Track keyframe lock usage for commercial/motion-first anti-stiffness checks
+        uses_i2v = bool(
+            shot.get('initial_frame')
+            or shot.get('start_frame_from')
+            or str(shot.get('generation_mode') or '').strip().lower() == 'i2v'
+        )
+        role = str(shot.get('shot_role') or '').strip().lower()
+        if effective_mode in ('motion_first', 'hybrid_precision') and uses_i2v:
+            i2v_count += 1
+            if role in _SENSORY_FREE_ROLES:
+                warnings.append(
+                    f'{sid}: Stiff I2V risk on sensory/fluid shot ({role}); omit keyframe lock and use T2V or '
+                    'loose style R2V to preserve fluid physics and dynamic camera motion.'
+                )
+            if role not in _HERO_LOCK_ROLES:
+                non_hero_i2v += 1
+
         # 1. Cast & crowd reference coverage
         for cid in (shot.get('cast') or []):
             if cid not in chars:
                 errors.append(f'{sid}: cast member "{cid}" is missing from cast_bible.characters')
                 continue
             char = chars[cid]
-            role = str(char.get('role') or 'supporting').lower()
+            char_role = str(char.get('role') or 'supporting').lower()
             ref_path = str(char.get('ref_path') or '').strip()
-            if role in ('lead', 'supporting', 'crowd') and not ref_path:
+            if char_role in ('lead', 'supporting', 'crowd') and not ref_path:
                 errors.append(
-                    f'{sid}: missing dedicated ref image (ref_path) for {role} "{cid}"; '
+                    f'{sid}: missing dedicated ref image (ref_path) for {char_role} "{cid}"; '
                     'never rely on text prompts alone for supporting or crowd appearance.'
                 )
             elif ref_path and ref_path not in shot_refs:
@@ -480,11 +567,12 @@ def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None):
                         f'{sid}: Same-scene lighting shock in scene "{cur_scene}" '
                         f'({prev_light} -> {cur_light}); split scenes or match lighting.'
                     )
-                if not shot.get('start_frame_from') and not shot.get('tail_chain'):
-                    errors.append(
-                        f'{sid}: Same-scene continuation in "{cur_scene}" must chain from previous shot tail frame '
-                        '(set start_frame_from or tail_chain=true).'
-                    )
+                if effective_mode == 'continuity_first' and not shot.get('montage'):
+                    if not shot.get('start_frame_from') and not shot.get('tail_chain'):
+                        errors.append(
+                            f'{sid}: Same-scene continuation in "{cur_scene}" must chain from previous shot tail frame '
+                            '(set start_frame_from or tail_chain=true).'
+                        )
                 prev_axis = str(prev.get('camera_axis') or '').strip().lower()
                 cur_axis = str(shot.get('camera_axis') or '').strip().lower()
                 bridge = str(shot.get('axis_bridge') or '').strip().lower()
@@ -521,8 +609,17 @@ def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None):
             ):
                 warnings.append(f'{sid}: {w}')
 
+    if effective_mode in ('motion_first', 'hybrid_precision') and shot_list:
+        if non_hero_i2v >= 2 or (len(shot_list) >= 3 and (i2v_count / len(shot_list)) > 0.4):
+            warnings.append(
+                'Stiff I2V overlock warning: commercial/product promos should not lock every shot with storyboard keyframes; '
+                'use T2V for sensory/fluid B-roll and asset-only R2V (--ref / Ingredients / intent="reference") for product/model motion, '
+                'reserving I2V/3D strictly for hero packshots or dense-text closeups.'
+            )
+
     return {
         'status': 'failed' if errors else 'passed',
+        'workflow_mode': effective_mode,
         'errors': errors,
         'warnings': warnings,
         'characters_checked': len(chars),

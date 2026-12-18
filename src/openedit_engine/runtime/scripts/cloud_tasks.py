@@ -159,6 +159,20 @@ CLOUD_TASK_CATALOG = {
         'non_commercial_models': (),
         'cache_tier': 'drive_lazy',
     },
+    'blooper-qc': {
+        'cap_key': 'blooper_qc',
+        'default_model': 'Qwen/Qwen3-VL-8B-Instruct',
+        'default_physics_model': 'TIGER-Lab/VideoScore2',
+        'default_detector_model': 'IDEA-Research/grounding-dino-base',
+        'license': 'Apache-2.0 / MIT',
+        'commercial_safe': True,
+        'out_of_box': True,
+        'min_vram_gb': 12,
+        'verified_key': 'blooper_qc',
+        'requires_input': True,
+        'non_commercial_models': ('insightface', 'buffalo_l', 'visionreward', 'zai-org/visionreward-video'),
+        'cache_tier': 'drive_lazy',
+    },
 }
 
 PINNED_CLOUD_REPOS = {
@@ -208,6 +222,61 @@ _SR_ALLOWED_MODELS = {
     'realesrgan_x4', 'realesrgan_x2', 'realesrgan_general_x4v3', 'anime_6b', 'anime_video',
 }
 
+_GATED_NON_OOB_TOKENS = ('busterx', 'flux.1-dev', 'meta-llama', 'llama-3')
+
+_BLOOPER_PHYSICS_ALIASES = {
+    'videoscore2': 'TIGER-Lab/VideoScore2',
+    'vs2': 'TIGER-Lab/VideoScore2',
+}
+
+_BLOOPER_DETECTOR_ALIASES = {
+    'grounding-dino-base': 'IDEA-Research/grounding-dino-base',
+    'gdino-base': 'IDEA-Research/grounding-dino-base',
+    'grounding-dino-tiny': 'IDEA-Research/grounding-dino-tiny',
+    'gdino-tiny': 'IDEA-Research/grounding-dino-tiny',
+}
+
+_BLOOPER_ALLOWED_STAGES = ('physics', 'face', 'objects', 'continuity')
+
+_BLOOPER_ALLOWED_MODES = ('auto', 'raw_clip', 'continuity_drama', 'commercial_montage')
+
+_BLOOPER_FORBIDDEN_PRESETS = {
+    'general': (),
+    'ancient_china': (
+        'wristwatch', 'smartphone', 'eyeglasses', 'streetlamp', 'power line',
+        'air conditioner', 'modern car', 'traffic sign', 'plastic bottle', 'microphone', 'camera crew',
+    ),
+    'historical': (
+        'wristwatch', 'smartphone', 'streetlamp', 'power line',
+        'air conditioner', 'modern car', 'plastic bottle', 'microphone', 'camera crew',
+    ),
+    'period_1980s': (
+        'smartphone', 'tablet', 'flat screen tv', 'modern suv', 'led billboard',
+        'airpods', 'microphone', 'camera crew',
+    ),
+    'studio_clean': (
+        'boom microphone', 'light stand', 'tripod', 'camera crew', 'green screen edge', 'watermark',
+    ),
+}
+
+
+def parse_videoscore2_scores(raw_text):
+    """Extract (visual_quality, text_alignment, physical_consistency) integers 1..5 from VideoScore2 output."""
+    text = str(raw_text or '')
+    tail = text.rsplit('</think>', 1)[-1] if '</think>' in text else text
+    patterns = (
+        r'visual\s+quality[^0-9\n]{0,72}?([1-5])(?:\s*/\s*5)?\b',
+        r'text[- ]to[- ]video\s+alignment[^0-9\n]{0,72}?([1-5])(?:\s*/\s*5)?\b',
+        r'physical(?:/common[- ]?sense)?\s+consistency[^0-9\n]{0,72}?([1-5])(?:\s*/\s*5)?\b',
+    )
+    scores = []
+    for pat in patterns:
+        m = re.search(pat, tail, re.IGNORECASE)
+        if m is None and tail is not text:
+            m = re.search(pat, text, re.IGNORECASE)
+        scores.append(int(m.group(1)) if m else None)
+    return tuple(scores)
+
 
 def validate_task_spec(raw_spec, *, idx=0, commercial_only=True, require_inputs=True):
     """Normalize and validate one cloud task specification, enforcing license and parameter guards."""
@@ -228,20 +297,148 @@ def validate_task_spec(raw_spec, *, idx=0, commercial_only=True, require_inputs=
         model = _VACE_MODEL_ALIASES.get(model.lower(), model)
     elif task == 'vlm-review':
         model = _VLM_MODEL_ALIASES.get(model.lower(), model)
+    elif task == 'blooper-qc':
+        raw_vlm = str(params.get('vlm_model') or raw_spec.get('model') or params.get('model') or meta['default_model']).strip()
+        model = _VLM_MODEL_ALIASES.get(raw_vlm.lower(), raw_vlm)
+        params['vlm_model'] = model
+        raw_phy = str(params.get('physics_model') or meta['default_physics_model']).strip()
+        params['physics_model'] = _BLOOPER_PHYSICS_ALIASES.get(raw_phy.lower(), raw_phy)
+        raw_det = str(params.get('detector_model') or meta['default_detector_model']).strip()
+        params['detector_model'] = _BLOOPER_DETECTOR_ALIASES.get(raw_det.lower(), raw_det)
     if task == 'sr-upscale' and model not in _SR_ALLOWED_MODELS and not (
         model.lower().startswith('seedvr2_') and model.lower().endswith('.safetensors')
     ):
         raise ValueError(f'Unsupported sr-upscale model {model!r}; choose from {sorted(_SR_ALLOWED_MODELS)}')
 
+    _model_candidates = [model]
+    for _mk in ('vlm_model', 'physics_model', 'detector_model'):
+        _mv = params.get(_mk)
+        if isinstance(_mv, str) and _mv.strip():
+            _model_candidates.append(_mv.strip())
+    for _cand in _model_candidates:
+        if any(tok in _cand.lower() for tok in _GATED_NON_OOB_TOKENS):
+            raise ValueError(
+                f'Task {task} with model {_cand!r} is blocked: gated or non-out-of-the-box models '
+                '(requiring manual approval or mandatory HF_TOKEN) are disallowed.'
+            )
+
     non_comm = {m.lower() for m in meta.get('non_commercial_models') or ()}
-    is_non_comm_model = (model.lower() in non_comm) or any(
-        tok in model.lower() for tok in ('by-nc', 'matanyone', 'roformer', 'moge', 'propainter', 'diffueraser')
+    _non_comm_tokens = (
+        'by-nc', 'matanyone', 'roformer', 'moge', 'propainter', 'diffueraser',
+        'insightface', 'buffalo_l', 'visionreward',
+    )
+    is_non_comm_model = any(
+        (c.lower() in non_comm) or any(tok in c.lower() for tok in _non_comm_tokens)
+        for c in _model_candidates
     )
     if commercial_only and (not meta['commercial_safe'] or is_non_comm_model):
         raise ValueError(
             f'Task {task} with model {model!r} is blocked by commercial_only license guard '
             '(pass --allow-non-commercial only for non-commercial testing).'
         )
+
+    if task == 'blooper-qc':
+        raw_stages = params.get('stages')
+        if raw_stages is None:
+            stages = list(_BLOOPER_ALLOWED_STAGES)
+        else:
+            if isinstance(raw_stages, str):
+                raw_stages = [s.strip() for s in raw_stages.split(',') if s.strip()]
+            if not isinstance(raw_stages, list) or not raw_stages:
+                raise ValueError(f'Task {task_id!r} (blooper-qc) params.stages must be a non-empty list')
+            stages = []
+            for st in raw_stages:
+                st_norm = str(st).strip().lower()
+                if st_norm not in _BLOOPER_ALLOWED_STAGES:
+                    raise ValueError(f'Task {task_id!r} (blooper-qc) invalid stage {st!r}; choose from {_BLOOPER_ALLOWED_STAGES}')
+                if st_norm not in stages:
+                    stages.append(st_norm)
+        params['stages'] = stages
+
+        preset = str(params.get('preset') or 'general').strip().lower()
+        if preset not in _BLOOPER_FORBIDDEN_PRESETS:
+            raise ValueError(f'Task {task_id!r} (blooper-qc) invalid preset {preset!r}; choose from {tuple(_BLOOPER_FORBIDDEN_PRESETS)}')
+        params['preset'] = preset
+
+        custom_objs = params.get('forbidden_objects')
+        if custom_objs is None:
+            custom_list = []
+        elif isinstance(custom_objs, str):
+            custom_list = [x.strip() for x in custom_objs.split(',') if x.strip()]
+        elif isinstance(custom_objs, list) and all(isinstance(x, str) and x.strip() for x in custom_objs):
+            custom_list = [x.strip() for x in custom_objs]
+        else:
+            raise ValueError(f'Task {task_id!r} (blooper-qc) params.forbidden_objects must be a list of strings')
+
+        resolved_objs = []
+        seen_objs = set()
+        for obj in (*_BLOOPER_FORBIDDEN_PRESETS[preset], *custom_list):
+            low = obj.lower()
+            if low not in seen_objs:
+                seen_objs.add(low)
+                resolved_objs.append(obj)
+        params['resolved_forbidden_objects'] = resolved_objs
+
+        for list_key in ('reference_names', 'shot_prompts'):
+            if list_key in params and params[list_key] is not None:
+                lv = params[list_key]
+                if isinstance(lv, str):
+                    lv = [lv]
+                if not isinstance(lv, list) or not all(isinstance(x, str) for x in lv):
+                    raise ValueError(f'Task {task_id!r} (blooper-qc) params.{list_key} must be a list of strings')
+                params[list_key] = [x.strip() for x in lv]
+
+        _num_bounds = {
+            'scene_threshold': (0.05, 0.95),
+            'min_shot_sec': (0.2, 30.0),
+            'max_shots': (1, 32),
+            'physics_threshold': (1.0, 5.0),
+            'face_threshold': (0.05, 0.99),
+            'box_threshold': (0.05, 0.95),
+            'text_threshold': (0.05, 0.95),
+        }
+        for nk, (lo, hi) in _num_bounds.items():
+            if nk in params and params[nk] is not None:
+                try:
+                    val = int(params[nk]) if nk == 'max_shots' else float(params[nk])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f'Task {task_id!r} (blooper-qc) params.{nk} must be numeric') from exc
+                if not (lo <= val <= hi):
+                    raise ValueError(f'Task {task_id!r} (blooper-qc) params.{nk}={val} out of range [{lo}, {hi}]')
+                params[nk] = val
+
+        mode = str(params.get('mode') or 'auto').strip().lower()
+        if mode not in _BLOOPER_ALLOWED_MODES:
+            raise ValueError(f'Task {task_id!r} (blooper-qc) invalid mode {mode!r}; choose from {_BLOOPER_ALLOWED_MODES}')
+        params['mode'] = mode
+
+        single_shot = bool(params.get('single_shot', False)) or (mode == 'raw_clip')
+        params['single_shot'] = single_shot
+
+        raw_cuts = params.get('cut_times')
+        if raw_cuts is None:
+            cut_times = []
+        else:
+            if isinstance(raw_cuts, str):
+                raw_cuts = [c.strip() for c in raw_cuts.split(',') if c.strip()]
+            if not isinstance(raw_cuts, list):
+                raise ValueError(f'Task {task_id!r} (blooper-qc) params.cut_times must be a list of positive seconds')
+            parsed_cuts = []
+            for ct in raw_cuts:
+                if isinstance(ct, bool):
+                    raise ValueError(f'Task {task_id!r} (blooper-qc) params.cut_times entries must be numeric')
+                try:
+                    ct_val = float(ct)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f'Task {task_id!r} (blooper-qc) params.cut_times entry {ct!r} must be numeric') from exc
+                if ct_val <= 0.0:
+                    raise ValueError(f'Task {task_id!r} (blooper-qc) params.cut_times entry {ct_val} must be > 0')
+                parsed_cuts.append(round(ct_val, 3))
+            cut_times = sorted(set(parsed_cuts))
+        params['cut_times'] = cut_times
+
+        if single_shot and cut_times:
+            raise ValueError(f'Task {task_id!r} (blooper-qc) params.single_shot cannot be combined with non-empty params.cut_times')
 
     input_path = raw_spec.get('input')
     input_from_task = raw_spec.get('input_from_task')
@@ -3593,6 +3790,821 @@ def _run_vlm_review(item, in_file, out_dir):
         outs.append('contact_sheet.jpg')
     return {'model_id': model_id, 'quantized_4bit': use_4bit, 'frames_sampled': len(frames), 'cache': cache_meta, 'outputs': outs}
 
+def _run_blooper_qc(item, in_file, out_dir):
+    import re
+    params = item.get('params') or {}
+    stages = list(params.get('stages') or ('physics', 'face', 'objects', 'continuity'))
+    vlm_model = str(params.get('vlm_model') or item.get('model') or 'Qwen/Qwen3-VL-8B-Instruct').strip()
+    physics_model = str(params.get('physics_model') or 'TIGER-Lab/VideoScore2').strip()
+    detector_model = str(params.get('detector_model') or 'IDEA-Research/grounding-dino-base').strip()
+    preset = str(params.get('preset') or 'general').strip().lower()
+    forbidden_objects = [str(x).strip() for x in (params.get('resolved_forbidden_objects') or params.get('forbidden_objects') or ()) if str(x).strip()]
+    shot_prompts = [str(x).strip() for x in (params.get('shot_prompts') or ()) if str(x).strip()]
+    global_prompt = str(params.get('prompt') or '').strip()
+    ref_names = [str(x).strip() for x in (params.get('reference_names') or ()) if str(x).strip()]
+
+    scene_threshold = float(params.get('scene_threshold') if params.get('scene_threshold') is not None else 0.22)
+    min_shot_sec = float(params.get('min_shot_sec') if params.get('min_shot_sec') is not None else 0.6)
+    max_shots = max(1, min(32, int(params.get('max_shots') or 12)))
+    physics_threshold = float(params.get('physics_threshold') if params.get('physics_threshold') is not None else 2.5)
+    face_threshold = float(params.get('face_threshold') if params.get('face_threshold') is not None else 0.363)
+    box_threshold = float(params.get('box_threshold') if params.get('box_threshold') is not None else 0.35)
+    text_threshold = float(params.get('text_threshold') if params.get('text_threshold') is not None else 0.25)
+    mode = str(params.get('mode') or 'auto').strip().lower()
+    single_shot = bool(params.get('single_shot', False)) or (mode == 'raw_clip')
+    explicit_cuts = [float(x) for x in (params.get('cut_times') or ()) if float(x) > 0]
+
+    _pip_install('transformers>=4.57.0,<4.58.0', 'accelerate', 'qwen-vl-utils>=0.0.14', 'pillow', 'opencv-python-headless')
+    if vram_gb < 20.0:
+        print('[openedit-cloud] upgrading bitsandbytes for 4-bit NF4 blooper-qc inference...', flush=True)
+        _pip_install('-U', 'bitsandbytes>=0.45.0')
+
+    import cv2
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from huggingface_hub import hf_hub_download, snapshot_download
+
+    qc_tmp = out_dir / '_blooper_tmp'
+    shutil.rmtree(qc_tmp, ignore_errors=True)
+    shots_dir = qc_tmp / 'shots'
+    crops_dir = qc_tmp / 'crops'
+    vlm_ev_dir = qc_tmp / 'vlm_evidence'
+    shots_dir.mkdir(parents=True, exist_ok=True)
+    crops_dir.mkdir(parents=True, exist_ok=True)
+    vlm_ev_dir.mkdir(parents=True, exist_ok=True)
+
+    is_img = in_file.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp', '.bmp')
+    dur = 0.0
+    src_w, src_h, src_fps = 0, 0, 30.0
+    shots = []
+    cut_source = 'single_image'
+    if is_img:
+        with Image.open(in_file) as im:
+            im_rgb = im.convert('RGB')
+            src_w, src_h = im_rgb.size
+            p_shot = shots_dir / 'shot_001_mid.jpg'
+            im_rgb.save(p_shot, quality=95)
+        shots.append({
+            'shot_idx': 1, 'start_s': 0.0, 'end_s': 0.0, 'duration_s': 0.0,
+            'frames': {'mid': p_shot},
+        })
+    else:
+        src_w, src_h, src_fps = _probe_fps_and_dims(in_file)
+        pr = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', str(in_file)], capture_output=True, text=True)
+        try:
+            dur = max(0.5, float((pr.stdout or '2.0').strip()))
+        except ValueError:
+            dur = 2.0
+
+        if single_shot:
+            cuts = []
+            cut_source = 'single_shot'
+        elif explicit_cuts:
+            cuts = sorted({round(ct, 3) for ct in explicit_cuts if 0.05 < ct < (dur - 0.05)})
+            cut_source = 'explicit_cut_times'
+        else:
+            cut_source = 'scene_detect'
+            sc_proc = subprocess.run([
+                'ffmpeg', '-hide_banner', '-loglevel', 'info', '-i', str(in_file),
+                '-vf', f"select='gt(scene,{scene_threshold:.3f})',showinfo",
+                '-f', 'null', '-',
+            ], capture_output=True, text=True)
+            raw_cuts = [float(m.group(1)) for m in re.finditer(r'pts_time:([0-9]+(?:\.[0-9]+)?)', sc_proc.stderr or '')]
+            cuts = []
+            last_t = 0.0
+            for ct in sorted(raw_cuts):
+                if ct >= min_shot_sec and (dur - ct) >= min_shot_sec and (ct - last_t) >= min_shot_sec:
+                    cuts.append(round(ct, 3))
+                    last_t = ct
+        bounds = [0.0] + cuts + [round(dur, 3)]
+        for i in range(len(bounds) - 1):
+            s_t = bounds[i]
+            e_t = bounds[i + 1]
+            d_t = max(0.05, e_t - s_t)
+            s_idx = i + 1
+            t_map = {
+                'start': min(e_t, s_t + min(0.15, d_t * 0.15)),
+                'mid': s_t + d_t * 0.5,
+                'end': max(s_t, e_t - min(0.15, d_t * 0.15)),
+            }
+            f_map = {}
+            for tag, ts in t_map.items():
+                out_jpg = shots_dir / f'shot_{s_idx:03d}_{tag}.jpg'
+                subprocess.run([
+                    'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
+                    '-ss', f'{ts:.3f}', '-i', str(in_file),
+                    '-frames:v', '1', '-vf', "scale='min(1280,iw)':-2:flags=lanczos",
+                    '-q:v', '2', str(out_jpg),
+                ], check=False)
+                if out_jpg.is_file():
+                    f_map[tag] = out_jpg
+            if not f_map:
+                fallback_jpg = shots_dir / f'shot_{s_idx:03d}_mid.jpg'
+                subprocess.run([
+                    'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
+                    '-i', str(in_file), '-frames:v', '1', '-vf', "scale='min(1280,iw)':-2:flags=lanczos",
+                    '-q:v', '2', str(fallback_jpg),
+                ], check=True)
+                f_map['mid'] = fallback_jpg
+            shots.append({
+                'shot_idx': s_idx,
+                'start_s': round(s_t, 3),
+                'end_s': round(e_t, 3),
+                'duration_s': round(d_t, 3),
+                'frames': f_map,
+            })
+
+    if not shots:
+        raise RuntimeError(f'No shots or frames extracted for blooper-qc from {in_file}')
+
+    if len(shots) <= max_shots:
+        eval_shots = list(shots)
+    else:
+        idxs = sorted({int(round(i * (len(shots) - 1) / (max_shots - 1))) for i in range(max_shots)})
+        eval_shots = [shots[i] for i in idxs]
+
+    mid_paths = [s['frames'].get('mid') or next(iter(s['frames'].values())) for s in shots]
+    if mid_paths:
+        cols = min(4, len(mid_paths))
+        rows = max(1, math.ceil(len(mid_paths) / cols))
+        tiles = []
+        tw, th = 480, 270
+        for p in mid_paths:
+            with Image.open(p) as im:
+                im_r = im.convert('RGB')
+                im_r.thumbnail((tw, th), Image.LANCZOS)
+                tile = Image.new('RGB', (tw, th), (16, 16, 16))
+                tile.paste(im_r, ((tw - im_r.width) // 2, (th - im_r.height) // 2))
+                tiles.append(tile)
+        sheet = Image.new('RGB', (cols * tw, rows * th), (10, 10, 10))
+        for idx, tl in enumerate(tiles):
+            sheet.paste(tl, ((idx % cols) * tw, (idx // cols) * th))
+        sheet.save(out_dir / 'contact_sheet.jpg', quality=90)
+
+    cut_pair_paths = []
+    if len(shots) > 1:
+        pair_imgs = []
+        pw, ph = 640, 360
+        for idx in range(len(shots) - 1):
+            sa, sb = shots[idx], shots[idx + 1]
+            pa = sa['frames'].get('end') or sa['frames'].get('mid') or next(iter(sa['frames'].values()))
+            pb = sb['frames'].get('start') or sb['frames'].get('mid') or next(iter(sb['frames'].values()))
+            with Image.open(pa) as ia, Image.open(pb) as ib:
+                ia_r = ia.convert('RGB')
+                ib_r = ib.convert('RGB')
+                ia_r.thumbnail((pw, ph), Image.LANCZOS)
+                ib_r.thumbnail((pw, ph), Image.LANCZOS)
+                pair_canvas = Image.new('RGB', (pw * 2 + 12, ph + 32), (18, 18, 18))
+                pair_canvas.paste(ia_r, ((pw - ia_r.width) // 2, 32 + (ph - ia_r.height) // 2))
+                pair_canvas.paste(ib_r, (pw + 12 + (pw - ib_r.width) // 2, 32 + (ph - ib_r.height) // 2))
+                dr = ImageDraw.Draw(pair_canvas)
+                dr.text((10, 8), f'Cut {sa["shot_idx"]}->{sb["shot_idx"]} @ {sa["end_s"]:.2f}s | Left: Shot {sa["shot_idx"]} end', fill=(255, 220, 100))
+                dr.text((pw + 22, 8), f'Right: Shot {sb["shot_idx"]} start', fill=(120, 230, 255))
+                pair_p = crops_dir / f'cut_pair_{sa["shot_idx"]:03d}_{sb["shot_idx"]:03d}.jpg'
+                pair_canvas.save(pair_p, quality=92)
+                cut_pair_paths.append(pair_p)
+                pair_imgs.append(pair_canvas)
+        if pair_imgs:
+            total_h = sum(im.height + 8 for im in pair_imgs[:12])
+            max_w = max(im.width for im in pair_imgs[:12])
+            cp_sheet = Image.new('RGB', (max_w, total_h), (8, 8, 8))
+            y_off = 0
+            for im in pair_imgs[:12]:
+                cp_sheet.paste(im, (0, y_off))
+                y_off += im.height + 8
+            cp_sheet.save(out_dir / 'cut_pairs.jpg', quality=90)
+
+    issues = []
+    suspect_crop_entries = []
+    cache_reports = {}
+    models_used = {}
+    physics_reviews = []
+    face_checks = {'references': [], 'shots': [], 'anomalies': [], 'cross_shot_changes': []}
+    object_detections = []
+    vace_fix_suggestions = []
+    continuity_review = {}
+
+    def _parse_vs2_scores(raw_text):
+        text = str(raw_text or '')
+        tail = text.rsplit('</think>', 1)[-1] if '</think>' in text else text
+        patterns = (
+            r'visual\s+quality[^0-9\n]{0,72}?([1-5])(?:\s*/\s*5)?\b',
+            r'text[- ]to[- ]video\s+alignment[^0-9\n]{0,72}?([1-5])(?:\s*/\s*5)?\b',
+            r'physical(?:/common[- ]?sense)?\s+consistency[^0-9\n]{0,72}?([1-5])(?:\s*/\s*5)?\b',
+        )
+        out_sc = []
+        for pat in patterns:
+            m = re.search(pat, tail, re.IGNORECASE)
+            if m is None and tail is not text:
+                m = re.search(pat, text, re.IGNORECASE)
+            out_sc.append(int(m.group(1)) if m else None)
+        return tuple(out_sc)
+
+    def _save_suspect_crop(src_img_path, box_norm, tag, label_text):
+        with Image.open(src_img_path) as im:
+            im_rgb = im.convert('RGB')
+            iw, ih = im_rgb.size
+            if box_norm is not None:
+                bx, by, bw, bh = box_norm
+                x0 = max(0, int(round(bx * iw)))
+                y0 = max(0, int(round(by * ih)))
+                x1 = min(iw, max(x0 + 16, int(round((bx + bw) * iw))))
+                y1 = min(ih, max(y0 + 16, int(round((by + bh) * ih))))
+                dr = ImageDraw.Draw(im_rgb)
+                dr.rectangle([x0, y0, x1, y1], outline=(255, 64, 64), width=max(3, iw // 320))
+                px0 = max(0, x0 - int(iw * 0.08))
+                py0 = max(0, y0 - int(ih * 0.08))
+                px1 = min(iw, x1 + int(iw * 0.08))
+                py1 = min(ih, y1 + int(ih * 0.08))
+                crop = im_rgb.crop((px0, py0, px1, py1))
+            else:
+                crop = im_rgb
+            crop.thumbnail((640, 480), Image.LANCZOS)
+            out_cp = crops_dir / f'{tag}.jpg'
+            crop.save(out_cp, quality=92)
+            suspect_crop_entries.append((out_cp, label_text))
+            return out_cp
+
+    # Stage 1: Single-shot physics & artifact evaluation (TIGER-Lab/VideoScore2)
+    if (not is_img) and ('physics' in stages):
+        phy_cache_key = physics_model.split('/')[-1].lower().replace('-', '_').replace('.', '_')
+        def _dl_phy(dst):
+            snapshot_download(repo_id=physics_model, local_dir=str(dst))
+        phy_dir, phy_cache_meta = _model_cache.ensure_dir(phy_cache_key, _dl_phy, source_repo=physics_model)
+        cache_reports['physics'] = phy_cache_meta
+        phy_4bit = vram_gb < 20.0
+        models_used['physics'] = {'model_id': physics_model, 'quantized_4bit': phy_4bit}
+
+        from transformers import AutoModelForImageTextToText, AutoProcessor
+        from qwen_vl_utils import process_vision_info
+        phy_kw = {'device_map': 'auto', 'attn_implementation': 'sdpa'}
+        if phy_4bit:
+            from transformers import BitsAndBytesConfig
+            phy_kw['quantization_config'] = BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_quant_type='nf4', bnb_4bit_compute_dtype=torch.float16,
+            )
+        else:
+            phy_kw['torch_dtype'] = torch.bfloat16
+
+        phy_proc = AutoProcessor.from_pretrained(str(phy_dir))
+        phy_mod = AutoModelForImageTextToText.from_pretrained(str(phy_dir), **phy_kw)
+        try:
+            for e_idx, sh in enumerate(eval_shots):
+                s_idx = sh['shot_idx']
+                print(f'[openedit-cloud] blooper-qc Stage 1/4 (VideoScore2): shot {s_idx}/{len(shots)}...', flush=True)
+                vs_dir = qc_tmp / f'vs2_s{s_idx:03d}'
+                vs_dir.mkdir(parents=True, exist_ok=True)
+                subprocess.run([
+                    'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
+                    '-ss', f'{sh["start_s"]:.3f}', '-t', f'{max(0.4, sh["duration_s"]):.3f}',
+                    '-i', str(in_file),
+                    '-vf', "fps=2.0,scale='min(640,iw)':-2:flags=lanczos",
+                    '-frames:v', '10', '-q:v', '3', str(vs_dir / '%05d.jpg'),
+                ], check=False)
+                vs_frames = sorted(vs_dir.glob('*.jpg'))
+                if len(vs_frames) < 2:
+                    vs_frames = [sh['frames'][k] for k in ('start', 'mid', 'end') if k in sh['frames']]
+                if len(vs_frames) == 1:
+                    vs_frames = [vs_frames[0], vs_frames[0]]
+                t2v_prompt = (shot_prompts[e_idx] if e_idx < len(shot_prompts) else global_prompt) or 'A coherent, physically realistic video shot.'
+                vs_prompt = (
+                    'You are an expert for evaluating AI-generated videos from three dimensions: '
+                    '(1) visual quality – clarity, smoothness, artifacts; '
+                    '(2) text-to-video alignment – fidelity to the prompt; '
+                    '(3) physical/common-sense consistency – naturalness and physics plausibility.\n'
+                    f'Video prompt: {t2v_prompt}\n'
+                    'Please output in this format: visual quality: <v_score>; text-to-video alignment: <t_score>, physical/common-sense consistency: <p_score>'
+                )
+                msgs = [{'role': 'user', 'content': [
+                    {'type': 'video', 'video': [str(p) for p in vs_frames], 'fps': 2.0},
+                    {'type': 'text', 'text': vs_prompt},
+                ]}]
+                txt = phy_proc.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+                im_in, vid_in, vid_kw = process_vision_info(msgs, return_video_kwargs=True)
+                inp = phy_proc(text=[txt], images=im_in, videos=vid_in, padding=True, return_tensors='pt', **(vid_kw or {})).to('cuda' if device == 'cuda' else 'cpu')
+                with torch.inference_mode():
+                    g_ids = phy_mod.generate(**inp, max_new_tokens=384)
+                trimmed = [o[len(i):] for i, o in zip(inp.input_ids, g_ids)]
+                raw_vs = phy_proc.batch_decode(trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)[0].strip()
+                vq, ta, pc = _parse_vs2_scores(raw_vs)
+                flagged = bool((vq is not None and vq <= physics_threshold) or (pc is not None and pc <= physics_threshold))
+                rec = {
+                    'shot_idx': s_idx,
+                    'time_range_s': [sh['start_s'], sh['end_s']],
+                    'visual_quality': vq,
+                    'text_alignment': ta,
+                    'physical_consistency': pc,
+                    'flagged': flagged,
+                    'reasoning': raw_vs,
+                }
+                physics_reviews.append(rec)
+                if flagged:
+                    sev = 'high' if ((vq is not None and vq <= 1) or (pc is not None and pc <= 1)) else 'medium'
+                    mid_p = sh['frames'].get('mid') or next(iter(sh['frames'].values()))
+                    _save_suspect_crop(mid_p, None, f'phy_s{s_idx:03d}', f'Shot {s_idx} Physics/Artifact VQ={vq} PC={pc}')
+                    issues.append({
+                        'stage': 'physics',
+                        'shot_idx': s_idx,
+                        'time_s': sh['start_s'],
+                        'category': 'physics_or_artifact',
+                        'severity': sev,
+                        'observation': f'VideoScore2 flagged Shot {s_idx} ({sh["start_s"]:.2f}s-{sh["end_s"]:.2f}s): visual_quality={vq}/5, physical={pc}/5. {raw_vs[:280]}',
+                        'suggestion': 'Inspect motion/hand/object integrity and regenerate or repair segment if distortion is visible.',
+                    })
+                shutil.rmtree(vs_dir, ignore_errors=True)
+        finally:
+            del phy_mod, phy_proc
+            _cleanup_cuda()
+
+    # Stage 2a: OpenCV YuNet + SFace identity continuity (MIT + Apache-2.0)
+    ref_paths = _resolve_extra_list(item, work, 'reference_images')
+    if 'face' in stages:
+        print(f'[openedit-cloud] blooper-qc Stage 2a/4 (YuNet+SFace): checking {len(shots)} shots against {len(ref_paths)} refs...', flush=True)
+        face_dir = _model_cache.local_root / 'opencv_face'
+        face_dir.mkdir(parents=True, exist_ok=True)
+        yunet_p, yunet_st = _model_cache.ensure_drive_file(
+            'models/opencv_face/face_detection_yunet_2023mar.onnx',
+            face_dir / 'face_detection_yunet_2023mar.onnx',
+            lambda dst: shutil.copy2(
+                hf_hub_download(repo_id='opencv/face_detection_yunet', filename='face_detection_yunet_2023mar.onnx'),
+                dst,
+            ),
+        )
+        sface_p, sface_st = _model_cache.ensure_drive_file(
+            'models/opencv_face/face_recognition_sface_2021dec.onnx',
+            face_dir / 'face_recognition_sface_2021dec.onnx',
+            lambda dst: shutil.copy2(
+                hf_hub_download(repo_id='opencv/face_recognition_sface', filename='face_recognition_sface_2021dec.onnx'),
+                dst,
+            ),
+        )
+        cache_reports['face'] = {'yunet': yunet_st, 'sface': sface_st}
+        models_used['face'] = {
+            'detector': 'opencv/face_detection_yunet (MIT)',
+            'recognizer': 'opencv/face_recognition_sface (Apache-2.0)',
+        }
+        detector = cv2.FaceDetectorYN.create(str(yunet_p), '', (320, 320), 0.6, 0.3, 5000)
+        recognizer = cv2.FaceRecognizerSF.create(str(sface_p), '')
+
+        def _extract_primary_face(img_p):
+            bgr = cv2.imread(str(img_p))
+            if bgr is None:
+                return None
+            ih, iw = bgr.shape[:2]
+            scale = min(1.0, 1280.0 / max(iw, ih, 1))
+            if scale < 1.0:
+                proc_bgr = cv2.resize(bgr, (max(32, int(round(iw * scale))), max(32, int(round(ih * scale)))), interpolation=cv2.INTER_AREA)
+            else:
+                proc_bgr = bgr
+            ph, pw = proc_bgr.shape[:2]
+            detector.setInputSize((pw, ph))
+            _, faces = detector.detect(proc_bgr)
+            if faces is None or len(faces) == 0:
+                return None
+            best = None
+            best_rank = -1.0
+            for f in faces:
+                fw, fh, fscore = float(f[2]), float(f[3]), float(f[14])
+                if fscore < 0.6 or fw < 24 or fh < 24:
+                    continue
+                rank = fw * fh * fscore
+                if rank > best_rank:
+                    best_rank = rank
+                    best = f
+            if best is None:
+                return None
+            aligned = recognizer.alignCrop(proc_bgr, best)
+            feat = recognizer.feature(aligned)
+            box_norm = [
+                round(max(0.0, float(best[0]) / pw), 4),
+                round(max(0.0, float(best[1]) / ph), 4),
+                round(min(1.0, float(best[2]) / pw), 4),
+                round(min(1.0, float(best[3]) / ph), 4),
+            ]
+            return {'feat': feat, 'score': round(float(best[14]), 4), 'box_norm': box_norm}
+
+        ref_feats = []
+        for r_idx, rp in enumerate(ref_paths):
+            rf = _extract_primary_face(rp)
+            r_name = ref_names[r_idx] if r_idx < len(ref_names) else rp.stem
+            face_checks['references'].append({'name': r_name, 'file': rp.name, 'face_found': rf is not None})
+            if rf is not None:
+                ref_feats.append({'name': r_name, 'feat': rf['feat']})
+
+        prev_mid_feat = None
+        prev_shot_idx = None
+        for sh in shots:
+            s_idx = sh['shot_idx']
+            frame_feats = {}
+            for tag in ('start', 'mid', 'end'):
+                fp = sh['frames'].get(tag)
+                if fp:
+                    fd = _extract_primary_face(fp)
+                    if fd is not None:
+                        frame_feats[tag] = (fp, fd)
+            shot_entry = {'shot_idx': s_idx, 'faces_detected': sorted(frame_feats.keys())}
+            rep_pair = frame_feats.get('mid') or (next(iter(frame_feats.values())) if frame_feats else None)
+            if rep_pair is not None and ref_feats:
+                rep_fp, rep_fd = rep_pair
+                sims = []
+                for rf in ref_feats:
+                    cos = float(recognizer.match(rf['feat'], rep_fd['feat'], cv2.FaceRecognizerSF_FR_COSINE))
+                    sims.append((rf['name'], round(cos, 4)))
+                best_name, best_cos = max(sims, key=lambda x: x[1])
+                shot_entry['best_ref_match'] = best_name
+                shot_entry['best_ref_cosine'] = best_cos
+                if best_cos < face_threshold:
+                    sev = 'high' if best_cos < (face_threshold - 0.12) else 'medium'
+                    _save_suspect_crop(rep_fp, rep_fd['box_norm'], f'face_ref_s{s_idx:03d}', f'Shot {s_idx} Face Drift cos={best_cos:.3f}')
+                    anom = {
+                        'type': 'reference_mismatch', 'shot_idx': s_idx, 'cosine': best_cos, 'threshold': face_threshold, 'best_ref': best_name,
+                    }
+                    face_checks['anomalies'].append(anom)
+                    issues.append({
+                        'stage': 'face',
+                        'shot_idx': s_idx,
+                        'time_s': sh['start_s'],
+                        'category': 'face_identity_drift',
+                        'severity': sev,
+                        'observation': f'Shot {s_idx} primary face cosine={best_cos:.3f} vs reference {best_name} (< {face_threshold}).',
+                        'suggestion': 'Check character facial identity consistency against cast-bible reference image.',
+                    })
+            if len(frame_feats) >= 2:
+                f_items = list(frame_feats.items())
+                intra_min = 1.0
+                for a_i in range(len(f_items)):
+                    for b_i in range(a_i + 1, len(f_items)):
+                        c_val = float(recognizer.match(f_items[a_i][1][1]['feat'], f_items[b_i][1][1]['feat'], cv2.FaceRecognizerSF_FR_COSINE))
+                        if c_val < intra_min:
+                            intra_min = c_val
+                shot_entry['intra_shot_min_cosine'] = round(intra_min, 4)
+                if intra_min < face_threshold:
+                    anom = {'type': 'intra_shot_face_morph', 'shot_idx': s_idx, 'cosine': round(intra_min, 4), 'threshold': face_threshold}
+                    face_checks['anomalies'].append(anom)
+                    if rep_pair is not None:
+                        _save_suspect_crop(rep_pair[0], rep_pair[1]['box_norm'], f'face_intra_s{s_idx:03d}', f'Shot {s_idx} Intra-Face cos={intra_min:.3f}')
+                    issues.append({
+                        'stage': 'face',
+                        'shot_idx': s_idx,
+                        'time_s': sh['start_s'],
+                        'category': 'intra_shot_face_morph',
+                        'severity': 'medium',
+                        'observation': f'Shot {s_idx} face embedding drifts inside the same shot (min cosine={intra_min:.3f} < {face_threshold}).',
+                        'suggestion': 'Inspect start/mid/end frames of this shot for facial warping or morphing.',
+                    })
+            if rep_pair is not None:
+                cur_fp, cur_fd = rep_pair
+                if (not ref_feats) and prev_mid_feat is not None:
+                    cross_cos = float(recognizer.match(prev_mid_feat, cur_fd['feat'], cv2.FaceRecognizerSF_FR_COSINE))
+                    shot_entry['prev_shot_cosine'] = round(cross_cos, 4)
+                    if cross_cos < face_threshold:
+                        change_rec = {
+                            'type': 'cross_shot_face_change', 'from_shot': prev_shot_idx, 'to_shot': s_idx, 'cosine': round(cross_cos, 4),
+                        }
+                        face_checks['cross_shot_changes'].append(change_rec)
+                        if mode == 'continuity_drama':
+                            face_checks['anomalies'].append(change_rec)
+                            issues.append({
+                                'stage': 'face',
+                                'shot_idx': s_idx,
+                                'time_s': sh['start_s'],
+                                'category': 'cross_shot_face_change',
+                                'severity': 'low',
+                                'observation': f'Dominant face changed between Shot {prev_shot_idx} and Shot {s_idx} (cosine={cross_cos:.3f}); verify if intentional dialogue cut or identity drift.',
+                                'suggestion': 'Provide reference_images to distinguish cast members from unintended face swap.',
+                            })
+                prev_mid_feat = cur_fd['feat']
+                prev_shot_idx = s_idx
+            else:
+                prev_mid_feat = None
+                prev_shot_idx = None
+            face_checks['shots'].append(shot_entry)
+
+    # Stage 2b: Open-vocabulary forbidden / anachronistic object localization (Grounding DINO, Apache-2.0)
+    if ('objects' in stages) and forbidden_objects:
+        print(f'[openedit-cloud] blooper-qc Stage 2b/4 (Grounding DINO): scanning {len(shots)} shots for {len(forbidden_objects)} terms...', flush=True)
+        det_cache_key = detector_model.split('/')[-1].lower().replace('-', '_').replace('.', '_')
+        def _dl_det(dst):
+            snapshot_download(repo_id=detector_model, local_dir=str(dst))
+        det_dir, det_cache_meta = _model_cache.ensure_dir(det_cache_key, _dl_det, source_repo=detector_model)
+        cache_reports['objects'] = det_cache_meta
+        models_used['objects'] = {'model_id': detector_model, 'preset': preset, 'terms_count': len(forbidden_objects)}
+
+        from transformers import AutoModelForZeroShotObjectDetection, AutoProcessor
+        det_proc = AutoProcessor.from_pretrained(str(det_dir))
+        det_mod = AutoModelForZeroShotObjectDetection.from_pretrained(str(det_dir)).to('cuda' if device == 'cuda' else 'cpu')
+        det_query = '. '.join(obj.lower() for obj in forbidden_objects) + '.'
+        pp_sig = inspect.signature(det_proc.post_process_grounded_object_detection).parameters
+        try:
+            for sh in shots:
+                s_idx = sh['shot_idx']
+                best_by_label = {}
+                for tag in ('start', 'mid', 'end'):
+                    fp = sh['frames'].get(tag)
+                    if not fp:
+                        continue
+                    with Image.open(fp) as im:
+                        im_rgb = im.convert('RGB')
+                        iw, ih = im_rgb.size
+                        dinp = det_proc(images=im_rgb, text=det_query, return_tensors='pt').to('cuda' if device == 'cuda' else 'cpu')
+                        with torch.inference_mode():
+                            dout = det_mod(**dinp)
+                        pp_kw = {'outputs': dout, 'input_ids': dinp.input_ids, 'target_sizes': [(ih, iw)]}
+                        if 'threshold' in pp_sig:
+                            pp_kw['threshold'] = box_threshold
+                        elif 'box_threshold' in pp_sig:
+                            pp_kw['box_threshold'] = box_threshold
+                        if 'text_threshold' in pp_sig:
+                            pp_kw['text_threshold'] = text_threshold
+                        res_list = det_proc.post_process_grounded_object_detection(**pp_kw)
+                    if not res_list:
+                        continue
+                    r0 = res_list[0]
+                    lbls = r0.get('text_labels') if 'text_labels' in r0 else r0.get('labels')
+                    for sc, lbl, bx in zip(r0['scores'], lbls or [], r0['boxes']):
+                        score_v = round(float(sc.item()), 4)
+                        lbl_s = str(lbl).strip()
+                        if not lbl_s:
+                            continue
+                        x1, y1, x2, y2 = [float(v) for v in bx.tolist()]
+                        nx = max(0.0, (x1 / max(iw, 1)) - 0.04)
+                        ny = max(0.0, (y1 / max(ih, 1)) - 0.04)
+                        nx2 = min(1.0, (x2 / max(iw, 1)) + 0.04)
+                        ny2 = min(1.0, (y2 / max(ih, 1)) + 0.04)
+                        box_norm = [round(nx, 4), round(ny, 4), round(max(0.02, nx2 - nx), 4), round(max(0.02, ny2 - ny), 4)]
+                        prev = best_by_label.get(lbl_s.lower())
+                        if prev is None or score_v > prev['score']:
+                            best_by_label[lbl_s.lower()] = {
+                                'shot_idx': s_idx, 'frame_tag': tag, 'frame_path': fp,
+                                'label': lbl_s, 'score': score_v, 'box_norm': box_norm,
+                            }
+                for hit in best_by_label.values():
+                    object_detections.append({
+                        'shot_idx': hit['shot_idx'],
+                        'time_s': sh['start_s'],
+                        'frame_tag': hit['frame_tag'],
+                        'label': hit['label'],
+                        'score': hit['score'],
+                        'box_norm': hit['box_norm'],
+                    })
+                    _save_suspect_crop(
+                        hit['frame_path'], hit['box_norm'],
+                        f'obj_s{s_idx:03d}_{re.sub(r"[^a-zA-Z0-9]+", "_", hit["label"])[:16]}',
+                        f'Shot {s_idx} Object: {hit["label"]} ({hit["score"]:.2f})',
+                    )
+                    issues.append({
+                        'stage': 'objects',
+                        'shot_idx': s_idx,
+                        'time_s': sh['start_s'],
+                        'category': 'forbidden_or_anachronistic_object',
+                        'severity': 'high' if hit['score'] >= 0.50 else 'medium',
+                        'observation': f'Detected {hit["label"]!r} (conf={hit["score"]:.2f}) in Shot {s_idx} ({hit["frame_tag"]}) at box={hit["box_norm"]}.',
+                        'suggestion': f'Remove {hit["label"]!r} via VACE inpaint or re-crop/regenerate Shot {s_idx}.',
+                    })
+                    vace_fix_suggestions.append({
+                        'id': f'fix_s{s_idx:02d}_{len(vace_fix_suggestions) + 1}',
+                        'task': 'vace',
+                        'shot_idx': s_idx,
+                        'time_range_s': [sh['start_s'], sh['end_s']],
+                        'detected_label': hit['label'],
+                        'confidence': hit['score'],
+                        'params': {
+                            'mode': 'inpaint',
+                            'box': hit['box_norm'],
+                            'prompt': f'clean natural background without {hit["label"]}, consistent scene lighting and texture',
+                        },
+                    })
+        finally:
+            del det_mod, det_proc
+            _cleanup_cuda()
+
+    # Stage 3: High-res cross-shot continuity & semantic blooper review (Qwen3-VL / Qwen2.5-VL)
+    if 'continuity' in stages:
+        print(f'[openedit-cloud] blooper-qc Stage 3/4 ({vlm_model}): loading continuity VLM...', flush=True)
+        vlm_cache_key = vlm_model.split('/')[-1].lower().replace('-', '_').replace('.', '_')
+        def _dl_vlm(dst):
+            snapshot_download(repo_id=vlm_model, local_dir=str(dst))
+        vlm_model_dir, vlm_cache_meta = _model_cache.ensure_dir(vlm_cache_key, _dl_vlm, source_repo=vlm_model)
+        cache_reports['continuity'] = vlm_cache_meta
+        vlm_4bit = vram_gb < 20.0 and '3b' not in vlm_model.lower()
+        models_used['continuity'] = {'model_id': vlm_model, 'quantized_4bit': vlm_4bit}
+
+        max_ev_imgs = 10 if vram_gb < 28.0 else 16
+        evidence_items = []
+        def _add_ev(src_p, tag):
+            if len(evidence_items) >= max_ev_imgs or not src_p or not Path(src_p).is_file():
+                return
+            dst_p = vlm_ev_dir / f'{len(evidence_items) + 1:02d}_{tag}.jpg'
+            with Image.open(src_p) as im:
+                im_rgb = im.convert('RGB')
+                if vram_gb < 28.0:
+                    max_box = (896, 512) if tag.startswith('cut_pair_') else (768, 768)
+                else:
+                    max_box = (1024, 1024)
+                im_rgb.thumbnail(max_box, Image.LANCZOS)
+                im_rgb.save(dst_p, quality=92)
+            evidence_items.append((tag, dst_p))
+
+        for r_i, rp in enumerate(ref_paths[:4]):
+            rn = ref_names[r_i] if r_i < len(ref_names) else rp.stem
+            _add_ev(rp, f'ref_{r_i + 1}_{re.sub(r"[^a-zA-Z0-9_-]+", "_", rn)[:16]}')
+        for c_i, cp in enumerate(cut_pair_paths[:5]):
+            _add_ev(cp, f'cut_pair_{c_i + 1}')
+        for sh in eval_shots[:4]:
+            mp = sh['frames'].get('mid') or next(iter(sh['frames'].values()))
+            _add_ev(mp, f'shot_{sh["shot_idx"]:03d}_mid')
+        for sc_i, (scp, _lbl) in enumerate(suspect_crop_entries[:3]):
+            _add_ev(scp, f'suspect_{sc_i + 1}')
+
+        from transformers import AutoModelForImageTextToText, AutoProcessor
+        vlm_kw = {'device_map': 'auto', 'attn_implementation': 'sdpa'}
+        if vlm_4bit:
+            from transformers import BitsAndBytesConfig
+            vlm_kw['quantization_config'] = BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_quant_type='nf4', bnb_4bit_compute_dtype=torch.float16,
+            )
+        else:
+            vlm_kw['torch_dtype'] = torch.bfloat16
+
+        vlm_proc = AutoProcessor.from_pretrained(str(vlm_model_dir))
+        vlm_mod = AutoModelForImageTextToText.from_pretrained(str(vlm_model_dir), **vlm_kw)
+        try:
+            ev_desc = ', '.join(f'Image {i + 1}={t}' for i, (t, _p) in enumerate(evidence_items))
+            pre_summary = json.dumps({
+                'mode': mode,
+                'single_shot': single_shot,
+                'cut_source': cut_source,
+                'preset': preset,
+                'shots_count': len(shots),
+                'physics_flagged': [r['shot_idx'] for r in physics_reviews if r.get('flagged')],
+                'face_anomalies': face_checks['anomalies'][:6],
+                'object_detections': object_detections[:8],
+            }, ensure_ascii=False)
+            if mode == 'raw_clip' or len(shots) == 1:
+                focus_instr = (
+                    'Inspect this single clip for: (1) anatomical/hand/face/object clipping artifacts; '
+                    '(2) physics anomalies or background warping; (3) garbled/corrupted on-screen text and anachronistic props. '
+                    'Skip cross-cut transition commentary. '
+                )
+            elif mode == 'commercial_montage':
+                focus_instr = (
+                    'Note that different people, outfits, and scenes across cuts are NORMAL in a commercial montage. '
+                    'Inspect for: (1) intra-shot face/hand/object warping or physics errors; '
+                    '(2) garbled/corrupted on-screen text; (3) genuine visual artifacts or unintended objects. '
+                )
+            else:
+                focus_instr = (
+                    'Inspect for: (1) cross-shot wardrobe/prop/lighting/axis/background continuity errors between cut_pair images and reference images; '
+                    '(2) anatomical/hand/face/object clipping artifacts; (3) anachronistic props or garbled/corrupted on-screen text. '
+                )
+            cont_prompt = (
+                f'You are a strict film script supervisor and AI-video continuity auditor (mode={mode}, preset={preset}). '
+                f'Provided evidence images ({len(evidence_items)}): {ev_desc}. '
+                f'Automated pre-checks summary: {pre_summary}. '
+                + focus_instr
+                + 'IMPORTANT: Automated pre-checks (`face_anomalies`, `object_detections`) are CANDIDATES ONLY and may be false positives '
+                '(e.g., normal subtitles/titles mistaken for watermarks, green walls/posters mistaken for green screen edges, or normal different people across commercial cuts). '
+                'Visually verify each candidate against the actual pixels: ONLY include verified issues in `issues`, and briefly note dismissed false positives in `summary`. '
+                'Reply ONLY with valid JSON: {"summary": str, "overall_score_10": number, "pass_recommended": bool, '
+                '"issues": [{"shot_idx": int, "category": str, "severity": "low|medium|high", "observation": str, "suggestion": str}]}.'
+            )
+            msgs = [{'role': 'user', 'content': [{'type': 'image'} for _ in evidence_items] + [{'type': 'text', 'text': cont_prompt}]}]
+            txt = vlm_proc.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+            ev_pil_imgs = []
+            for _t, p in evidence_items:
+                with Image.open(p) as im:
+                    ev_pil_imgs.append(im.convert('RGB'))
+            inp = vlm_proc(text=[txt], images=ev_pil_imgs, padding=True, return_tensors='pt').to('cuda' if device == 'cuda' else 'cpu')
+            with torch.inference_mode():
+                g_ids = vlm_mod.generate(**inp, max_new_tokens=int(params.get('max_new_tokens') or 768))
+            trimmed = [o[len(i):] for i, o in zip(inp.input_ids, g_ids)]
+            raw_cont = vlm_proc.batch_decode(trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False)[0].strip()
+
+            cleaned = raw_cont
+            if '```json' in cleaned:
+                cleaned = cleaned.split('```json', 1)[1].split('```', 1)[0].strip()
+            elif '```' in cleaned:
+                cleaned = cleaned.split('```', 1)[1].split('```', 1)[0].strip()
+            parsed_cont = {'raw_text': raw_cont}
+            try:
+                obj = json.loads(cleaned)
+                if isinstance(obj, dict):
+                    parsed_cont = obj
+            except Exception:
+                pass
+            continuity_review = {'evidence_tags': [t for t, _p in evidence_items], 'review': parsed_cont, 'raw_reply': raw_cont}
+            if isinstance(parsed_cont, dict) and isinstance(parsed_cont.get('issues'), list):
+                for iss in parsed_cont['issues']:
+                    if not isinstance(iss, dict):
+                        continue
+                    issues.append({
+                        'stage': 'continuity',
+                        'shot_idx': iss.get('shot_idx'),
+                        'time_s': None,
+                        'category': str(iss.get('category') or 'continuity_or_semantic'),
+                        'severity': str(iss.get('severity') or 'medium').lower(),
+                        'observation': str(iss.get('observation') or ''),
+                        'suggestion': str(iss.get('suggestion') or ''),
+                    })
+        finally:
+            del vlm_mod, vlm_proc
+            _cleanup_cuda()
+
+    if suspect_crop_entries:
+        shown = suspect_crop_entries[:12]
+        cw, ch = 640, 512
+        sc_cols = min(2, len(shown))
+        sc_rows = max(1, math.ceil(len(shown) / sc_cols))
+        sc_sheet = Image.new('RGB', (sc_cols * cw, sc_rows * ch), (12, 12, 12))
+        for idx, (cp_p, lbl_t) in enumerate(shown):
+            with Image.open(cp_p) as cim:
+                cr = cim.convert('RGB')
+                cr.thumbnail((cw - 16, ch - 44), Image.LANCZOS)
+                tile = Image.new('RGB', (cw, ch), (22, 22, 22))
+                tile.paste(cr, ((cw - cr.width) // 2, 36 + (ch - 44 - cr.height) // 2))
+                ImageDraw.Draw(tile).text((12, 10), lbl_t[:64], fill=(255, 220, 120))
+                sc_sheet.paste(tile, ((idx % sc_cols) * cw, (idx // sc_cols) * ch))
+        sc_sheet.save(out_dir / 'suspect_crops.jpg', quality=90)
+
+    issue_counts = {'high': 0, 'medium': 0, 'low': 0}
+    for iss in issues:
+        sv = str(iss.get('severity') or 'medium').lower()
+        if sv not in issue_counts:
+            sv = 'medium'
+        issue_counts[sv] += 1
+    if issue_counts['high'] > 0:
+        verdict = 'fail'
+    elif issue_counts['medium'] > 0:
+        verdict = 'warn'
+    else:
+        verdict = 'pass'
+
+    shots_summary = [
+        {'shot_idx': s['shot_idx'], 'start_s': s['start_s'], 'end_s': s['end_s'], 'duration_s': s['duration_s']}
+        for s in shots
+    ]
+    report_payload = {
+        'status': 'completed',
+        'verdict': verdict,
+        'mode': mode,
+        'single_shot': single_shot,
+        'cut_source': cut_source,
+        'preset': preset,
+        'stages_executed': stages,
+        'models_used': models_used,
+        'media': {'is_image': is_img, 'width': src_w, 'height': src_h, 'fps': src_fps, 'duration_sec': round(dur, 2)},
+        'shots_count': len(shots),
+        'shots': shots_summary,
+        'issue_counts': issue_counts,
+        'issues': issues,
+        'physics_reviews': physics_reviews,
+        'face_checks': face_checks,
+        'object_detections': object_detections,
+        'continuity_review': continuity_review,
+        'vace_fix_suggestions_count': len(vace_fix_suggestions),
+        'cache': cache_reports,
+    }
+    (out_dir / 'blooper_qc.json').write_text(json.dumps(report_payload, ensure_ascii=False, indent=2), encoding='utf-8')
+    (out_dir / 'vace_fix_suggestions.json').write_text(json.dumps({'tasks': vace_fix_suggestions}, ensure_ascii=False, indent=2), encoding='utf-8')
+
+    md_lines = [
+        f'# Blooper & Continuity QC Report ({verdict.upper()})',
+        '',
+        f'- Mode: `{mode}` (`cut_source={cut_source}`) | Preset: `{preset}` | Stages: `{", ".join(stages)}` | Shots: {len(shots)} | Duration: {round(dur, 2)}s',
+        f'- Issue counts: high={issue_counts["high"]}, medium={issue_counts["medium"]}, low={issue_counts["low"]}',
+        '',
+    ]
+    cont_rev = continuity_review.get('review') if isinstance(continuity_review, dict) else None
+    if isinstance(cont_rev, dict) and 'summary' in cont_rev:
+        md_lines.extend([
+            f"**Continuity Summary:** {cont_rev.get('summary')}",
+            f"**Score:** {cont_rev.get('overall_score_10', 'N/A')}/10 (pass_recommended={cont_rev.get('pass_recommended')})",
+            '',
+        ])
+    if issues:
+        md_lines.append('## Detected Issues')
+        for iss in issues:
+            t_str = f' @ {iss["time_s"]:.2f}s' if iss.get('time_s') is not None else ''
+            md_lines.append(f'- [{iss.get("severity", "?").upper()}] [{iss.get("stage", "")}] Shot {iss.get("shot_idx", "?")}{t_str} ({iss.get("category", "")}): {iss.get("observation", "")} -> {iss.get("suggestion", "")}')
+    else:
+        md_lines.append('No blooper or continuity anomalies flagged.')
+    (out_dir / 'blooper_qc.md').write_text('\n'.join(md_lines) + '\n', encoding='utf-8')
+
+    shutil.rmtree(qc_tmp, ignore_errors=True)
+    outs = ['blooper_qc.json', 'blooper_qc.md', 'vace_fix_suggestions.json']
+    for extra_img in ('contact_sheet.jpg', 'cut_pairs.jpg', 'suspect_crops.jpg'):
+        if (out_dir / extra_img).is_file():
+            outs.append(extra_img)
+    return {
+        'model_id': vlm_model,
+        'verdict': verdict,
+        'issue_counts': issue_counts,
+        'shots_analyzed': len(shots),
+        'models_used': models_used,
+        'cache': cache_reports,
+        'outputs': outs,
+    }
+
 TASK_HANDLERS = {
     'matting-hr': _run_matting_hr,
     'sam2': _run_sam2,
@@ -3608,6 +4620,7 @@ TASK_HANDLERS = {
     'blender-render': _run_blender_render,
     'rife-vfi': _run_rife_vfi,
     'vlm-review': _run_vlm_review,
+    'blooper-qc': _run_blooper_qc,
 }
 """
 

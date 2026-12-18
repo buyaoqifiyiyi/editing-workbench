@@ -27,3 +27,12 @@
   - 双主演 4K 抠像（BiRefNet）须做 `1–2px` Alpha 内缩 + `15px` 向内暗边去溢（清零发际白边）并保膨胀修补环境底景，大字仅做 `15%–25%` 边缘轻度咬合防遮死；`text_video_knockout` 填视频须走曲线拉反差（`mean 120–145`、`>=250 < 1%`）。
 - **对白与拟音**：23 条拟音先过 `htdemucs` 剥离串入人声，14 句对白按静音气口复切（头尾 `<0.012 RMS` 防卡断音节），已固化为 `analyze_dialogue_boundary_qc` 与 `cinema_trailer` 自动门禁。
 - **引擎同步升级**：`effectcraft_backend` 补传 `applyFill` 修复 `text_video_knockout` 空心描边变实心白块 Bug；`overlay_recipes._cap_motiontile_for_canvas` 自动将 `>1080p` 画布的 `motiontile` 平铺缓冲封顶在 `14.95M` 像素内防 4K OOM；此前另已修 `_mirror_uv` 倒置、`RGBA` 升格、`colab_sr` 代理防挂起与 `duplicate_source_files` 统计。
+
+---
+
+## 四、工作室原创视觉炫技宣传片（华升工作室 VV / VANGUARD 52.3s 66 镜零重复 × 58 转场复盘）
+
+- **全片资产零重复预算基线**：`52.3s @ 1080p 30fps`（`126.1 BPM`，Drop 位于 `7.00s`），共 **66 镜全球零重复**（`22` 暗调物理光追 3D + `11` 亮调/材质光追 3D + `32` 风格各异 HyperFrames 代码动效 + `1` 严格单次 `8,500` 晶体 3D 聚标，`0` 作品封面，前 `46.10s` 禁剧透聚标），`48.96–52.30s` 沿 `60°` 双 `V` 光幕锁回原版Logo。
+- **转场连贯升级与混合渲染管线**：针对 `v6` 有 50+ 裸硬切问题，`v7` 升级为 **58 组跨切转场 + 12 处节奏特效**：`29` 组 `trans_geo` FFmpeg 桥接（含 `format=gbrp` 双 `V` 60° 激光折线/菱形虹膜/RGB 色散切片）+ `29` 组 EffectCraft 光学旋转/超景深穿刺/光流甩镜/`±30°` 斜切/错位 3-4 条分屏，全片转场中帧零黑边、零偏色。
+- **关键踩坑与算数分工**：（1）严守参考片「反抄袭隔离单」，`v4` 照搬波普/黑胶/弹簧网被推翻重做，全部视觉须从双 `V` `60°` 几何与朱漆/金箔/宣纸色盘原生生长；（2）含 `MotionTile + RadialBlur + Optics + Chromatic + MotionBlur` 的 EffectCraft 叠层实测单条约 `70s`，应先测单条样片再估全量耗时，并用双轨分工提速；（3）`1s` 短 3D 底片优先本机 RTX 3060 OptiX 实染，避开云端冷启动等待。
+- **已沉淀工作台硬能力**：`velocity_cut` 新增 `settle_to_100` 零跳变参数；`audit` 识别 `match_cut_mask_wipe`/`progressive_split_reveal` 并放宽桥接挂靠阈值（`0.06s`）；新增 `motion_showreel` 风格配置强制零重复素材、硬切 `<= 35%` 与后半段 ASL 防塌陷。

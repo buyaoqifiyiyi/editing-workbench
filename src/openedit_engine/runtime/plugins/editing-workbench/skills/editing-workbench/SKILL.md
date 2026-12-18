@@ -13,12 +13,13 @@ metadata:
 
 | 当前任务 | 执行路径 |
 |---|---|
-| 独立写/改剧本、全类型策划、分镜脚本与场面调度、AI 生图/生视频提示词编写（仅交付文字方案） | 直接调用 `openedit-engine` 的 `read_guide` / `search_knowledge` 按需查阅对应指南（`reference/screenwriting-craft`、`reference/genre-playbooks`、`reference/storyboard-blocking-camera`、`reference/prompt-compilation-craft`、`reference/ai-video-prompting-and-appeal`），并可配合 `openedit prompt-craft list/compile/lint` 编译电影级运镜与质检提示词，只交付专业文稿与提示词，不扩大为建工程或渲染 |
+| 独立写/改剧本、全类型策划、分镜脚本与场面调度、AI 生图/生视频提示词编写（仅交付文字方案） | 直接调用 `openedit-engine` 的 `read_guide` / `search_knowledge` 按需查阅对应指南（`reference/screenwriting-craft`、`reference/genre-playbooks`、`reference/storyboard-blocking-camera`、`reference/prompt-compilation-craft`、`reference/ai-video-prompting-and-appeal`），已接入 `LibTV` 时可按需用匹配片型/资产/分镜/运镜 Skill 以 `autoGenerate: false`（0 积分）做压测或微控抽词并经本地去私货与正向清洗，配合 `openedit prompt-craft list/compile/lint` 编译与质检提示词，只交付专业文稿与提示词，不扩大为建工程或渲染 |
 | 实拍转 3D 白模动作母版、单图反解或纯白盒预演（`whitebox`） | 读取引擎 `reference/whitebox-mannequin`，调用 `openedit whitebox`（`analyze`/`mannequin-prompt`/`assemble` 或 `photo-grid`/`scaffold`/`probe`/`render`/`prompt`）完成拆镜分流、0 红灯几何体检、纯离线 WebGL 渲染与无损回贴原声 |
-| 从零视频制作 / 少量图片起手做商业片、广告、宣传片（需策划+找材/Flow生镜+云端3D+后期全链路） | 先进入 [全链路视频制片模块](modules/production/GUIDE.md) 并读取引擎 `production`（已接入 `LibTV` 时默认先选匹配片型 Skill + Agent 以 `autoGenerate: false` 0 积分免费策划（已有完整剧本也照跑，当剧本压力测试），再结合实情独立判断改编、禁照搬；正式成片严禁自行用本机机械 TTS 合成旁白，优先真人或 `LibTV` 高表现力配音并留自然气口；预算门禁与预审过后再分流进 `planning` 与 [开源剪辑执行模块](modules/openedit/GUIDE.md)） |
+| 从零视频制作 / 少量图片起手做商业片、广告、宣传片（需策划+找材/Flow生镜+云端3D+后期全链路） | 先进入 [全链路视频制片模块](modules/production/GUIDE.md) 并读取引擎 `production`（已接入 `LibTV` 时全流程默认/按需以 `autoGenerate: false` 0 积分调用匹配片型/资产/难镜 Skill：第 0 阶段策划、已有剧本压测与拉片，第 1 阶段关键角色/场景/画风微控抽词，第 2 阶段难镜运镜/光影/打斗抽词；须经本地三步清洗（去私货、正向去污过 `prompt-craft lint`、单图拆分）与独立改编、禁照搬；正式成片严禁自行用本机机械 TTS 合成旁白，优先真人或 `LibTV` 高表现力配音并留自然气口；核心资产（人物定妆、场景/环境与关键道具母版）出图后须先交用户看图确认无误，连同预算门禁获拍板后再正式批量生片并分流进 `planning` 与 [开源剪辑执行模块](modules/openedit/GUIDE.md)） |
 | 已有成片/实拍素材/脚本/参考剪辑或明确局部修改 | 先读引擎 `planning`（按分流表判断，每版同步设计剧情与剪辑、先看同款与检索知识、主动创造连接并作对照），局部修改保留已认可部分只动受影响范围，再读 [开源剪辑执行模块](modules/openedit/GUIDE.md) |
 | 多轨主剪辑、Lumetri 调色、重点词高亮与字幕、导出 | 由 **FilmCraft** 承接（`.fcproj` + `validate`/`layout-tracks`/`build`/`preview`/`export`/OTIO/FCPXML） |
 | 高级文字动画、图层样式、表达式、308 特效与透明叠层 | 由 **EffectCraft** 编译为锁定 `ProRes 4444 RGBA (.mov)` 透明叠加层合入主轨 |
+| 人像/海报/COS/锁脸首帧精修与 `.pcraft` 分层协同（联动 PS 工作台） | 视频抽帧交 PS 用 `openedit retouch-bridge extract-frame`；回收 `.pcraft`/透明层/LUT 进 EffectCraft 或 FilmCraft 用 `openedit retouch-bridge import-handoff` |
 | 仅方向建议、要求拆解 | [规划模块](modules/planning/GUIDE.md)，读取引擎 `planning`；只给建议不构建/导出 |
 | 明确维护 Skill/引擎/知识 | [维护模块](modules/maintenance/GUIDE.md)，读取引擎 `maintenance` 后按影响范围执行与验收 |
 

@@ -455,6 +455,7 @@ def _validate_params(recipe_name, raw_params, duration):
         p['chromatic'] = _check_num(p.get('chromatic', 9.0), 'params.chromatic', 0.0, 28.0)
         p['glow'] = _check_bool(p.get('glow', False), 'params.glow')
         p['time_ramp_boost'] = _check_num(p.get('time_ramp_boost', 1.0), 'params.time_ramp_boost', 1.0, 4.0)
+        p['settle_to_100'] = _check_bool(p.get('settle_to_100', False), 'params.settle_to_100')
     elif recipe_name == 'impact_punch':
         if 'clip' not in p:
             raise ValueError('overlay recipe impact_punch requires params.clip')
@@ -1726,6 +1727,7 @@ def _expand_velocity_cut(p, w, h, dur):
     fov = round(p['optics_fov'], 2)
     chroma = round(p['chromatic'], 2)
     is_slide = mode.startswith('slide_')
+    zero_pop = bool(p.get('settle_to_100', False))
 
     # Axis deltas matched in direction & momentum across the cut boundary.
     tile_a_end = [cx, cy]
@@ -1738,18 +1740,32 @@ def _expand_velocity_cut(p, w, h, dur):
     scale_b_rest = 100.0
 
     if mode == 'zoom_in':
-        scale_a_start, scale_a_end = 100.0, round(100.0 + 36.0 * amp, 2)
-        # Keep d(scale)/dt strictly positive across both clips without dipping below 100%.
-        scale_b_start, scale_b_rest = 100.0, round(100.0 + 22.0 * amp, 2)
+        if zero_pop:
+            scale_a_start, scale_a_end = 100.0, round(100.0 + 44.0 * amp, 2)
+            scale_b_start, scale_b_rest = round(max(55.0, 100.0 - 38.0 * amp), 2), 100.0
+        else:
+            scale_a_start, scale_a_end = 100.0, round(100.0 + 36.0 * amp, 2)
+            # Keep d(scale)/dt strictly positive across both clips without dipping below 100%.
+            scale_b_start, scale_b_rest = 100.0, round(100.0 + 22.0 * amp, 2)
     elif mode == 'zoom_out':
-        scale_a_start, scale_a_end = round(100.0 + 30.0 * amp, 2), 100.0
-        scale_b_start, scale_b_rest = round(100.0 + 26.0 * amp, 2), 100.0
+        if zero_pop:
+            scale_a_start, scale_a_end = 100.0, round(max(55.0, 100.0 - 38.0 * amp), 2)
+            scale_b_start, scale_b_rest = round(100.0 + 44.0 * amp, 2), 100.0
+        else:
+            scale_a_start, scale_a_end = round(100.0 + 30.0 * amp, 2), 100.0
+            scale_b_start, scale_b_rest = round(100.0 + 26.0 * amp, 2), 100.0
     elif mode in ('spin_cw', 'spin_ccw'):
         sgn = 1.0 if mode == 'spin_cw' else -1.0
-        rot_a_end = round(sgn * 14.0 * amp, 2)
-        rot_b_start = round(-sgn * 16.0 * amp, 2)
-        scale_a_start, scale_a_end = 106.0, round(106.0 + 18.0 * amp, 2)
-        scale_b_start, scale_b_rest = round(118.0 + 10.0 * amp, 2), 106.0
+        if zero_pop:
+            rot_a_end = round(sgn * 28.0 * amp, 2)
+            rot_b_start = round(-sgn * 30.0 * amp, 2)
+            scale_a_start, scale_a_end = 100.0, round(100.0 + 34.0 * amp, 2)
+            scale_b_start, scale_b_rest = round(100.0 + 38.0 * amp, 2), 100.0
+        else:
+            rot_a_end = round(sgn * 14.0 * amp, 2)
+            rot_b_start = round(-sgn * 16.0 * amp, 2)
+            scale_a_start, scale_a_end = 106.0, round(106.0 + 18.0 * amp, 2)
+            scale_b_start, scale_b_rest = round(118.0 + 10.0 * amp, 2), 106.0
     else:
         shift_x = round(w * 0.42 * amp, 2)
         shift_y = round(h * 0.42 * amp, 2)
@@ -1761,10 +1777,14 @@ def _expand_velocity_cut(p, w, h, dur):
             tile_a_end, tile_b_start = [cx, round(cy - shift_y, 2)], [cx, round(cy + shift_y, 2)]
         else:
             tile_a_end, tile_b_start = [cx, round(cy + shift_y, 2)], [cx, round(cy - shift_y, 2)]
-        scale_a_start, scale_a_end = 102.0, round(104.0 + 10.0 * amp, 2)
-        scale_b_start, scale_b_rest = round(108.0 + 8.0 * amp, 2), 101.0
+        if zero_pop:
+            scale_a_start, scale_a_end = 100.0, round(104.0 + 10.0 * amp, 2)
+            scale_b_start, scale_b_rest = round(108.0 + 8.0 * amp, 2), 100.0
+        else:
+            scale_a_start, scale_a_end = 102.0, round(104.0 + 10.0 * amp, 2)
+            scale_b_start, scale_b_rest = round(108.0 + 8.0 * amp, 2), 101.0
 
-    scale_b_end = round(scale_b_rest + (drift_pct if mode != 'zoom_out' else -min(drift_pct, 0.0)), 2)
+    scale_b_end = 100.0 if zero_pop else round(scale_b_rest + (drift_pct if mode != 'zoom_out' else -min(drift_pct, 0.0)), 2)
 
     blur_eff_a = (
         {'name': 'ec.blur.directional', 'values': {'direction': 90.0 if mode in ('slide_left', 'slide_right') else 0.0, 'length': 0.0}}
@@ -1775,7 +1795,8 @@ def _expand_velocity_cut(p, w, h, dur):
     blur_eff_b = dict(blur_eff_a, values={**blur_eff_a['values'], blur_param: blur_s})
 
     # Layer A: gentle breathing push then exponential velocity launch into cut.
-    a_scale_ramp = motion_curves.sample_curve_values(t_ramp_a, t_cut, round(scale_a_start + 1.5, 2), scale_a_end, curve=out_curve, steps=6, round_digits=2)
+    a_ramp_start = scale_a_start if zero_pop else round(scale_a_start + 1.5, 2)
+    a_scale_ramp = motion_curves.sample_curve_values(t_ramp_a, t_cut, a_ramp_start, scale_a_end, curve=out_curve, steps=6, round_digits=2)
     a_scale_keys = [{'time': 0.0, 'value': [scale_a_start, scale_a_start]}] + [
         {'time': t, 'value': [v, v]} for t, v in a_scale_ramp
     ]
@@ -1806,12 +1827,18 @@ def _expand_velocity_cut(p, w, h, dur):
         ], t_cut)})
     if abs(rot_a_end) > 1e-3:
         r_pts = motion_curves.sample_curve_values(t_ramp_a, t_cut, 0.0, rot_a_end, curve=out_curve, steps=6, round_digits=2)
-        kfs_a.append({'path': 'rotation', 'interpolation': 'linear', 'keys': _clamp_monotone_keys([
-            {'time': t, 'value': v} for t, v in r_pts
-        ], t_cut)})
+        kfs_a.append({'path': 'rotation', 'interpolation': 'linear', 'keys': _clamp_monotone_keys(
+            [{'time': 0.0, 'value': 0.0}] + [{'time': t, 'value': v} for t, v in r_pts], t_cut
+        )})
 
-    mt_w = 210 if mode in ('slide_left', 'slide_right') else (140 if mode in ('slide_up', 'slide_down') else 150)
-    mt_h = 210 if mode in ('slide_up', 'slide_down') else (140 if mode in ('slide_left', 'slide_right') else 150)
+    if zero_pop and mode in ('zoom_in', 'zoom_out'):
+        mt_w, mt_h = _cap_motiontile_for_canvas(230, 230, w, h)
+    elif zero_pop and mode in ('spin_cw', 'spin_ccw'):
+        mt_w, mt_h = _cap_motiontile_for_canvas(185, 185, w, h)
+    else:
+        raw_mt_w = 210 if mode in ('slide_left', 'slide_right') else (140 if mode in ('slide_up', 'slide_down') else 150)
+        raw_mt_h = 210 if mode in ('slide_up', 'slide_down') else (140 if mode in ('slide_left', 'slide_right') else 150)
+        mt_w, mt_h = _cap_motiontile_for_canvas(raw_mt_w, raw_mt_h, w, h)
     effects_a = [
         {'name': 'ec.stylize.motiontile', 'values': {'tileCenter': [cx, cy], 'outputWidth': mt_w, 'outputHeight': mt_h, 'mirrorEdges': True}},
         blur_eff_a,
@@ -1839,7 +1866,7 @@ def _expand_velocity_cut(p, w, h, dur):
     # Layer B: exponential-out velocity inheritance from cut -> continuous drift settle to dur.
     b_scale_settle = motion_curves.sample_curve_values(t_cut, t_settle_b, scale_b_start, scale_b_rest, curve=in_curve, steps=8, round_digits=2)
     b_scale_keys = [{'time': t, 'value': [v, v]} for t, v in b_scale_settle]
-    if abs(scale_b_end - scale_b_rest) > 0.05 and dur > t_settle_b + 0.02:
+    if (zero_pop or abs(scale_b_end - scale_b_rest) > 0.05) and dur > t_settle_b + 0.02:
         b_scale_keys.append({'time': round(dur, 4), 'value': [scale_b_end, scale_b_end]})
     b_blur_keys = [
         {'time': t, 'value': round(max(0.0, v), 2)}
@@ -3973,6 +4000,7 @@ RECIPES = {
             'chromatic': '0..28 RGB aberration split at cut (default 9)',
             'glow': 'bool subtle entry flash decay on B (default false)',
             'time_ramp_boost': '1.0..4.0 optional monotonic timeRemap speed-ramp multiplier (default 1.0)',
+            'settle_to_100': 'bool force exact 100% scale & 0 deg rotation at both 0 and duration to prevent V1 overlay seam pops (default false)',
         },
         'builder': _expand_velocity_cut,
     },

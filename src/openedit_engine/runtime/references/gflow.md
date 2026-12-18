@@ -41,3 +41,8 @@
 ## 与半调纸拼贴 B-roll 工作流联动
 
 当口播或解说出现无法实拍或截屏的抽象概念句时，可将 `gflow image --model nano2` + `gflow video --initial-frame ... --end-frame ... --normalize` 接入 **三闸门审批流程**（先确认隐喻 → 再确认拼贴静帧 → 最后生成首尾帧组装动画），详见 [半调纸拼贴 B-roll 工作流](collage-broll.md)。
+
+## `T2V` / `R2V` / `I2V` 选型红线（防商业片死板）
+
+- **Flow `Ingredients to Video`（`gflow video --ref ...` = `r2v`）**：用于产品宣传片、美妆与品牌广告——参考图只锁产品/人物外观基因，机位与流体动态由文本释放，**禁止商业片每段先画分镜首帧再走 `i2v`**。
+- **Flow `Frames to Video`（`--initial-frame` / `--end-frame` = `i2v`）**：仅用于短剧/漫剧同场尾帧接力、密集中文包装特写或明确起止点过渡桥接；纯液体/蒸汽/空镜直接走 **`t2v`**。详见 [AIGC 全片型工作流](aigc-production-workflows.md)。

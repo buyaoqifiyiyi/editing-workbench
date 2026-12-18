@@ -2,7 +2,8 @@
 
 本手册聚焦 **提示词防穿帮、商业吸引力、双级审片与后期救片**：
 - **抽卡 vs 手搓边界**：单人纯走步、空镜底板等**简单原子素材**可用 AI 生成；**镜面/门框穿镜、精准对称倒影、前景遮挡擦除、残影分身与光学折射转场**等复杂高级特效严禁整段交给 AI 抽卡蒙混，只生成干净主体与底板，核心效果必须交由 `matting` + `EffectCraft`（`portal_mirror_composite`/`ghost_clone_echo`/`match_cut_mask_wipe`）与 `shader-fx`（`god_rays`/`glass_refraction`/`anamorphic_whip`）手搓可控合成；
-- **6 大视频模型提示词规范**（Seedance 2.5/2.0、Veo 3/3.1、Sora 2、Runway Gen-4、Kling 2.5、Wan 2.2）与 **8 项 OSS 生态参考**；
+- **6 大以上主流视频模型规范**（Veo 3.1、Seedance 2.5、Kling 3.0/4.x、Runway Gen-4.5/Aleph、Wan 2.6/2.7/3.0、Vidu Q3/Q4、Luma Ray 3、PixVerse V7、OmniHuman 1.5、Hailuo H3；Sora 2 已于 2026 年停服）与 **8 项 OSS 生态参考**（含 `Wan-VACE`/`LTX-2`/`HunyuanVideo 1.5`）；
+- **按片型分流生成模式**：短剧走 `continuity_first` 尾帧接力，化妆品/商业产品片走 [AIGC 全片型工作流](aigc-production-workflows.md) 的 `T2V` + 资产 `R2V` 动势优先分流；
 - 严格区分 **Planned（计划拍的）≠ Observed（抽帧/听审实见的）≠ Accepted Canon（可进成片）**。模型声称“无字幕/不穿帮”仍须双核验。
 
 ---
@@ -11,14 +12,16 @@
 
 | 模型 / 系列 | 核心提示词结构 | 时间轴与镜头组织 | 参考图 / I2V 铁律 | 声音与禁忌写法 |
 |---|---|---|---|---|
-| **Seedance 2.5 / 2.0** | **7 项清单**：`起点定格 → 因果接触顺序 → 落点 → 同步变化 → 收尾 → 运镜(有动机) → 声音时间线` | **2.5**：可用连续整数秒区间（`镜头1 [0:00–0:05]：`）；**2.0**：用 `镜头1：` + 因果先后（少用不稳时间戳） | `@素材` **单一职责**；`first_frame` + `last_frame` 锁首尾；已挂首帧时不复述图内衣貌 | 声音写连续时间线；“不要字幕”非 100% 可靠，必抽帧查 |
-| **Google Veo 3 / 3.1** | `[景别运镜] + [Subject] + [Action Chain] + [Context] + [光影] + [Audio/Dialogue]` | 4–8s 单镜走 **"This, and then that"** 线性微动作链，忌多重转折 | 最多 3 张参考图：**图管外观、文管运动与交互** | 用 `SFX:` 标物理拟音与底噪；用肯定式物理排他句替代否定词 |
-| **OpenAI Sora 2** | `Subject → Action → Environment → Camera → Lighting/Audio` | 动作拆成**明确节拍与步数**（如缓走四步、停顿半拍、压低帽檐） | 显式写出水花、蒸汽、阴影接触与反光物理交互 | 死守**单一美学主干**，不混叠矛盾风格词 |
-| **Runway Gen-4** | 纯自然语言**正向运动**描写（镜头与主体相对位移） | 单镜聚焦清晰连续动势，少过早硬切 | 用 `@subject` 锚定跨镜角色一致 | 避免堆叠负向词（防语义反转/发僵） |
-| **Kling 2.5** | 主体 + 运动向量 + 落点 + 简洁机位 | 单镜**严控 3–4 条指令上限**；1 镜 1 核心主体 | **I2V 严禁复述首帧外貌/衣着**，只写怎么动与**落点** | 禁用抽象副词堆叠，写清受力和回稳点 |
-| **Wan 2.2 (MoE)** | 主体 + 空间层次 + 速率幅度 + 光影 | 高噪定宏观轨迹，低噪合成材质纹理 | 写明 **`layered composition` / 前中后纵深**防平面化 | 明确运动速率与幅度防边缘糊边 |
-| **MiniMax H3（海螺 3）** | 官方三段式：`参考素材说明 → 核心创意（主风格+主体地点事件） → 画面过程说明 → 反向提示词` | 4–15s；支持多 Shot 分段或显式写“不要切镜”做一镜到底 | 全能参考上限 9 图/3 视频/3 音频（混合 `<=12`）；首尾帧 2 图不自动切镜 | 显式标注 J/L-cut；末尾附 `非叙事性音乐：N/A` |
-| **`HappyWan`（LibTV 多图全能参考）** | `35mm 电影风格主干 + {{Node id}} 人物/场景锚点 + 分秒运镜与物理约束` | `2–45s`，原生 **`21:9/16:9` `1080P @ 24fps`**；30s 大片拆 **2 段 `15s`** 并行生成，切点误差 `<0.05s`（**停用暗部/皮肤噪点重的 `MAGI-2` 30s 直出**） | 单段 `intent: "reference"` 绑 `<=6` 张图防稀释；人物用独立单张正/侧定妆（禁三视图拼版）；双人/头纱图须先 `1:1` 放大验真 | `enableSound: "on"` 同期风声/引擎/海浪/烟花可直接 `30%–42%` 低混；**`21:9` 手持道具近景必写明中景构图、头顶留足 headroom 与完整双眼防裁额头** |
+| **Seedance 2.5 / 2.0** | **7 项清单**：`起点定格 → 因果接触顺序 → 落点 → 同步变化 → 收尾 → 运镜(有动机) → 声音时间线` | **2.5**：30s 整数秒多镜（`Shot 1 [0-3s]:`）+ `480P Draft` 试片；**2.0**：`镜头1：` + 因果先后 | `@Image`/`@Video`/`@Audio` **单一职责**；`first_frame` + `last_frame` 锁首尾；已挂首帧时不复述外貌 | 声音用 `{对白}`/`<音效>`/`(BGM)`；“不要字幕”非 100% 可靠，必抽帧查 |
+| **Google Veo 3 / 3.1** | `[景别运镜] + [Subject] + [Action Chain] + [Context] + [光影] + [Audio/Dialogue]` | 4/6/8s 单镜或时间戳 Multi-Shot，线性微动作链忌多重转折 | **`Ingredients`**（`<=3` 张资产，商业首选）vs **`Frames`**（首尾过渡）；**`veo-fast`/`quality` 已停用** | 用 `SFX:` 标拟音；用肯定式物理排他句替代否定词 |
+| **Runway Gen-4.5 / Aleph** | 纯自然语言**正向运动**描写；`Aleph` 用 `[源视频] + [编辑范围] + [目标替换] + [保留约束]` | `Gen-4.5` 注重物理惯性与 HDR/ACEScg；`Act-Two` 做表演驱动 | `@subject` 锚定跨镜一致；`Aleph` 原位换品/重打光/去路人 | **官方不建议写负向词**（全正向直陈防发僵） |
+| **Kling 3.0 / O3 / 4.x** | 主体 + 运动向量 + 落点 + 简洁机位；支持 6 切导演模式与 `Motion Control` | 单镜**限 1 主体 + 1 运镜轴**；Multi-Shot 自动正反打 | **`Elements` 多角参考**；**I2V 严禁复述首帧外貌**，只写动作与落点；`4.5` 专精动漫 | 禁用抽象副词堆叠，写清受力和回稳点 |
+| **Wan 2.6/2.7/3.0 & VACE** | 主体 + 空间层次 + 速率幅度 + 光影（`2.6` 15s 多机位、`2.7` 视频修改、`3.0` 全模态） | `Starring` 跨镜稳脸；开源 `Wan 2.2+VACE` 可自托管局部重绘/换品/FLF2V | 写明 **`layered composition`** 与 `fixed/unmoving`（定机位防漂移） | 明确运动速率与幅度防边缘糊边 |
+| **Vidu Q3/Q4 & Luma Ray 3** | **Vidu**：主体参考+戏剧微表情+多语对白（Q4 2K/4K）；**Luma**：推理自然语段+手绘轨迹/HDR EXR | Vidu 强情感连续叙事；Luma `Draft → HiFi` 迭代 | 多主体独立参考图；Luma 帧标注直控运动轨迹 | Luma 禁堆负向词；Vidu 控多角色视线朝向 |
+| **PixVerse V7 & OmniHuman 1.5** | **PixVerse V7**：主体参考+音乐节拍运镜（MV/踩点）；**OmniHuman 1.5**：口播数字人自然微动作 | 按乐句切镜 / 对齐自然语音气口 | PixVerse 对接 BPM；OmniHuman 写明真实皮肤纹理（pores/peach fuzz） | 禁过度磨皮成“AI 塑料脸” |
+| **MiniMax Hailuo 2.3 / H3** | 官方三段式：`参考素材说明 → 核心创意（主风格+主体地点事件） → 画面过程说明 → 反向提示词` | 4–15s；支持多 Shot 分段或显式写“不要切镜”做一镜到底 | 全能参考上限 9 图/3 视频/3 音频（混合 `<=12`）；首尾帧 2 图不自动切镜 | 显式标注 J/L-cut；末尾附 `非叙事性音乐：N/A` |
+| **`HappyWan`（LibTV 多图参考）** | `35mm 电影风格主干 + {{Node id}} 人物/场景锚点 + 分秒运镜与物理约束` | `2–45s`，原生 **`21:9/16:9` `1080P @ 24fps`**；30s 大片拆 **2 段 `15s`** 并行生成 | 单段 `intent: "reference"` 绑 `<=6` 张图；人物用单张正/侧定妆（禁拼版） | `enableSound: "on"` 同期声低混；`21:9` 近景留足 `headroom` 防裁额头 |
+| **OpenAI Sora 2（已停服）** | 历史：`Subject → Action → Environment → Camera → Lighting/Audio` | **2026-04 停 App、2026-09 停 API** | 仅留历史 Prompt 语法参考，**新片勿选型** | 统一迁移至 Veo 3.1 / Seedance 2.5 / Kling / Runway |
 
 **通用单镜骨架**：`起点定格（朝向/重心/双手与支撑面）→ 因果动作（触发+单手/身体接触）→ 落点与同步（明确支撑点，不抢手才写环境变化）→ 机位运动（单轨迹）→ 声音时间线（对白归属 + 物理拟音 + 环境底声）`。
 
@@ -31,8 +34,8 @@
 3. **景深平面与人物数量双锁（防双景深断臂/分身）**：**严禁把同一人硬拆入前景微距手与后景虚化笑脸**——要么拆成两镜正反切，要么道具稳放桌盘内、后景人物垂手微笑看盘；显式声明人数（“画面仅单人，周围无路人与多余手”）防角落多手。
 4. **`Action PREVIS` 肢体唯一分配（防第三只手）**：每人只有左手+右手，全身强占双臂运动（潜游、跑跳、摊手、抬笼）**绝不叠加额外手持道具**——要么双手捧物贴胸随流滑行不划水，要么空手畅游；双人/双动作并发必指明左右手及另一手静止状态。
 5. **降级链 `L1→L4`、单责参考图与 `REF-TAIL`**：连崩镜绝不盲抽，按 **L1 锁简动作 → L2 拆成两镜 → L3 换桌面/过肩稳构图 → L4 改用已验真 2K 静帧浮点亚像素缓推或云端 3D** 降级；遵守 `One Job Per Reference` 与 `(path, role)` 去重；大转场切场（`REF-TAIL` C 类）**禁带上一镜尾帧**防残影污染。
-6. **禁实体比喻词、防小字污染与就地正向内联**：视频模型会把任何比喻或反面实体词画出来（禁用“像美人鱼”“鬼魅般”“禁咬苹果脆响”），只写纯粹服装/肢体物理与柔和闷响质地；围裙/包装小字在 2K 生图阶段走高字准渠道配 `1:1` 裁切核字（见 [第 1 阶段：母版锁相与预算门禁](../guides/production.md#第-1-阶段母版锁相与预算门禁防多镜漂移)），视频少近停；用正句内联状态（“稳坐盘中带柔影 / 唇周洁净”）代替末尾堆“不要”。
-7. **长视频一镜优先、三阶防跳脱与防 3D 变真人**：同场戏**能一镜/单段包住绝不独立拆生**；超长需分段必走**真实尾帧接力（`i2v` / `gflow bridge` / `extend`）**并锁死空间轴线与道具制式；独立段切点只放物理遮挡或大景别跳切上。**3D 动画全片禁用 `hyper-realistic`/`photorealistic`/`live-action`**（含开头 1–2s 无人空镜），统一 `stylized 3D animated feature film look + appetizing stylized 3D food shading` 防人物被染出毛孔真人化。
+6. **禁实体比喻词、防小字污染与就地正向内联**：视频模型会把任何比喻或反面实体词画出来（禁用“像美人鱼”“鬼魅般”“禁咬苹果脆响”），只写纯粹服装/肢体物理与柔和闷响质地；围裙/包装小字在 2K 生图阶段走高字准渠道配 `1:1` 裁切核字（见 [第 1 阶段：按片型选生镜轨、母版锁相与预算门禁](../guides/production.md#第-1-阶段按片型选生镜轨母版锁相与预算门禁)），视频少近停；用正句内联状态（“稳坐盘中带柔影 / 唇周洁净”）代替末尾堆“不要”。
+7. **分片型选尾帧接力 vs 动势优先、以及防 3D 变真人**：**连续叙事剧集（`continuity_first`）**同场戏能单段包住不拆生，跨段必走**真实尾帧接力（`i2v` / `gflow bridge` / `extend`）**锁天色轴线；**化妆品/商业产品片（`motion_first`）**则禁用逐镜硬锁首帧，改用 **`T2V` + 资产 `R2V`** 释放物理流体与运镜（仅密字/Hero 定版用 `I2V`/3D，见 [AIGC 全片型工作流](aigc-production-workflows.md)）。**3D 动画全片禁用 `hyper-realistic`/`photorealistic`/`live-action`**，统一 `stylized 3D animated feature film look + appetizing stylized 3D food shading` 防真人化。
 
 ### 高危场景提示词改写速查表
 
@@ -97,9 +100,11 @@
 
 - **衔接入口**：分镜提示词与全片型创作见 [全片型剧本写作](screenwriting-craft.md)、[全类型片呈现指南](genre-playbooks.md)、[电影分镜与场面调度](storyboard-blocking-camera.md)、[提示词编译与生图母版](prompt-compilation-craft.md) 及 [短剧全流程](short-drama.md)；商业拉片见 [产品宣传片](product-promo.md) + [创作修订](creative-review.md) + 三章；声音母带见 `sfx-search`/`separate`/`audio-master`；审片救片见 [全链路制片](../guides/production.md) + `audit` + 四章；开源追溯见 [知识来源](creative-knowledge-sources.md)。
 
-## LibTV Agent 免费策划取回要点
+## LibTV Skill 0 积分策划/抽词取回与清洗要点
 
-- `get_agent_status` 返回的 `recentMessages[].preview` 会在约 `2000` 字处截断；需同一会话续写：`run_agent(autoGenerate=false, runId=<上一轮runId>)` 分段输出，每段要求 `<=1500` 字、在段落或表格边界截断并标 `【待续】`/`【完】`，若又触及上限则从断句处接着要。
+- `search_skill_templates` 须传**单个无空格中文关键词**（空格多词易返回空），优先选高迭代版本（`v1.0.5+` / `v1.0.10+`）。
+- `get_agent_status` 返回的 `recentMessages[].preview` 会在约 `2000` 字符（含英文、空格与符号）处截断；需同一会话传精确 `runId` + `agentSession` 续写：`run_agent(autoGenerate=false, ...)` 分段输出，每段总字符严格控在 `<=1100–1300`（纯中文可放宽至 `1500`）、在段落或表格边界暂停并标 `【待续】`/`【完】`，若又触及上限则从断句处接着要。
+- 抽回资产/分镜/运镜 Skill 提示词后，严禁直接照搬原样生图：须按 [提示词编译规范](prompt-compilation-craft.md#libtv-全流程-skill-0-积分抽词与本地三步清洗) 做**本地三步清洗**（去私有 IP 残留与占位符 → 剥 `NEG:` 与内联 `NOT ...` 正向去污 → 视频参考拆单张纯净图）并过 `openedit prompt-craft lint`。
 - `runId` 与 `upload_id` 一律从工具输出原样复制，严禁手打漏字符触发 `AGENT_RUN_NOT_FOUND`。
 - 若遇到 MCP SSE 断连，等待约 `90s`（调用 `schedule`）确认 `doctor` 恢复后用原 `path` 与 `upload_id` 重试 `upload_complete`，不要重新申请 ticket 重传。
 - `pendingActions` 出现任何需扣费项一律 `resolve_agent_action` 选 `reject`/`cancel`，`confirmSpend` 永远为 `false`。

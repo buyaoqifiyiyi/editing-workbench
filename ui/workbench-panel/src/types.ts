@@ -139,6 +139,18 @@ export interface SettingsUpdate {
   models_cache?: ModelsCacheMode;
 }
 
+export interface CompanionWorkbenchItem {
+  id: string;
+  display_name: string;
+  installed: boolean;
+  ready: boolean;
+  version?: string | null;
+  plugin_dir?: string;
+  photocraft_installed?: boolean;
+  lightcraft_installed?: boolean;
+  capabilities?: string[];
+}
+
 export interface WorkbenchState {
   core: {
     version: string;
@@ -152,6 +164,7 @@ export interface WorkbenchState {
   tiers?: TierItem[];
   extensions: ExtensionItem[];
   components?: ComponentItem[];
+  companions?: CompanionWorkbenchItem[];
   cloud?: {
     ready?: boolean;
     warnings?: string[];

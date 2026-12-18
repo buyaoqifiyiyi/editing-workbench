@@ -92,6 +92,7 @@ _SCRIPTS = {
     'bootstrap': ('bootstrap_tools.py', 'Tiered installer and readiness checker for external open-source tools and offline AI model weights.'),
     'cloud': ('cloud_runtime.py', 'Inspect 3-layer zero-compute Colab+Drive cloud readiness, manage cloud-manifest.json, stop active Colab sessions, and run rclone-backed high-VRAM cloud tasks.'),
     'extensions': ('extensions.py', 'Inspect, install, or uninstall the Antigravity Video Workbench core plugin, on-demand sub-plugins (gflow/colab/hyperframes/motion), and optional offline AI packs.'),
+    'retouch-bridge': ('retouch_bridge.py', 'Exchange frames, layered .pcraft compositions, RGBA overlays, and .cube LUTs with Retouch Workbench (PS).'),
     'checks': ('run_checks.py', 'Run registered open-source self-checks in isolated temporary directories.'),
 }
 
@@ -940,6 +941,8 @@ OPERATION_SCHEMAS = {
                 'is_video': _bool_param('--is-video'),
                 'cast_bible': _str_param('--cast-bible'),
                 'shots': _str_param('--shots'),
+                'workflow_mode': _str_param('--workflow-mode', choices=('motion_first', 'hybrid_precision', 'continuity_first', 'performance_driven')),
+                'genre': _str_param('--genre', choices=('beauty_cosmetics', 'food_beverage', 'hardware_3c', 'fashion_luxury', 'automotive_brand', 'short_drama', 'ai_comic_drama', 'ecommerce_ugc', 'corporate_promo', 'explainer_mv_trailer')),
             },
             'image': {
                 'prompt': _str_param('--prompt', required=True),
@@ -1007,10 +1010,14 @@ OPERATION_SCHEMAS = {
         'params': {},
         'subcommands': {
             'list': {
-                'category': _str_param('--category', choices=('all', 'camera', 'phase', 'scale', 'lens', 'lighting', 'film_stock', 'models')),
+                'category': _str_param('--category', choices=('all', 'camera', 'phase', 'scale', 'lens', 'lighting', 'film_stock', 'models', 'workflows', 'genres', 'model_profiles')),
+            },
+            'route': {
+                'genre': _str_param('--genre', required=True, choices=('beauty_cosmetics', 'food_beverage', 'hardware_3c', 'fashion_luxury', 'automotive_brand', 'short_drama', 'ai_comic_drama', 'ecommerce_ugc', 'corporate_promo', 'explainer_mv_trailer')),
+                'shot_role': _str_param('--shot-role', choices=('sensory_broll', 'product_action', 'hero_packshot', 'dialogue_continuity', 'performance_ugc', 'complex_vfx')),
             },
             'compile': {
-                'model': _str_param('--model', choices=('veo', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan', 'flux', 'midjourney', 'gpt_image', 'seedream', 'nano3')),
+                'model': _str_param('--model', choices=('veo', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan', 'vidu', 'luma', 'pixverse', 'omnihuman', 'flux', 'midjourney', 'gpt_image', 'seedream', 'nano3', 'qwen_image')),
                 'medium': _str_param('--medium', choices=('live_action', '3d_animation', '2d_anime')),
                 'lang': _str_param('--lang', choices=('zh', 'en')),
                 'scale': _str_param('--scale', choices=('ecu', 'cu', 'mcu', 'ms', 'mls', 'ws', 'ews', 'ots', 'pov', 'low_angle', 'high_angle', 'top_down')),
@@ -1037,11 +1044,13 @@ OPERATION_SCHEMAS = {
                 'style_notes': _str_param('--style-notes'),
                 'shots': _str_param('--shots'),
                 'cast_bible': _str_param('--cast-bible'),
+                'workflow_mode': _str_param('--workflow-mode', choices=('motion_first', 'hybrid_precision', 'continuity_first', 'performance_driven')),
+                'genre': _str_param('--genre', choices=('beauty_cosmetics', 'food_beverage', 'hardware_3c', 'fashion_luxury', 'automotive_brand', 'short_drama', 'ai_comic_drama', 'ecommerce_ugc', 'corporate_promo', 'explainer_mv_trailer')),
                 'out': _str_param('--out'),
             },
             'lint': {
                 'prompt': _str_param('--prompt'),
-                'model': _str_param('--model', choices=('veo', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan', 'flux', 'midjourney', 'gpt_image', 'seedream', 'nano3')),
+                'model': _str_param('--model', choices=('veo', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan', 'vidu', 'luma', 'pixverse', 'omnihuman', 'flux', 'midjourney', 'gpt_image', 'seedream', 'nano3', 'qwen_image')),
                 'medium': _str_param('--medium', choices=('live_action', '3d_animation', '2d_anime')),
                 'duration': _num_param('--duration'),
                 'aspect': _str_param('--aspect'),
@@ -1051,6 +1060,8 @@ OPERATION_SCHEMAS = {
                 'ref': _list_param('--ref', 'string', repeat=True),
                 'cast_bible': _str_param('--cast-bible'),
                 'shots': _str_param('--shots'),
+                'workflow_mode': _str_param('--workflow-mode', choices=('motion_first', 'hybrid_precision', 'continuity_first', 'performance_driven')),
+                'genre': _str_param('--genre', choices=('beauty_cosmetics', 'food_beverage', 'hardware_3c', 'fashion_luxury', 'automotive_brand', 'short_drama', 'ai_comic_drama', 'ecommerce_ugc', 'corporate_promo', 'explainer_mv_trailer')),
             },
         },
     },
@@ -1463,7 +1474,7 @@ OPERATION_SCHEMAS = {
         'preset': _str_param('--preset', choices=('streaming', 'streaming_aac', 'podcast', 'broadcast')),
         'profile': _str_param('--profile', choices=(
             'anime_mix', 'lyrical_mv', 'vlog', 'explainer_vertical', 'explainer_horizontal',
-            'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary', 'cinema_trailer',
+            'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary', 'cinema_trailer', 'motion_showreel',
         ), description='Optional genre style profile for discipline and forbidden-recipe QC'),
         'contact_sheet': _bool_param('--contact-sheet', 'Generate qc_contact_sheet.jpg from cut points and uniform frames'),
         'visual_qc': _bool_param('--visual-qc', 'Sample export frames for highlight blowout and near-black QC'),
@@ -1532,13 +1543,13 @@ OPERATION_SCHEMAS = {
             'show': {
                 'profile': _str_param('--profile', required=True, choices=(
                     'anime_mix', 'lyrical_mv', 'vlog', 'explainer_vertical', 'explainer_horizontal',
-                    'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary', 'cinema_trailer',
+                    'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary', 'cinema_trailer', 'motion_showreel',
                 )),
             },
             'scaffold': {
                 'profile': _str_param('--profile', required=True, choices=(
                     'anime_mix', 'lyrical_mv', 'vlog', 'explainer_vertical', 'explainer_horizontal',
-                    'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary', 'cinema_trailer',
+                    'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary', 'cinema_trailer', 'motion_showreel',
                 )),
                 'clips': _list_param('--clips', 'string', required=True),
                 'out': _str_param('--out', required=True),
@@ -1677,7 +1688,7 @@ OPERATION_SCHEMAS = {
             },
             'profiles': {},
             'run': {
-                'task': _str_param('--task', required=True, choices=('matting-hr', 'sam2', 'music-gen-xl', 'transcribe', 'separate', 'depth', 'shot-search', 'render-build', 'vace', 'sr-upscale', 'trellis-3d', 'blender-render', 'rife-vfi', 'vlm-review')),
+                'task': _str_param('--task', required=True, choices=('matting-hr', 'sam2', 'music-gen-xl', 'transcribe', 'separate', 'depth', 'shot-search', 'render-build', 'vace', 'sr-upscale', 'trellis-3d', 'blender-render', 'rife-vfi', 'vlm-review', 'blooper-qc')),
                 'input': _str_param('--input'),
                 'out': _str_param('--out'),
                 'profile': _str_param('--profile', choices=('t4-16g', 'l4-24g', 'a100-80g')),
@@ -1705,6 +1716,29 @@ OPERATION_SCHEMAS = {
                 'dry_run': _bool_param('--dry-run'),
                 'engine_dir': _str_param('--engine-dir'),
                 'tools_dir': _str_param('--tools-dir'),
+            },
+        },
+    },
+    'retouch-bridge': {
+        'params': {},
+        'subcommands': {
+            'status': {
+                'plugins_dir': _str_param('--plugins-dir'),
+            },
+            'extract-frame': {
+                'video': _str_param('--video', required=True),
+                'time': _num_param('--time', required=True),
+                'out_dir': _str_param('--out-dir', required=True),
+                'intent': _str_param('--intent', choices=('cover_poster', 'i2v_keyframe', 'video_frame_retouch')),
+                'notes': _str_param('--notes'),
+            },
+            'import-handoff': {
+                'manifest': _str_param('--manifest', required=True),
+                'out_dir': _str_param('--out-dir', required=True),
+                'import_as': _str_param('--import-as', choices=('composition', 'compositionLayerSizes', 'footage')),
+                'render_overlay': _bool_param('--render-overlay'),
+                'duration': _num_param('--duration'),
+                'fps': _num_param('--fps'),
             },
         },
     },
@@ -1972,6 +2006,10 @@ _KNOWLEDGE_SYNONYMS = (
      ('prompt-craft', '运镜', '提示词', '编译', 'dolly_in', 'rack_focus', 'lint', 'prompt_guard', '2d_anime', '3d_animation')),
     (('白模', '白膜', '红白模', '素体', '球关节', '白盒', '预演', '照片反解', '渲染前体检', 'whitebox', 'mannequin', 'video-to-mannequin', 'scene.json', 'photo-grid'),
      ('whitebox', '白模', '红白模', '白盒', '预演', '照片反解', 'probe', 'scene.json', 'mannequin', 'whitebox-mannequin')),
+    (('aigc工作流', '动势优先', 'motion_first', '美妆', '化妆品', '护肤', '香氛', '死板', '不用关键帧', 'r2v', 't2v', 'i2v', 'v2v', 'ingredients', '多图参考', '全能参考', '动作迁移', '产品替换', '重打光'),
+     ('aigc', '动势优先', 'motion_first', '美妆', '化妆品', 'r2v', 't2v', 'i2v', 'v2v', 'ingredients', '多图参考', '产品替换', 'aigc-production-workflows', 'product-promo')),
+    (('vidu', 'luma', 'ray 3', 'pixverse', 'omnihuman', 'aleph', 'vace', 'ltx-2', 'hunyuanvideo', 'qwen image', 'qwen-image', 'flux.2', 'kling 3.0', 'kling 4.0', 'wan 2.6', 'wan 2.7', 'wan 3.0', 'seedance 2.5', 'sora停服', '漫剧', 'ugc带货'),
+     ('vidu', 'luma', 'pixverse', 'omnihuman', 'aleph', 'vace', 'ltx-2', 'hunyuanvideo', 'qwen', 'flux', 'kling', 'wan', 'seedance', 'sora', 'aigc-production-workflows', 'prompt-compilation-craft')),
 )
 _KNOWLEDGE_STOP = frozenset(('如何', '怎么', '这个', '那个', '一个', '我们', '需要', '可以', '应该', '一下', '问题', '什么'))
 _ANCHOR_RE = re.compile(r'^<a\s+id=["\']([^"\']+)["\']\s*>\s*</a>\s*$')

@@ -1236,10 +1236,12 @@ class CloudRuntimeTests(unittest.TestCase):
         import component_review
         import upstream_guard
 
-        # 1. component_review covers cloud_trellis2 & cloud_qwen3_vl (14 cloud items total)
+        # 1. component_review covers cloud_trellis2, cloud_qwen3_vl & blooper-qc models (18 cloud items total)
         self.assertIn('cloud_trellis2', component_review.CLOUD_GROUP_ITEMS)
         self.assertIn('cloud_qwen3_vl', component_review.CLOUD_GROUP_ITEMS)
-        self.assertEqual(len(component_review.CLOUD_GROUP_ITEMS), 14)
+        for bk in ('cloud_videoscore2', 'cloud_grounding_dino', 'cloud_opencv_yunet', 'cloud_opencv_sface'):
+            self.assertIn(bk, component_review.CLOUD_GROUP_ITEMS)
+        self.assertEqual(len(component_review.CLOUD_GROUP_ITEMS), 18)
         self.assertEqual(component_review._CLOUD_PINNED_MAP.get('cloud_trellis2'), 'trellis2')
         self.assertEqual(component_review._CLOUD_HF_TARGETS.get('cloud_qwen3_vl'), 'Qwen/Qwen3-VL-8B-Instruct')
 
@@ -1296,6 +1298,192 @@ class CloudRuntimeTests(unittest.TestCase):
              patch.object(cloud_runtime, 'init_manifest', return_value={}):
             upstream_guard.sync_cloud_linux_tools(['filmcraft'], target_tags={'filmcraft': 'v0.21.1'}, timeout=45)
         mock_sync.assert_called_once_with(apps=('filmcraft',), target_tags={'filmcraft': 'v0.21.1'}, timeout=45)
+
+    def test_blooper_qc_validation_oob_guard_smart_upload_and_remote_ast(self):
+        from types import SimpleNamespace
+
+        # 1. Default validation & aliases & preset deduplication
+        spec = cloud_tasks.validate_task_spec({
+            'id': 'bq1',
+            'task': 'blooper-qc',
+            'input': 'cut.mp4',
+            'params': {
+                'preset': 'ancient_china',
+                'forbidden_objects': ['Wristwatch', 'modern tripod'],
+                'reference_images': ['ref_hero.jpg'],
+            },
+        })
+        self.assertEqual(spec['model'], 'Qwen/Qwen3-VL-8B-Instruct')
+        self.assertEqual(spec['params']['vlm_model'], 'Qwen/Qwen3-VL-8B-Instruct')
+        self.assertEqual(spec['params']['physics_model'], 'TIGER-Lab/VideoScore2')
+        self.assertEqual(spec['params']['detector_model'], 'IDEA-Research/grounding-dino-base')
+        self.assertEqual(spec['params']['stages'], ['physics', 'face', 'objects', 'continuity'])
+        self.assertEqual(spec['extra_inputs']['reference_images'], ['ref_hero.jpg'])
+        resolved_objs = spec['params']['resolved_forbidden_objects']
+        self.assertEqual([o.lower() for o in resolved_objs].count('wristwatch'), 1)
+        self.assertIn('modern tripod', resolved_objs)
+
+        spec_override = cloud_tasks.validate_task_spec({
+            'id': 'bq2',
+            'task': 'blooper-qc',
+            'input': 'cut.mp4',
+            'params': {'vlm_model': '7b', 'detector_model': 'gdino-tiny', 'stages': ['physics', 'continuity']},
+        })
+        self.assertEqual(spec_override['model'], 'Qwen/Qwen2.5-VL-7B-Instruct')
+        self.assertEqual(spec_override['params']['detector_model'], 'IDEA-Research/grounding-dino-tiny')
+        self.assertEqual(spec_override['params']['stages'], ['physics', 'continuity'])
+
+        with self.assertRaises(ValueError):
+            cloud_tasks.validate_task_spec({'task': 'blooper-qc', 'input': 'cut.mp4', 'params': {'stages': ['unknown']}})
+        with self.assertRaises(ValueError):
+            cloud_tasks.validate_task_spec({'task': 'blooper-qc', 'input': 'cut.mp4', 'params': {'preset': 'sci_fi_invalid'}})
+
+        # 2. Unconditional rejection of gated / non-OOB models (even with commercial_only=False)
+        for bad_model in ('l8cv/BusterX-plusplus', 'busterx'):
+            for comm_flag in (True, False):
+                with self.assertRaises(ValueError):
+                    cloud_tasks.validate_task_spec(
+                        {'task': 'blooper-qc', 'model': bad_model, 'input': 'cut.mp4'},
+                        commercial_only=comm_flag,
+                    )
+                with self.assertRaises(ValueError):
+                    cloud_tasks.validate_task_spec(
+                        {'task': 'blooper-qc', 'input': 'cut.mp4', 'params': {'physics_model': bad_model}},
+                        commercial_only=comm_flag,
+                    )
+
+        # 3. Commercial guard rejects insightface / visionreward when commercial_only=True
+        for nc_key, nc_val in (('model', 'zai-org/VisionReward-Video'), ('detector_model', 'insightface')):
+            p_kw = {'vlm_model': nc_val} if nc_key == 'model' else {nc_key: nc_val}
+            with self.assertRaises(ValueError):
+                cloud_tasks.validate_task_spec(
+                    {'task': 'blooper-qc', 'input': 'cut.mp4', 'params': p_kw},
+                    commercial_only=True,
+                )
+
+        # 4. Compiled remote script AST & required stages & zero rclone
+        script = cloud_tasks.build_batch_remote_script('gdrive', 'scratch/test-blooper', [spec])
+        ast.parse(script)
+        for sym in (
+            'def _run_blooper_qc(',
+            'visual quality:',
+            'FaceDetectorYN',
+            'FaceRecognizerSF',
+            'AutoModelForZeroShotObjectDetection',
+            'vace_fix_suggestions.json',
+            'cut_pairs.jpg',
+            'suspect_crops.jpg',
+        ):
+            self.assertIn(sym, script)
+        self.assertNotIn('rclone', script.lower())
+
+        # 5. Smart upload 1280p/8fps proxy & no_preshrink honoring + dry-run + api schema
+        with tempfile.TemporaryDirectory(prefix='oe-blooper-test-') as tmp:
+            root = Path(tmp)
+            big_vid = root / 'cut.mp4'
+            big_vid.write_bytes(b'X' * (12 * 1024 * 1024))
+            ref_img = root / 'ref.jpg'
+            ref_img.write_bytes(b'IMG')
+            shrink_dir = root / 'shrink'
+            shrink_dir.mkdir()
+            ff_cmds = []
+
+            def _fake_ff(cmd, **_kw):
+                ff_cmds.append(list(cmd))
+                Path(cmd[-1]).write_bytes(b'P' * 1024)
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            with patch.object(cloud_runtime.shutil, 'which', return_value='ffmpeg.exe'), \
+                 patch.object(cloud_runtime.subprocess, 'run', side_effect=_fake_ff):
+                out_proxy, meta_proxy = cloud_runtime._prepare_smart_upload('blooper-qc', big_vid, {}, shrink_dir)
+                self.assertEqual(out_proxy.suffix, '.mp4')
+                self.assertIn('1280p/8fps', meta_proxy['mode'])
+                self.assertTrue(any("scale='min(1280,iw)':-2:flags=lanczos" in c for c in ff_cmds))
+                out_raw, meta_raw = cloud_runtime._prepare_smart_upload('blooper-qc', big_vid, {'no_preshrink': True}, shrink_dir)
+                self.assertEqual(out_raw, big_vid)
+                self.assertIsNone(meta_raw)
+
+            eng = root / 'engine'
+            eng.mkdir()
+            extensions.save_settings(engine_dir=eng, compute_mode='cloud_thin', cloud_profile='l4-24g')
+            fake_l1 = {'ready': True, 'colab_cli': 'colab.exe', 'rclone_cli': 'rclone.exe', 'rclone_remote': {'remote_name': 'gdrive'}, 'drive_workspace': {'path': str(root / 'drive')}}
+            with patch.object(cloud_runtime, 'probe_layer1', return_value=fake_l1):
+                dry = cloud_runtime.run_cloud_task(
+                    task='blooper-qc',
+                    input_path=str(big_vid),
+                    params={'preset': 'ancient_china', 'reference_images': [str(ref_img)]},
+                    dry_run=True,
+                    engine_dir=eng,
+                )
+            self.assertEqual(dry['status'], 'dry_run')
+            self.assertEqual(dry['task'], 'blooper-qc')
+            self.assertEqual(dry['model_id'], 'Qwen/Qwen3-VL-8B-Instruct')
+
+        tokens = api.arguments_from_params('cloud', {'subcommand': 'run', 'task': 'blooper-qc', 'dry_run': True})
+        self.assertEqual(tokens, ['run', '--task', 'blooper-qc', '--dry-run'])
+
+    def test_blooper_qc_vs2_score_parser_modes_and_cut_times(self):
+        # 1. VideoScore2 score parsing across real Colab em-dash outputs and official format
+        real_s1 = (
+            "<think>\nGround-truth scores: Visual Quality 3; Text-to-Video Alignment 4; Physical Consistency 4.\n</think>\n\n"
+            "(1) visual quality \u2013 clarity, smoothness, artifacts: 3\n"
+            "(2) text-to-video alignment \u2013 fidelity to the prompt: 4\n"
+            "(3) physical/common-sense consistency \u2013 naturalness and physics plausibility: 4"
+        )
+        real_s3 = (
+            "<think>\nGround-truth scores: Visual Quality 3; Text-to-Video Alignment 4; Physical Consistency 3.\n</think>\n\n"
+            "(1) visual quality \u2013 clarity, smoothness, artifacts: 3\n"
+            "(2) text-to-video alignment \u2013 fidelity to the prompt: 4\n"
+            "(3) physical/common-sense consistency \u2013 naturalness and physics plausibility: 3"
+        )
+        real_s4 = (
+            "<think>\n...\n</think>\n\n"
+            "(1) visual quality \u2013 clarity, smoothness, artifacts: 3\n"
+            "(2) text-to-video alignment: 4\n"
+            "(3) physical/common-sense consistency: 3"
+        )
+        official_fmt = "visual quality: 2; text-to-video alignment: 5, physical/common-sense consistency: 1"
+        self.assertEqual(cloud_tasks.parse_videoscore2_scores(real_s1), (3, 4, 4))
+        self.assertEqual(cloud_tasks.parse_videoscore2_scores(real_s3), (3, 4, 3))
+        self.assertEqual(cloud_tasks.parse_videoscore2_scores(real_s4), (3, 4, 3))
+        self.assertEqual(cloud_tasks.parse_videoscore2_scores(official_fmt), (2, 5, 1))
+
+        # 2. Mode & cut_times validation
+        raw_spec = cloud_tasks.validate_task_spec({
+            'id': 'braw', 'task': 'blooper-qc', 'input': 'raw.mp4',
+            'params': {'mode': 'raw_clip'},
+        })
+        self.assertEqual(raw_spec['params']['mode'], 'raw_clip')
+        self.assertTrue(raw_spec['params']['single_shot'])
+        self.assertEqual(raw_spec['params']['cut_times'], [])
+
+        montage_spec = cloud_tasks.validate_task_spec({
+            'id': 'bmont', 'task': 'blooper-qc', 'input': 'rough.mp4',
+            'params': {'mode': 'commercial_montage', 'cut_times': [13.5, 3.2, 13.5]},
+        })
+        self.assertEqual(montage_spec['params']['mode'], 'commercial_montage')
+        self.assertFalse(montage_spec['params']['single_shot'])
+        self.assertEqual(montage_spec['params']['cut_times'], [3.2, 13.5])
+
+        drama_spec = cloud_tasks.validate_task_spec({
+            'id': 'bdrama', 'task': 'blooper-qc', 'input': 'drama.mp4',
+            'params': {'mode': 'continuity_drama'},
+        })
+        self.assertEqual(drama_spec['params']['mode'], 'continuity_drama')
+
+        with self.assertRaises(ValueError):
+            cloud_tasks.validate_task_spec({'task': 'blooper-qc', 'input': 'a.mp4', 'params': {'mode': 'invalid_mode'}})
+        with self.assertRaises(ValueError):
+            cloud_tasks.validate_task_spec({'task': 'blooper-qc', 'input': 'a.mp4', 'params': {'single_shot': True, 'cut_times': [2.0]}})
+        with self.assertRaises(ValueError):
+            cloud_tasks.validate_task_spec({'task': 'blooper-qc', 'input': 'a.mp4', 'params': {'mode': 'raw_clip', 'cut_times': [2.0]}})
+
+        # 3. Remote script AST & anti-false-positive/mode tokens & zero rclone
+        script = cloud_tasks.build_batch_remote_script('gdrive', 'scratch/test-opt', [montage_spec])
+        ast.parse(script)
+        for tok in ('def _parse_vs2_scores(', 'CANDIDATES ONLY', 'cut_source', 'cross_shot_changes'):
+            self.assertIn(tok, script)
+        self.assertNotIn('rclone', script.lower())
 
 
 if __name__ == '__main__':

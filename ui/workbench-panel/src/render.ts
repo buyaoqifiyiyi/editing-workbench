@@ -596,6 +596,22 @@ function renderSummaryStrip(s: WorkbenchState, ctx: RenderContext): HTMLElement 
       el('span', { className: 'ledger-label' }, '扩展插件'),
       el('span', { className: 'ledger-val' }, `${extsReady}/${extsTotal}`),
     ),
+    ...(() => {
+      const psComp = (s.companions || []).find((c) => c.id === 'retouch-workbench');
+      if (!psComp) return [];
+      const psLabel = psComp.ready
+        ? `PS 修图工作台 (已就绪${psComp.version ? ` v${psComp.version}` : ''})`
+        : (psComp.installed ? 'PS 修图工作台 (已安装)' : 'PS 修图工作台 (未安装)');
+      return [
+        el(
+          'div',
+          { className: 'ledger-item' },
+          el('span', { className: 'ledger-label' }, '协作伙伴'),
+          el('span', { className: 'ledger-val' }, psLabel),
+          psComp.ready ? el('span', { className: 'ledger-sub' }, '支持 .pcraft 分层导入 / 共享 Colab & Flow') : null,
+        ),
+      ];
+    })(),
   );
 
   return el(

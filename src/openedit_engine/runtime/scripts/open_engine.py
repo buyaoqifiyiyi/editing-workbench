@@ -48,6 +48,7 @@ def _build_capability_routing(
         'blender_render': bool(blender_ok),
         'vace': False,
         'vlm_review': False,
+        'blooper_qc': False,
         'render_build': bool(core_ok),
     }
     routing = {}

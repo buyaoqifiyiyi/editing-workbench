@@ -242,6 +242,18 @@ CLOUD_CAPABILITIES = {
         'verified_key': 'qwen_vl_review',
         'non_commercial_alternatives': None,
     },
+    'blooper_qc': {
+        'label': '云端全维穿帮审查 (VideoScore2 + YuNet/SFace + Grounding DINO + Qwen3-VL)',
+        'model_id': 'TIGER-Lab/VideoScore2 + Qwen/Qwen3-VL-8B-Instruct + IDEA-Research/grounding-dino-base',
+        'min_vram_gb': 12,
+        'min_profile': 't4-16g',
+        'license': 'Apache-2.0 / MIT',
+        'commercial_safe': True,
+        'delivery': 'drive_lazy_cache',
+        'operation': 'cloud',
+        'verified_key': 'blooper_qc',
+        'non_commercial_alternatives': 'InsightFace / VisionReward (非商用拦截); BusterX++ (Gated 非开箱即用拦截)',
+    },
 }
 
 
@@ -1728,7 +1740,7 @@ def _prepare_smart_upload(task_name, src_path, params, tmp_dir):
     """Losslessly strip audio or build light analysis proxy for non-visual tasks; visual tasks stay byte-identical."""
     src = Path(src_path)
     p = params or {}
-    if task_name not in ('transcribe', 'separate', 'vlm-review', 'shot-search') or p.get('no_preshrink'):
+    if task_name not in ('transcribe', 'separate', 'vlm-review', 'blooper-qc', 'shot-search') or p.get('no_preshrink'):
         return src, None
     try:
         orig_sz = src.stat().st_size
@@ -1767,6 +1779,16 @@ def _prepare_smart_upload(task_name, src_path, params, tmp_dir):
             '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p', str(out_file),
         ]
         tag = '960p/4fps analysis proxy'
+    elif task_name == 'blooper-qc':
+        if suf in _IMAGE_EXTS:
+            return src, None
+        out_file = Path(tmp_dir) / f'{src.stem}_qcproxy.mp4'
+        cmd = [
+            ffmpeg, '-hide_banner', '-loglevel', 'error', '-y', '-i', str(src),
+            '-an', '-vf', "scale='min(1280,iw)':-2:flags=lanczos", '-r', '8',
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', str(out_file),
+        ]
+        tag = '1280p/8fps QC proxy'
     elif task_name == 'shot-search':
         if suf in _IMAGE_EXTS:
             return src, None

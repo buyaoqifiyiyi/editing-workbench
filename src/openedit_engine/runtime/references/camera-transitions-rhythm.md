@@ -19,3 +19,10 @@
    - **拒当机械“变速齿轮”**：用 `beat-apply --groove-mode tight_loose` 保持“一张一弛（快慢快 / 三紧一松）”；
    - **高密蓄力与高潮留白**：干净特写 `3–10 帧` 蓄力快切后接 `0.5–1.5s` 短暂抽空停顿（`editorial-ops inject-pause --mode pre_climax` / [声画先入后出桥接](creative-knowledge-techniques.md#声画桥接与信息错位)），重砸在 Drop 第 1 拍爆发；
    - **多层叠加节奏**：AE/叠层合成可保持 `main_track` 稳态（0–6 段底片），靠上层文字/遮罩按 **0.5–0.9s（密集 MV）** 或 **1.3s+（蓄力）** 轮换出节奏感（参见 [节拍卡点](beat-marking.md)）。
+
+## 四、高密炫技片无痕转场与防踩坑纪律
+
+- **零跳变桥接**：`velocity_cut` 叠层须启 `settle_to_100: true`（或用 `whip_transition`）锁死首尾 `100%` 缩放与 `0°` 旋转；入场源时钟按半程前扣并用 `tpad` 补短尾，防跳帧与回弹。
+- **FFmpeg 自定义几何光刃色彩坑**：`xfade=transition=custom` 写高亮光刃表达式前须先 `format=gbrp`、转场后再回 `format=yuv420p`，严禁在原始 `yuv420p` 直接叠加亮度污染 UV 通道发紫发绿。
+- **分层渲染预算**：EffectCraft 含 `MotionTile + RadialBlur + Optics + Chromatic + MotionBlur` 单条约 `60–75s`，大批转场宜走「EffectCraft 光学核心 + FFmpeg 极速几何/色散桥接」混合搭配，先跑 1 条实测基准耗时再报工期。
+- **自动门禁入口**：原创动效与炫技宣传片用 `openedit audit --profile motion_showreel` 校验全局零重复、硬切占比（`<= 35%`）与后半段防塌陷。

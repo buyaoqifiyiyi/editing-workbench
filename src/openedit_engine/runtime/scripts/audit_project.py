@@ -288,7 +288,10 @@ def _analyze_pacing_qc(v1_clips, plan=None):
 
 
 # Overlay recipes that are themselves a shot-to-shot transition when they straddle a cut.
-_TRANSITION_RECIPES = frozenset({'whip_transition', 'wipe_transition', 'velocity_cut'})
+_TRANSITION_RECIPES = frozenset({
+    'whip_transition', 'wipe_transition', 'velocity_cut',
+    'match_cut_mask_wipe', 'progressive_split_reveal',
+})
 # Short accents that sit on a cut without connecting the two shots.
 _ACCENT_RECIPES = frozenset({'beat_flash', 'impact_punch'})
 _OUT_MOTION_PREFIXES = ('whip_out', 'zoom_in_launch', 'zoom_out_launch', 'tilt_launch')
@@ -414,7 +417,7 @@ def _analyze_connection_qc(plan, v1_clips, cut_continuity=None):
                 if start - 0.05 <= t <= end + 0.05:
                     kinds[t].add(tag)
             continue
-        crossed = [t for t in cuts if start <= t - 0.1 and end >= t + 0.1]
+        crossed = [t for t in cuts if start <= t - 0.06 and end >= t + 0.06]
         if not crossed:
             continue
         if dur >= 0.8 * timeline:
@@ -2301,7 +2304,8 @@ def run_audit(args):
         import style_profiles
         p_qc = style_profiles.evaluate_plan_against_profile(
             plan, profile_name, caption_qc=caption_qc, visual_qc=visual_qc,
-            editorial_qc=editorial_qc, plan_dir=plan_path.parent,
+            editorial_qc=editorial_qc, duplicate_sources=duplicate_sources,
+            connection_qc=connection_qc, plan_dir=plan_path.parent,
         )
         editorial_qc['profile_qc'] = p_qc
         editorial_qc['warnings'].extend(p_qc['warnings'])
@@ -2362,12 +2366,10 @@ def main(argv=None):
     parser.add_argument('--font-check', default=None, help='Optional TTF/OTF/TTC font path to check caption/overlay glyph coverage')
     parser.add_argument('--sheet-frames', type=int, default=16, help='Target frames in [4, 120] for contact sheet (default 16)')
     parser.add_argument('--overlap-tolerance', type=float, default=0.01, help='Tolerance in seconds for source interval overlap check (default 0.01)')
+    import style_profiles
     parser.add_argument(
         '--profile', default=None,
-        choices=(
-            'anime_mix', 'lyrical_mv', 'vlog', 'explainer_vertical', 'explainer_horizontal',
-            'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary',
-        ),
+        choices=tuple(style_profiles.STYLE_PROFILES),
         help='Optional genre style profile for profile discipline checks',
     )
     args = parser.parse_args(argv)

@@ -8,26 +8,27 @@
 
 ## 五阶段端到端标准流
 
-### 第 0 阶段：LibTV 免费策划、独立改编与同款定调（Brief + BPM 定调）
+### 第 0 阶段：LibTV 全流程策划、独立改编与同款定调（Brief + BPM 定调）
 
-1. **导演二次加工（Director's Pass）+ LibTV 0 积分免费策划**：剧本只是故事骨架，严禁照本宣科直拍——进分镜前先产出《视听二次加工》明确动作替代直白台词、包袱节拍与留白停顿。接入 `LibTV` 时无论起盘或已有剧本都先 `search_skill_templates` + **`autoGenerate: false`** 调 `run_agent` 作压力测试后独立改编再落地。
+1. **导演二次加工（Director's Pass）+ LibTV 0 积分免费策划与抽词**：剧本只是骨架，严禁照本宣科——先产出《视听二次加工》明确动作替台词与留白。接入 `LibTV` 时用单个中文关键词 `search_skill_templates`（优先 `v1.0.5+`）+ **`autoGenerate: false`**（0 积分）做策划/已有剧本压测/拉片后独立判断改编，禁照搬（全流程产出均须过 [本地三步清洗](../references/prompt-compilation-craft.md)）。
 2. **拉片对照**：`openedit reference --detector pyscenedetect` 拆 1–3 条标杆成片读 `editing_rhythm`（`ASL`、`pacing_quarters_cpm`、`dominant_palette_hex`），结合 [产品宣传片](../references/product-promo.md) / [企业宣传片](../references/corporate-promo.md) / [短剧全流程](../references/short-drama.md) 与 [剧本写作](../references/screenwriting-craft.md) / [分镜调度](../references/storyboard-blocking-camera.md) 定调（案例见 [商业案例归档](../references/cases/commercial-cases.md)）。
 3. **先定音再定画（优先原创配乐）**：优先用 `openedit music-gen`（MIT `ACE-Step 1.5` 本机/Colab 原创高审美配乐）+ `music-gen score` 贴合 `emotion_curve` 定各幕 BPM 与留白，辅以 `stock`（CC0/CC-BY 拟音）与 `music-structure` 抓下行拍。
 
-### 第 1 阶段：母版锁相与预算门禁（防多镜漂移）
+<a id="第-1-阶段按片型选生镜轨母版锁相与预算门禁"></a>
+### 第 1 阶段：按片型选生镜轨、资产确认与预算门禁
 
-0. **原图核查 + `cast-bible.json` 群演定妆 + `gflow lint`**：先 `ffprobe` 核验原图，严禁糊图直入 `i2v` 或静态假推拉；连续剧与多角色/非人题材须建 `cast-bible.json` 并为配角与**群演兵种**绑定独立 `ref_*.jpg`（禁纯靠文字硬写），跑 `openedit gflow lint` 清粉红大象负面词污染后再抽片；需白模动作母版或纯几何预演控制片时，优先用 `openedit whitebox`（`analyze`/`mannequin-prompt`/`assemble` 或 `scaffold`/`probe`/`render`，见 [白模与白盒预演](../references/whitebox-mannequin.md)）。
-1. **视觉母版与中文包装生图分流**：
-   - 无密集汉字包装时，用 `openedit gflow image`（`nano2`）在同一项目锁光影；含明确中文品名/规格时，改用对汉字还原度更高的 2K 生图渠道（如本地 `rhTV` MCP `Seedream 5.5`）出关键帧，再交 Flow（`veo-lite` / `omni-1.2`）专注 `i2v`。
-   - **实景写实四约束与 1:1 汉字验真**：生图提示词写明空场无人、真实道具比例、接触阴影与桌面/水台垂直倒影、统一光温（写法与渠道边界见 [生图与编译规范](../references/prompt-compilation-craft.md)）；出图必拼 **1:1 包装汉字裁切图（`text_crops_qa.jpg`）** 逐字核对再进视频生成。人物/婚纱类生图由源照派生独立单张正/侧面定妆（禁拼版三视图防分屏框渗入），双人含头纱锚点对齐目标画幅（如 `21:9`）并做 `1:1` 头部放大严查零穿帮再跑视频。客户底图明显拉低质感或做作品集高定时，主动建议升级为极简高定棚拍场景。
-2. **费用预算与授权**：查 `openedit gflow credits` 与 `openedit colab-3d usage`，列清 Flow 积分、Colab GPU 选型与免费音效计划后再进第 2 阶段。
+0. **先路由范式再出图（严禁拿短剧锁帧法硬套产品片）**：开工先调 [AIGC 全片型工作流](../references/aigc-production-workflows.md) 与 `openedit prompt-craft route --genre <片型>` 定轨：
+   - **连续叙事轨（短剧 / 漫剧 `continuity_first`）**：建 `cast-bible.json` 绑独立 `ref_*.jpg`（含群演兵种与时代服装转译），同场走尾帧接力（`I2V`）+ `openedit gflow lint --genre short_drama`；白模动作预演用 `openedit whitebox`。
+   - **商业感官轨（美妆/食品/汽车 `motion_first` & 3C/奢品 `hybrid_precision`）**：**严禁每段先画分镜首帧再跑 `I2V`**（防死板）；流体/空镜走纯 **`T2V`**，产品交互/模特涂抹走资产 **`R2V`**（Flow `Ingredients`/Seedance `@Image`/HappyWan `reference`，图管外观文管运镜），仅密字包装特写与片尾 Hero 用 2K 母版+`I2V`/3D 或后段 `sam2`+`tracking` 回贴；过 `prompt-craft lint` 防 `Stiff I2V overlock`。
+1. **视觉母版与中文包装 1:1 验真**：无密集汉字用 `nano2`/`nano3` 锁光影；中文品名改用 **`Qwen Image 3.0`** 或 **`Seedream 5.5`** 出 2K 母版，写明空场、真实比例、接触影与垂直倒影（见 [生图与编译规范](../references/prompt-compilation-craft.md)），必拼 **`text_crops_qa.jpg`** `1:1` 核字再入镜；派生单张正侧定妆（禁拼版），双人头纱 `1:1` 核穿帮再跑视频。核心资产与难镜可先 `autoGenerate: false`（0 积分）调 LibTV 高迭代 Skill 抽微控词，经本地三步清洗过 `lint` 后出图。
+2. **资产用户确认与预算双门禁**：从零制片产出的**人物定妆、场景/环境与关键道具/产品资产**须先交用户看图确认无误，并查 `gflow credits` / `colab-3d usage` 报备预估费用；**两者均获拍板后再进第 2 阶段正式做片**。
 
 ### 第 2 阶段：并行三线资产制造（AI 实拍 + 真实五层声场 + 1:1 云端 3D）
 
 | 资产线 | 核心工具链与必查守卫 | 实战防踩坑要领 |
 |---|---|---|
-| **A. AI 实拍 / B-roll 线** | `openedit gflow video --normalize` | **先超分无字原片再剪辑（禁超分已烧字成品）**：用 `colab-sr` 前置将选中无字原片批量超分成 4K 干净底库；接入 LibTV 生镜时，高定商业大片优先 **`HappyWan`（`happywan` · 原生 `21:9 1080P @ 24fps`）** 拆 2 段 `15s` 并行、`create_node(nodeType="video", intent="reference", run=true)` 异步提交并设定时唤醒（避开同步 3 分钟超时与暗部噪点重的 `MAGI-2`）。**AI 原片必抽至片尾全段密集表**（禁只看前 1.5s），原片自带丝滑扫光/过渡则整段保留（禁同机位碎切叠缩放抽动）；滑轨/形变穿帮改用**已验真 2K 静帧浮点亚像素仿射缓推**（`PIL` `AFFINE`+`BICUBIC`，压轴用 100% 静态帧，避开 FFmpeg `zoompan` 1px 阶梯微抖）；液体后半段发糊则裁前段配 `minterpolate` 慢放。提示词防穿帮与 REV-15 救片见 [AI 视频提示词手册](../references/ai-video-prompting-and-appeal.md) |
-| **B. 五层真实声场与配音红线** | `stock` / `sfx-search`（CC0）+ `separate` + 真人/`LibTV` 配音 | **禁用合成 DSP 怪音**，按“环境底噪 → 物理拟音 → 低通冲击（`<=180/550Hz`）→ `Demucs` 抽鼓造反差 → 返场”编排。**成片旁白严禁使用本机机械 TTS（Edge TTS / Piper `openedit voiceover` 等）**；须用真人或 `LibTV` `synthesize_speech`（如 `speech-2.8-hd`），保持 `1.0x` 原速并编排呼吸气口；无可用高表现力渠道先告知确认，绝不拿机械语音顶替 |
+| **A. AI 实拍 / B-roll 线** | `openedit gflow video --normalize` | **先超分无字原片再剪辑**：`colab-sr` 批量把无字原片超分至 4K 底库；LibTV 高定宽幅优选 **`HappyWan`**（`21:9 1080P@24fps`）拆 2 段 `15s` 并行（避开噪点重的 `MAGI-2`）。**原片必做全段物理核查**（含推门/落物交接禁只看 3 帧拼图，必要时跑 `audit --review-sheets` 或 `blooper-qc`，局部穿帮先 `vace inpaint`/`Wan 2.7`/`sam2` 修完再加字）；原片自带丝滑扫光则整段保留；滑轨/形变改用 **2K 静帧亚像素仿射缓推**（`PIL` `AFFINE`+`BICUBIC`，压轴全静态，禁 `zoompan` 阶梯抖动）；液体后段发糊裁前段配 `minterpolate` 慢放。防穿帮见 [AI 视频手册](../references/ai-video-prompting-and-appeal.md) |
+| **B. 五层真实声场与配音红线** | `stock` / `sfx-search`（CC0）+ `separate` + 真人/`LibTV` 配音 | **禁用合成 DSP 怪音**，按“环境底噪 → 物理拟音 → 低通冲击（`<=180/550Hz`）→ `Demucs` 抽鼓造反差 → 返场”编排。**成片旁白严禁使用本机机械 TTS（Edge TTS / Piper `openedit voiceover` 等）**；须用真人或 `LibTV` `synthesize_speech`（如 `speech-2.8-hd`），保持 `1.0x` 原速并编排呼吸气口；无可用高表现力渠道先告知确认，绝不拿机械语音顶替。**第一人称声画表演二选一锁死**：走纯画外音（VO）时，人物全程做专注干活的纪实抓拍、禁长时间盯镜头摆拍或无声张嘴，且优先选自然口语化音色（禁电台播音腔）；走出镜口播则须做真同步对口型，严禁声画割裂“四不像” |
 | **C. 1:1 3D 与插帧线** | `matting --backend birefnet` → `colab-3d shape` → 本机 `blender render-glb`（或云端 `colab-3d render`）→ `interpolate` | 见 [Colab 3D](../references/colab-3d.md) 与 [本机 Blender](../references/blender.md)：本机已装 Blender 5.2+ 时优先本机 `blender render-glb` / `overlays[].backend="blender"` 直渲 `.glb`；全片 3D 须共用同套 Poly Haven HDRI，合体态留未剖切 `IntactShell`；用云端渲染时**下载后立刻停机** |
 
 ### 第 3 阶段：后期高精度合成与零误差校准（FC + EC + HyperFrames）

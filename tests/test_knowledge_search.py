@@ -413,11 +413,16 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             ('WhisperX 强制对齐 说话人分离', 'capabilities'),
             ('LibTV 免费策划 autoGenerate 独立判断 不可照搬', 'production'),
             ('严禁 本机 机械 TTS 旁白 呼吸气口 LibTV', 'production'),
+            ('LibTV 资产 Skill 三步清洗 去私货 正向化去污', 'reference/prompt-compilation-craft'),
+            ('从零制片 人物 场景 环境 资产 用户确认 正式做片', 'production'),
             ('HappyWan 21:9 拆段 头纱 1:1 裁额头', 'reference/ai-video-prompting-and-appeal'),
             ('阿马尔菲日落 婚礼微电影 HappyWan 双版本 谈单', 'reference/cases/commercial-cases'),
             ('emotion_curve 谷底 静默 情绪曲线 审片', 'reference/creative-review'),
             ('时代锚点 水磨石 绿墙裙 搪瓷 海魂衫', 'reference/prompt-compilation-craft'),
             ('参考图 服装时代转译 身份锚点 古装剪裁 现代马甲', 'reference/prompt-compilation-craft'),
+            ('反抄袭隔离单 单调单一收尾 二次聚标', 'reference/creative-review'),
+            ('settle_to_100 gbrp motion_showreel 零跳变', 'reference/camera-transitions-rhythm'),
+            ('华升工作室 66镜零重复 双V 58转场', 'reference/cases/creative-cases'),
         ):
             hits = api.search_knowledge(query, 5)['results']
             self.assertIn(expected_guide, {r['guide'] for r in hits}, (query, hits))
@@ -452,6 +457,21 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             with self.subTest(query=query):
                 hits = api.search_knowledge(query, 5)['results']
                 self.assertIn(expected_guide, {r['guide'] for r in hits}, (query, hits))
+
+    def test_aigc_production_workflows_guide_is_registered_lean_and_searchable(self):
+        self.assertIn('reference/aigc-production-workflows', api.paths()['guides'])
+        wf_text = api.read_guide('reference/aigc-production-workflows')
+        self.assertTrue(wf_text.strip())
+        self.assertLess(len(wf_text.encode('utf-8')), 18000)
+        for query in (
+            '美妆 化妆品 死板 不用关键帧 R2V T2V',
+            'Vidu Q4 Luma Ray 3 PixVerse V7 OmniHuman',
+            'Wan VACE Aleph 产品替换 重打光 动势优先',
+            'Sora 2 停服 Qwen Image 3.0 Seedream 5.5',
+        ):
+            with self.subTest(query=query):
+                hits = api.search_knowledge(query, 5)['results']
+                self.assertIn('reference/aigc-production-workflows', {r['guide'] for r in hits}, (query, hits))
 
 
 class KnowledgeMcpTests(unittest.IsolatedAsyncioTestCase):

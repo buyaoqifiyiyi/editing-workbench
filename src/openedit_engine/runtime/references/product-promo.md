@@ -14,4 +14,11 @@
 
 - **AI × 3D 保真**：`openedit matting`（`BiRefNet`）+ **`colab-3d`**（`Hunyuan3D-2mini` + Blender `Is Camera Ray` + 共用棚拍 HDRI/`AgX`，爆炸前保留 `IntactShell`）；AI 原片查到片尾，禁用同机位硬切加机械抽搐缩放；1080p 统一预裁进 `velocity_cut` / `shader-fx`（严禁对桥接片段叠加二次 `camera_motion`/`grading`）；HyperFrames `overlays[]` 叠 `100px` 网格校对后跑 `npx hyperframes check`。
 - **高奢旁白禁令**：**严禁本机机械 TTS（Edge TTS/Piper）做商业旁白**，必须用真人录音或 `LibTV synthesize_speech` 等高表现力配音锁声线、`1.0x` 自然断句并逐句核对字速一致性（`atempo <= 1.15`）。
-- **关联深入**：[发布片编排与 Magic UI 映射](launch-choreography.md)、[商业展示规范](styles/commercial.md)、[运镜转场与节奏](camera-transitions-rhythm.md)、[全链路制片指南](../guides/production.md)、[Colab 3D](colab-3d.md) 与 [Colab 超分](colab-sr.md)。
+- **关联深入**：[AIGC 全片型工作流](aigc-production-workflows.md)、[发布片编排与 Magic UI 映射](launch-choreography.md)、[商业展示规范](styles/commercial.md)、[运镜转场与节奏](camera-transitions-rhythm.md)、[全链路制片指南](../guides/production.md)、[Colab 3D](colab-3d.md) 与 [Colab 超分](colab-sr.md)。
+
+## 三、AIGC 商业生视频动势优先分流（防死板红线）
+
+执行 `openedit prompt-craft route --genre beauty_cosmetics`（或 `food_beverage` / `hardware_3c`）先分轨，严禁把短剧“逐镜画首帧 → `I2V`”硬套进商业广告：
+1. **美妆 / 化妆品 / 快消（`motion_first`）**：**40%–50%** 流体/粉雾/光斑感官镜全走纯 **`T2V`**（不传首帧）；**35%–45%** 涂抹/手持互动走 **资产 `R2V`**（仅传干净产品/模特参考图，释放运镜与物理动态）；仅 **10%–15%** 密集中文包装特写与片尾 Hero 定版用 `Seedream 5.5` / `Qwen Image 3.0` 2K 验字后走微幅 `I2V`、亚像素缓推或 `Blender` 3D。
+2. **3C 硬件（`hybrid_precision`）**：结构拆解/转盘交 `matting` + `colab-3d` / 本机 `blender render-glb`，交互/氛围走 `T2V`/`R2V`，UI 用 HyperFrames 活视频容器。
+3. **先保动势、后局部修字**：动态镜出现轻微瓶身文字漂移时，用 `Wan 2.7` / `Runway Aleph` / `Wan-VACE` 局部改绘，或 `openedit sam2` + `tracking` 回贴真包装，绝不返工全片静帧。详情见 [AIGC 全片型工作流](aigc-production-workflows.md)。

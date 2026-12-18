@@ -247,8 +247,8 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 <a id="prompt-craft"></a>
 ## 电影运镜与提示词编译质检（prompt-craft）
 
-- 通过 `openedit prompt-craft list / compile / lint`（MCP `start_job(operation="prompt-craft", ...)`）直接调用结构化电影级运镜词典（22 项运镜 + 4 时相 + 12 景别 + 6 焦段 + 7 布光 + 5 胶片质感）与分模型提示词编译器（支持 `veo`/`seedance`/`sora`/`kling`/`wan`/`runway`/`hailuo`/`happywan` 及 `flux`/`midjourney`/`gpt_image`/`seedream`/`nano3`），并自动按 `live_action`/`3d_animation`/`2d_anime` 做媒介防泄漏编译。
-- 统一 `lint` 同时覆盖多轨冲突运镜、高危 AI 抽卡运镜后期兜底（`camera_motion` / `EffectCraft` / `shader-fx` / `blender`）、2D 实拍光学词泄漏、3D 写实词漂移、空泛词、实体比喻、Veo 对白字数预算、FLUX/Runway 负向词禁忌及同场 180° 越轴警告。详见 [分镜与镜头语言](storyboard-blocking-camera.md) 与 [提示词编译手册](prompt-compilation-craft.md)。
+- 通过 `openedit prompt-craft list / route / compile / lint`（MCP `start_job(operation="prompt-craft", ...)`）直接调用结构化电影级运镜词典（22 项运镜 + 4 时相 + 12 景别 + 6 焦段 + 7 布光 + 5 胶片质感）、**4 大 AIGC 范式 × 10 大市面片型路由**（`route --genre <片型>`，解决美妆/产品片逐镜锁帧死板问题）与分模型提示词编译器（支持 `veo`/`seedance`/`kling`/`wan`/`runway`/`hailuo`/`happywan`/`vidu`/`luma`/`pixverse`/`omnihuman`/`sora`(历史兼容) 及 `flux`/`midjourney`/`gpt_image`/`seedream`/`nano3`/`qwen_image`），并自动按 `live_action`/`3d_animation`/`2d_anime` 做媒介防泄漏编译。
+- 统一 `lint` 同时覆盖多轨冲突运镜、高危 AI 抽卡运镜后期兜底（`camera_motion` / `EffectCraft` / `shader-fx` / `blender`）、2D 实拍光学词泄漏、3D 写实词漂移、空泛词、实体比喻、Veo 对白字数预算、FLUX/Runway/Luma 负向词禁忌、同场 180° 越轴警告，以及**按 `workflow_mode`/`genre` 分流的商业片 `Stiff I2V overlock` 死板预警**。详见 [AIGC 全片型工作流](aigc-production-workflows.md)、[分镜与镜头语言](storyboard-blocking-camera.md) 与 [提示词编译手册](prompt-compilation-craft.md)。
 
 <a id="whitebox-previs"></a>
 ## 3D 白模动作母版与白盒预演工作台（whitebox）

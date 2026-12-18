@@ -22,7 +22,10 @@ def check(root):
     assert len(cat['lens']) == 6
     assert len(cat['lighting']) == 7
     assert len(cat['film_stock']) == 5
-    checks.append('catalog exposes full camera/phase/scale/lens/lighting/film_stock/models taxonomy')
+    assert len(cat['workflows']) == 4
+    assert len(cat['genres']) == 10
+    assert cat['model_profiles']['sora']['status'] == 'discontinued_2026_09'
+    checks.append('catalog exposes full camera/phase/scale/lens/lighting/film_stock/models/workflows/genres taxonomy')
 
     # 2. Compile across veo, kling, wan, flux + 2d_anime / 3d_animation
     veo_res = prompt_craft.compile_shot_prompt({
@@ -117,6 +120,17 @@ def check(root):
     assert batch_res['status'] == 'passed' and out_file.is_file(), batch_res
     assert len(batch_res['shots']) == 2
     checks.append('batch storyboard compilation writes verified JSON output')
+
+    # 5. Genre route & motion_first anti-stiff-I2V check
+    cos_route = prompt_craft.recommend_workflow('beauty_cosmetics', shot_role='sensory_broll')
+    assert cos_route['workflow_mode'] == 'motion_first'
+    cos_stiff = prompt_guard.validate_cast_and_blocking({}, [
+        {'id': 'C1', 'scene_id': 's', 'shot_role': 'sensory_broll', 'initial_frame': 'k1.png'},
+        {'id': 'C2', 'scene_id': 's', 'shot_role': 'product_action', 'initial_frame': 'k2.png'},
+    ], genre='beauty_cosmetics')
+    assert cos_stiff['status'] == 'passed'
+    assert any('Stiff I2V overlock warning' in w for w in cos_stiff['warnings'])
+    checks.append('genre routing and commercial anti-stiff-I2V checks verified')
 
     return {'status': 'passed', 'checks': checks}
 
