@@ -379,7 +379,7 @@ def create_server(state_dir=None, *, check_releases=True):
     )
     async def wb_state(
         live_cloud: StrictBool = False,
-        live_accounts: Literal['none', 'colab', 'flow', 'all'] = 'none',
+        live_accounts: Literal['none', 'colab', 'flow', 'libtv', 'all'] = 'none',
         force: StrictBool = False,
     ) -> dict[str, Any]:
         """App-only tool: refresh core workbench, on-demand extensions, AI packs, cloud readiness, accounts, and settings."""

@@ -3,6 +3,7 @@ import type {
   AccountRefreshTarget,
   ActiveTab,
   JobView,
+  LoginProvider,
   SettingsUpdate,
   UpdateFeedback,
   WorkbenchHostBridge,
@@ -54,6 +55,7 @@ let savingSettings = false;
 let refreshingState = false;
 let refreshingColab = false;
 let refreshingFlow = false;
+let refreshingLibtv = false;
 let checkingUpdate = false;
 let verifyingVersions = false;
 let updatingWorkbench = false;
@@ -105,6 +107,7 @@ function draw() {
     refreshingState,
     refreshingColab,
     refreshingFlow,
+    refreshingLibtv,
     checkingUpdate,
     verifyingVersions,
     updatingWorkbench,
@@ -157,6 +160,7 @@ async function refreshState(opts?: { force?: boolean; liveCloud?: boolean }) {
 async function refreshAccounts(target: AccountRefreshTarget) {
   if (target === 'colab' || target === 'all') refreshingColab = true;
   if (target === 'flow' || target === 'all') refreshingFlow = true;
+  if (target === 'libtv' || target === 'all') refreshingLibtv = true;
   draw();
   try {
     const data = await apiPost('/api/accounts/refresh', { target });
@@ -176,6 +180,7 @@ async function refreshAccounts(target: AccountRefreshTarget) {
   } finally {
     if (target === 'colab' || target === 'all') refreshingColab = false;
     if (target === 'flow' || target === 'all') refreshingFlow = false;
+    if (target === 'libtv' || target === 'all') refreshingLibtv = false;
     draw();
   }
 }
@@ -539,7 +544,32 @@ async function runWorkbenchUpdate() {
 }
 
 function openExternal(url: string) {
-  window.open(url, '_blank', 'noopener,noreferrer');
+  void apiPost('/api/open-url', { url })
+    .then((data) => {
+      if (data?.status === 'failed' || data?.status === 'rejected') {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    })
+    .catch(() => {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    });
+}
+
+async function launchLogin(provider: LoginProvider, fallbackUrl: string) {
+  notice = '';
+  draw();
+  try {
+    const data = await apiPost('/api/auth/login', { provider });
+    if (typeof data?.message === 'string' && data.message.trim()) {
+      notice = data.message.trim();
+      draw();
+    }
+    if (data?.status === 'failed' || data?.status === 'rejected') {
+      openExternal(fallbackUrl);
+    }
+  } catch {
+    openExternal(fallbackUrl);
+  }
 }
 
 const bridge: WorkbenchHostBridge = {
@@ -553,6 +583,7 @@ const bridge: WorkbenchHostBridge = {
   verifyVersions,
   runWorkbenchUpdate,
   openExternal,
+  launchLogin,
   startPersistentCloud,
   stopAllCloud,
   bootstrapCloud,

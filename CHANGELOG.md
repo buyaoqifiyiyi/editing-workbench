@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.5.4（2026-12-18）
+
+- **工作台接入 LibTV 扩展与全员三卡并排展示**：新增 `libtv-workbench` 托管插件模板（Remote MCP `https://mcp.liblib.tv/mcp`，安装时若检测到全局 `LibTV` 配置自动去重复用），在工作台主视图将 `Google Colab`、`Google Flow` 与 `LibTV` 并排展示，支持在线刷新 LibTV 网关与当前 VIP 权益状态（OAuth 凭证仅驻留内存，严禁落盘缓存）。
+- **三插件统一补齐「下载安装 / 下载更新」与「登录」自动跳转按钮**：在主面板三张卡片、设置页云端连接引导及可选扩展列表中，为 `Google Colab`、`Google Flow`、`LibTV` 全部加上下载与登录按钮；点击「登录」支持在桌面浏览器自动打开对应官网，或未授权时直接拉起 `colab usage` / `gflow auth login` OAuth 流程（Sidecar 新增 `/api/open-url` 与 `/api/auth/login` 路由）。
+
 ## 1.5.3（2026-12-18）
 
 - **复用已校验的 Craft 后端，避免安装推荐组合时重复下载与版本降级**：修复 `bootstrap_tools.py` 仅检索新版 `*-workbench` 缓存目录而忽略 `upstream-state.json` 中已通过 `active_pair` / `verified_versions` 校验的现有 `filmcraft`（如 `0.21.1`）与 `effectcraft`（`0.26.0`）的问题；满足版本与 SHA-256 校验时直接判定为 `already_installed` 跳过重复下载，并防止已验高版本被回写成低基线版本。

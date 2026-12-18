@@ -3,6 +3,7 @@ import type {
   CloudProfile,
   ComputeMode,
   JobView,
+  LoginProvider,
   ModelsCacheMode,
   UpdateFeedback,
   WorkbenchHostBridge,
@@ -18,6 +19,7 @@ export interface RenderContext {
   refreshingState: boolean;
   refreshingColab: boolean;
   refreshingFlow: boolean;
+  refreshingLibtv: boolean;
   checkingUpdate: boolean;
   verifyingVersions: boolean;
   updatingWorkbench: boolean;
@@ -82,6 +84,12 @@ function svgIcon(paths: string | string[], size = 15, extraClass = ''): SVGSVGEl
 
 const ICON_CLOUD = 'M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A5.5 5.5 0 0 0 7.7 8.4 4 4 0 0 0 6.5 19Z';
 const ICON_SPARK = 'M12 3l2.1 5.9L20 11l-5.9 2.1L12 19l-2.1-5.9L4 11l5.9-2.1L12 3Z';
+const ICON_CLAPPER = [
+  'M3 7h18v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z',
+  'M3 7l3-4h4l-2 4',
+  'M12 3h4l-2 4',
+  'M10 11l5 3-5 3v-6Z',
+];
 const ICON_SETTINGS = [
   'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z',
   'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
@@ -322,6 +330,23 @@ function renderColabCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
     el(
       'button',
       {
+        ...(!cliInstalled ? { className: 'primary' } : {}),
+        disabled: ctx.busy,
+        onclick: () => void ctx.bridge.startInstall('extension', 'colab', 'Colab Cloud GPU'),
+      },
+      cliInstalled ? '下载/更新' : '下载安装',
+    ),
+    el(
+      'button',
+      {
+        disabled: ctx.busy,
+        onclick: () => void ctx.bridge.launchLogin('colab', colabExt?.login_url || 'https://colab.research.google.com/'),
+      },
+      '登录',
+    ),
+    el(
+      'button',
+      {
         disabled: ctx.busy || ctx.refreshingColab,
         onclick: () => void ctx.bridge.refreshAccounts('colab'),
       },
@@ -330,33 +355,21 @@ function renderColabCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
     ),
   );
 
-  if (needsBootstrap) {
+  if (needsBootstrap && cliInstalled) {
     actions.append(
       el(
         'button',
         {
-          className: !cliInstalled || !ready ? 'primary' : '',
+          className: !ready ? 'primary' : '',
           disabled: ctx.busy,
           onclick: () => void ctx.bridge.bootstrapCloud(),
         },
-        '一键初始化云端',
+        '一键初始化',
       ),
     );
   }
 
-  if (!cliInstalled) {
-    actions.append(
-      el(
-        'button',
-        {
-          className: 'primary',
-          disabled: ctx.busy,
-          onclick: () => void ctx.bridge.startInstall('extension', 'colab', 'Colab Cloud GPU'),
-        },
-        '安装扩展',
-      ),
-    );
-  } else if (isRunning) {
+  if (cliInstalled && isRunning) {
     actions.append(
       el(
         'button',
@@ -368,7 +381,7 @@ function renderColabCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         '关机停表',
       ),
     );
-  } else if (ready || authenticated) {
+  } else if (cliInstalled && (ready || authenticated)) {
     actions.append(
       el(
         'button',
@@ -488,6 +501,25 @@ function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   const detailBand = el('div', { className: 'detail-band' }, listNode);
 
   const actions = el('div', { className: 'actions' });
+  actions.append(
+    el(
+      'button',
+      {
+        ...(!cliInstalled ? { className: 'primary' } : {}),
+        disabled: ctx.busy,
+        onclick: () => void ctx.bridge.startInstall('extension', 'gflow', 'Google Flow (gflow)'),
+      },
+      cliInstalled ? '下载/更新' : '下载安装',
+    ),
+    el(
+      'button',
+      {
+        disabled: ctx.busy,
+        onclick: () => void ctx.bridge.launchLogin('gflow', gflowExt?.login_url || 'https://flow.google.com/'),
+      },
+      '登录',
+    ),
+  );
   if (cliInstalled) {
     actions.append(
       el(
@@ -498,18 +530,6 @@ function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         },
         ctx.refreshingFlow ? el('span', { className: 'spin' }) : null,
         ctx.refreshingFlow ? '读取积分中 (~20s)...' : '刷新积分',
-      ),
-    );
-  } else {
-    actions.append(
-      el(
-        'button',
-        {
-          className: 'primary',
-          disabled: ctx.busy,
-          onclick: () => void ctx.bridge.startInstall('extension', 'gflow', 'Google Flow (gflow)'),
-        },
-        '一键安装 gflow',
       ),
     );
   }
@@ -544,6 +564,145 @@ function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
       'div',
       { className: 'acct-foot' },
       el('span', { className: 'sync-meta' }, ctx.refreshingFlow ? '正在独立查询，不阻塞其他操作' : formatSyncTime(flow?.checked_at)),
+      actions,
+    ),
+  );
+}
+
+function renderLibtvCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
+  const ltv = s.accounts?.libtv;
+  const ltvExt = s.extensions.find((e) => e.id === 'libtv');
+  const configured = Boolean(ltv?.configured || ltvExt?.configured);
+  const pluginInstalled = Boolean(ltv?.plugin_installed || ltvExt?.installed);
+  const authed = Boolean((ltv?.authenticated || ltvExt?.authenticated) && !ltv?.expired);
+  const memberName = ltv?.member_name || null;
+
+  const statusNode = !configured
+    ? statusPhrase('未安装', 'muted')
+    : (ltv?.error
+      ? statusPhrase('需注意', 'warn')
+      : (authed ? statusPhrase('已授权', 'ok') : statusPhrase('待登录', 'warn')));
+
+  const subText = configured
+    ? `Remote MCP · ${ltv?.config_source === 'global' ? '全局已接入' : '插件已接入'}${ltv?.nickname ? ` · ${ltv.nickname}` : ''}`
+    : '未接入 LibTV Remote MCP';
+
+  let heroVal = '未接入';
+  let heroUnit = '点下载安装自动配置';
+  if (memberName) {
+    heroVal = memberName;
+    heroUnit = ltv?.member_effective ? 'VIP 生效中' : '会员状态';
+  } else if (authed) {
+    heroVal = '已授权';
+    heroUnit = '点刷新读取会员权益';
+  } else if (configured) {
+    heroVal = '待登录';
+    heroUnit = '点击登录并在官网或插件授权';
+  }
+
+  const hero = el(
+    'div',
+    { className: 'hero-metric' },
+    el('span', { className: 'metric-label' }, '当前权益'),
+    el(
+      'div',
+      { className: 'hero-value-line' },
+      el('span', { className: 'hero-val is-text' }, heroVal),
+      el('span', { className: 'hero-unit' }, heroUnit),
+    ),
+  );
+
+  const gwText = ltv?.gateway_ready === true
+    ? '网关在线'
+    : (ltv?.gateway_ready === false ? '网关不可达' : (configured ? '已配置' : '未配置'));
+  const adm = ltv?.execution_admission;
+  const admText = adm && adm.canvasRun && adm.agentStart
+    ? '画布 · Agent 可用'
+    : (ltv?.expires_in ? `Token ${ltv.expires_in}` : 'speech-2.8-hd · 视频');
+
+  const detailBand = el(
+    'div',
+    { className: 'detail-band' },
+    el(
+      'div',
+      { className: 'sub-metrics' },
+      el(
+        'div',
+        { className: 'sub-metric' },
+        el('span', { className: 'metric-label' }, 'Remote MCP'),
+        el('span', { className: 'sub-val' }, gwText),
+        el('span', { className: 'sub-hint', title: ltv?.mcp_url || 'https://mcp.liblib.tv/mcp' }, 'mcp.liblib.tv/mcp'),
+      ),
+      el(
+        'div',
+        { className: 'sub-metric' },
+        el('span', { className: 'metric-label' }, '核心能力'),
+        el('span', { className: 'sub-val' }, '0积分抽词 · 配音'),
+        el('span', { className: 'sub-hint', title: admText }, admText),
+      ),
+    ),
+  );
+
+  const actions = el('div', { className: 'actions' });
+  actions.append(
+    el(
+      'button',
+      {
+        ...(!pluginInstalled && !configured ? { className: 'primary' } : {}),
+        disabled: ctx.busy,
+        onclick: () => void ctx.bridge.startInstall('extension', 'libtv', 'LibTV (云端视频与配音)'),
+      },
+      pluginInstalled || configured ? '下载/更新' : '下载安装',
+    ),
+    el(
+      'button',
+      {
+        disabled: ctx.busy,
+        onclick: () => void ctx.bridge.launchLogin('libtv', ltvExt?.login_url || ltv?.login_url || 'https://www.liblib.tv/'),
+      },
+      '登录',
+    ),
+    el(
+      'button',
+      {
+        disabled: ctx.busy || ctx.refreshingLibtv,
+        onclick: () => void ctx.bridge.refreshAccounts('libtv'),
+      },
+      ctx.refreshingLibtv ? el('span', { className: 'spin' }) : null,
+      ctx.refreshingLibtv ? '核验中...' : '刷新状态',
+    ),
+  );
+
+  return el(
+    'section',
+    { className: 'acct-card' },
+    el(
+      'div',
+      { className: 'acct-top' },
+      el(
+        'div',
+        { className: 'acct-head' },
+        el(
+          'div',
+          { className: 'acct-identity' },
+          el('div', { className: 'acct-icon' }, svgIcon(ICON_CLAPPER, 16)),
+          el(
+            'div',
+            { className: 'acct-titles' },
+            el('span', { className: 'acct-name' }, 'LibTV'),
+            el('span', { className: 'acct-sub', title: subText }, subText),
+          ),
+        ),
+        statusNode,
+      ),
+      hero,
+      detailBand,
+      ltv?.error ? el('div', { className: 'card-inline-warn' }, ltv.error) : null,
+    ),
+    el(
+      'div',
+      { className: 'acct-foot' },
+      el('span', { className: 'sync-meta' }, formatSyncTime(ltv?.checked_at)),
       actions,
     ),
   );
@@ -903,6 +1062,9 @@ function renderCloudGuideSection(s: WorkbenchState, ctx: RenderContext, installB
   const gflowExt = s.extensions.find((e) => e.id === 'gflow');
   const gflowReady = Boolean(gflowExt?.runtime_ready);
   const flowAuthReady = Boolean((s.accounts?.flow?.profiles || []).some((p) => p.authenticated));
+  const libtvExt = s.extensions.find((e) => e.id === 'libtv');
+  const libtvConfigured = Boolean(s.accounts?.libtv?.configured || libtvExt?.configured);
+  const libtvAuthReady = Boolean((s.accounts?.libtv?.authenticated || libtvExt?.authenticated) && !s.accounts?.libtv?.expired);
   const computeMode = s.settings?.compute_mode || 'local';
   const shouldOpen = !colabReady && (computeMode !== 'local' || !s.core?.ready);
 
@@ -936,6 +1098,7 @@ function renderCloudGuideSection(s: WorkbenchState, ctx: RenderContext, installB
           el('p', { className: 'row-desc' }, '终端运行后自动弹浏览器完成登录；Colab 点数绑定个人账号、不能家庭组共享，可按需买 Pay-As-You-Go 点数包或先用免费额度。'),
           el('div', { className: 'cmd-row' }, el('code', { className: 'cmd-chip' }, 'colab usage'), copyCmdButton('colab usage')),
         ),
+        el('button', { disabled: installBusy, onclick: () => void ctx.bridge.launchLogin('colab', 'https://colab.research.google.com/') }, '跳转登录'),
       ),
       el(
         'div',
@@ -992,7 +1155,44 @@ function renderCloudGuideSection(s: WorkbenchState, ctx: RenderContext, installB
           el('p', { className: 'row-desc' }, '在终端打开 Chrome 完成 Google Flow 登录，登录态仅保存在本机。'),
           el('div', { className: 'cmd-row' }, el('code', { className: 'cmd-chip' }, 'gflow auth login --browser chrome'), copyCmdButton('gflow auth login --browser chrome')),
         ),
-        el('button', { disabled: installBusy || ctx.refreshingFlow, onclick: () => void ctx.bridge.refreshAccounts('flow') }, ctx.refreshingFlow ? '刷新中...' : '刷新余额'),
+        el(
+          'div',
+          { className: 'actions' },
+          el('button', { disabled: installBusy, onclick: () => void ctx.bridge.launchLogin('gflow', 'https://flow.google.com/') }, '跳转登录'),
+          el('button', { disabled: installBusy || ctx.refreshingFlow, onclick: () => void ctx.bridge.refreshAccounts('flow') }, ctx.refreshingFlow ? '刷新中...' : '刷新余额'),
+        ),
+      ),
+    ),
+    el(
+      'div',
+      { className: 'guide-group' },
+      el('div', { className: 'guide-group-title' }, 'LibTV 云端策划 / 配音 / 视频（可选）'),
+      el(
+        'div',
+        { className: 'guide-step' },
+        el(
+          'div',
+          { className: 'guide-step-main' },
+          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '1. 下载安装 LibTV 扩展'), statusPhrase(libtvConfigured ? '已接入' : '未安装', libtvConfigured ? 'ok' : 'muted')),
+          el('p', { className: 'row-desc' }, '自动接入 LibTV Remote MCP（https://mcp.liblib.tv/mcp），用于 0 积分抽词策划、speech-2.8-hd 配音与云端视频生成。'),
+        ),
+        el('button', { disabled: installBusy, onclick: () => void ctx.bridge.startInstall('extension', 'libtv', 'LibTV (云端视频与配音)') }, libtvConfigured ? '下载/更新' : '下载安装'),
+      ),
+      el(
+        'div',
+        { className: 'guide-step' },
+        el(
+          'div',
+          { className: 'guide-step-main' },
+          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '2. 登录 LibTV 并完成 OAuth 授权'), statusPhrase(libtvAuthReady ? '已授权' : '待登录', libtvAuthReady ? 'ok' : 'muted')),
+          el('p', { className: 'row-desc' }, '点击跳转至 LibTV 官网登录账号；安装好插件后在 Antigravity 触发一次 LibTV 工具即可完成 OAuth 绑定。'),
+        ),
+        el(
+          'div',
+          { className: 'actions' },
+          el('button', { disabled: installBusy, onclick: () => void ctx.bridge.launchLogin('libtv', 'https://www.liblib.tv/') }, '跳转登录'),
+          el('button', { disabled: installBusy || ctx.refreshingLibtv, onclick: () => void ctx.bridge.refreshAccounts('libtv') }, ctx.refreshingLibtv ? '核验中...' : '刷新状态'),
+        ),
       ),
     ),
   );
@@ -1003,7 +1203,7 @@ function renderCloudGuideSection(s: WorkbenchState, ctx: RenderContext, installB
     el(
       'summary',
       null,
-      el('div', { className: 'row-title-line' }, el('span', null, '云端算力与扩展连接引导（Colab / Google Flow）'), statusPhrase(colabReady ? '云端已就绪' : '按需引导', colabReady ? 'ok' : 'muted')),
+      el('div', { className: 'row-title-line' }, el('span', null, '云端算力与扩展连接引导（Colab / Google Flow / LibTV）'), statusPhrase(colabReady ? '云端已就绪' : '按需引导', colabReady ? 'ok' : 'muted')),
       el('span', { className: 'summary-chevron' }, svgIcon(ICON_CHEVRON_DOWN, 14)),
     ),
     guideBody,
@@ -1179,16 +1379,21 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
 
   // Extensions grid
   const extGrid = el('div', { className: 'ext-grid' });
+  const extLoginMap: Record<string, { provider: LoginProvider; url: string }> = {
+    colab: { provider: 'colab', url: 'https://colab.research.google.com/' },
+    gflow: { provider: 'gflow', url: 'https://flow.google.com/' },
+    libtv: { provider: 'libtv', url: 'https://www.liblib.tv/' },
+  };
   for (const ext of s.extensions.filter((e) => e.id !== 'hyperframes')) {
     const isColab = ext.id === 'colab';
     const isReady = isColab ? Boolean(ext.cloud_ready ?? ext.runtime_ready) : Boolean(ext.runtime_ready);
     const status = isReady
       ? statusPhrase('已就绪', 'ok')
-      : statusPhrase(ext.runtime_ready ? '待配置' : '未安装', ext.runtime_ready ? 'warn' : 'muted');
+      : statusPhrase(ext.runtime_ready || ext.configured ? '待配置' : '未安装', ext.runtime_ready || ext.configured ? 'warn' : 'muted');
 
     const btns = el('div', { className: 'actions' });
-    if (ext.runtime_ready) {
-      btns.append(el('button', { disabled: installBusy, onclick: () => void ctx.bridge.startInstall('extension', ext.id, ext.display_name) }, '同步插件'));
+    if (ext.runtime_ready || ext.installed || ext.configured) {
+      btns.append(el('button', { disabled: installBusy, onclick: () => void ctx.bridge.startInstall('extension', ext.id, ext.display_name) }, '下载/更新'));
     } else {
       btns.append(
         el(
@@ -1198,7 +1403,20 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
             disabled: installBusy || ext.supported_on_current_platform === false,
             onclick: () => void ctx.bridge.startInstall('extension', ext.id, ext.display_name),
           },
-          '一键安装',
+          '下载安装',
+        ),
+      );
+    }
+    const loginMeta = extLoginMap[ext.id];
+    if (loginMeta) {
+      btns.append(
+        el(
+          'button',
+          {
+            disabled: installBusy,
+            onclick: () => void ctx.bridge.launchLogin(loginMeta.provider, ext.login_url || loginMeta.url),
+          },
+          '登录',
         ),
       );
     }
@@ -1496,7 +1714,7 @@ export function renderWorkbench(root: HTMLElement, ctx: RenderContext): void {
   } else {
     shell.append(
       renderModeStrip(s, ctx),
-      el('div', { className: 'accounts-grid' }, renderColabCard(s, ctx), renderFlowCard(s, ctx)),
+      el('div', { className: 'accounts-grid' }, renderColabCard(s, ctx), renderFlowCard(s, ctx), renderLibtvCard(s, ctx)),
       renderSummaryStrip(s, ctx),
     );
   }

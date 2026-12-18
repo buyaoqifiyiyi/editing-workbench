@@ -16,7 +16,9 @@
       "package": "gflow-cli",
       "pinned_version": "0.118.0",
       "auth_hint": "安装后在终端运行一次 `gflow auth login --browser chrome` 完成 Google 账号登录；如需代理，请在设置里填写并保持浏览器与 CLI 代理一致。",
-      "docs_url": "https://github.com/ffroliva/gflow-cli"
+      "docs_url": "https://github.com/ffroliva/gflow-cli",
+      "login_url": "https://flow.google.com/",
+      "download_url": "https://github.com/ffroliva/gflow-cli"
     },
     {
       "id": "colab",
@@ -32,7 +34,26 @@
       "package": "google-colab-cli",
       "pinned_version": "0.8.1",
       "auth_hint": "安装时自动配置 google-colab-cli 与 rclone；随后运行 `openedit cloud bootstrap --live`（按提示完成 `colab usage` 与 rclone 授权）即可免本地显卡跑全部云端能力。",
-      "docs_url": "https://github.com/googlecolab/google-colab-cli"
+      "docs_url": "https://github.com/googlecolab/google-colab-cli",
+      "login_url": "https://colab.research.google.com/",
+      "download_url": "https://github.com/googlecolab/google-colab-cli"
+    },
+    {
+      "id": "libtv",
+      "plugin_dir": "libtv-workbench",
+      "display_name": "LibTV (云端视频与配音)",
+      "category": "ai_generation",
+      "version": "1.0.0",
+      "description": "接入 LibTV Remote MCP（https://mcp.liblib.tv/mcp），支持 0 积分 Skill 策划抽词、speech-2.8-hd 高表现力配音与 HappyWan/Seedance 视频生成。",
+      "platforms": ["win32", "darwin", "linux"],
+      "estimated_mb": 1,
+      "template_dir": "plugins/extensions/libtv-workbench",
+      "runtime_installer": "remote_mcp",
+      "package": "https://mcp.liblib.tv/mcp",
+      "auth_hint": "安装后跳转 LibTV 官网或在 Antigravity 中触发 OAuth 2.1 浏览器授权登录；若全局 mcp_config.json 已配置 LibTV 将自动复用。",
+      "docs_url": "https://www.liblib.tv/",
+      "login_url": "https://www.liblib.tv/",
+      "download_url": "https://www.liblib.tv/"
     },
     {
       "id": "hyperframes",

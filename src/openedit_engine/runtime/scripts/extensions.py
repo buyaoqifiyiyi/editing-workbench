@@ -15,9 +15,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import tomllib
+import urllib.error
 from urllib.parse import urlparse
+import urllib.request
+import webbrowser
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 _SRC_DIR = Path(__file__).resolve().parents[3]
@@ -53,6 +57,11 @@ _SETTING_KEYS = (
     'OPENEDIT_CLOUD_MODELS_CACHE',
 )
 _HF_MIRROR_URL = 'https://hf-mirror.com'
+LIBTV_MCP_URL = 'https://mcp.liblib.tv/mcp'
+LIBTV_HEALTH_URL = 'https://mcp.liblib.tv/health/ready'
+LIBTV_WEB_URL = 'https://www.liblib.tv/'
+COLAB_WEB_URL = 'https://colab.research.google.com/'
+FLOW_WEB_URL = 'https://flow.google.com/'
 
 TIER_SPECS = (
     {
@@ -796,6 +805,19 @@ def _write_accounts_cache(engine_root, data):
             'checked_at': f.get('checked_at'),
             'error': f.get('error'),
         }
+    if isinstance(data.get('libtv'), dict):
+        ltv = data['libtv']
+        sanitized['libtv'] = {
+            'gateway_ready': ltv.get('gateway_ready'),
+            'authenticated': bool(ltv.get('authenticated')),
+            'nickname': ltv.get('nickname'),
+            'member_name': ltv.get('member_name'),
+            'member_effective': ltv.get('member_effective'),
+            'service_version': ltv.get('service_version'),
+            'execution_admission': ltv.get('execution_admission'),
+            'checked_at': ltv.get('checked_at'),
+            'error': ltv.get('error'),
+        }
     sanitized['updated_at'] = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
     try:
         eng = Path(engine_root).resolve()
@@ -913,6 +935,298 @@ def _clean_cli_output(text, max_len=360):
     return joined[:max_len]
 
 
+def _default_mcp_oauth_tokens_path():
+    return Path.home() / '.gemini' / 'antigravity' / 'mcp_oauth_tokens.json'
+
+
+def _mcp_config_has_libtv(cfg_path):
+    try:
+        data = json.loads(Path(cfg_path).read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return False
+    servers = data.get('mcpServers') if isinstance(data, dict) else None
+    if not isinstance(servers, dict):
+        return False
+    for srv in servers.values():
+        if not isinstance(srv, dict):
+            continue
+        raw_url = srv.get('url') or srv.get('serverUrl')
+        if isinstance(raw_url, str) and raw_url.strip().rstrip('/') == LIBTV_MCP_URL:
+            return True
+    return False
+
+
+def _find_libtv_mcp_config(plug_root):
+    root = Path(plug_root)
+    plugin_hit = None
+    global_hit = None
+    other_hit = None
+    plugin_cfg = root / 'libtv-workbench' / 'mcp_config.json'
+    if plugin_cfg.is_file() and _mcp_config_has_libtv(plugin_cfg):
+        plugin_hit = str(plugin_cfg.resolve())
+    if root.name == 'plugins':
+        global_cfg = root.parent / 'mcp_config.json'
+        if global_cfg.is_file() and _mcp_config_has_libtv(global_cfg):
+            global_hit = str(global_cfg.resolve())
+    if root.is_dir():
+        for child in sorted(root.iterdir()):
+            if not child.is_dir() or child.name == 'libtv-workbench':
+                continue
+            cand = child / 'mcp_config.json'
+            if cand.is_file() and _mcp_config_has_libtv(cand):
+                other_hit = str(cand.resolve())
+                break
+    source = 'plugin' if plugin_hit else ('global' if global_hit else ('other_plugin' if other_hit else None))
+    hit_path = plugin_hit or global_hit or other_hit
+    return {
+        'configured': bool(hit_path),
+        'source': source,
+        'path': hit_path,
+        'plugin_configured': bool(plugin_hit),
+        'global_configured': bool(global_hit),
+        'other_plugin_configured': bool(other_hit),
+    }
+
+
+def _parse_iso_timestamp(value):
+    if isinstance(value, (int, float)):
+        return float(value)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = re.sub(r'(\.\d{6})\d+', r'\1', value.strip())
+    if text.endswith('Z'):
+        text = text[:-1] + '+00:00'
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
+def _format_expires_in(expiry_ts):
+    if expiry_ts is None:
+        return None
+    delta = int(expiry_ts - time.time())
+    if delta <= 0:
+        return '已过期'
+    if delta < 3600:
+        return f'{max(1, delta // 60)}m'
+    hours, rem = divmod(delta, 3600)
+    mins = rem // 60
+    return f'{hours}h {mins}m' if mins else f'{hours}h'
+
+
+def _read_libtv_oauth_entry(oauth_tokens_path=None):
+    """Read LibTV OAuth state without ever returning secrets in metadata."""
+    tok_path = Path(oauth_tokens_path) if oauth_tokens_path is not None else _default_mcp_oauth_tokens_path()
+    empty = {
+        'authenticated': False,
+        'has_refresh_token': False,
+        'expired': False,
+        'expires_at': None,
+        'expires_in': None,
+    }
+    if not tok_path.is_file():
+        return empty, None
+    try:
+        data = json.loads(tok_path.read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return empty, None
+    if not isinstance(data, dict):
+        return empty, None
+    entry = data.get(LIBTV_MCP_URL)
+    if not isinstance(entry, dict):
+        for k, v in data.items():
+            if isinstance(k, str) and k.strip().rstrip('/') == LIBTV_MCP_URL and isinstance(v, dict):
+                entry = v
+                break
+    if not isinstance(entry, dict):
+        return empty, None
+    tok_obj = entry.get('token')
+    access_token = None
+    has_refresh = False
+    expiry_iso = None
+    if isinstance(tok_obj, dict):
+        raw_acc = tok_obj.get('access_token')
+        if isinstance(raw_acc, str) and raw_acc.strip():
+            access_token = raw_acc.strip()
+        raw_ref = tok_obj.get('refresh_token')
+        has_refresh = bool(isinstance(raw_ref, str) and raw_ref.strip())
+        expiry_iso = tok_obj.get('expiry') or tok_obj.get('expires_at')
+    elif isinstance(tok_obj, str) and tok_obj.strip():
+        access_token = tok_obj.strip()
+    expiry_ts = _parse_iso_timestamp(expiry_iso)
+    expired = bool(expiry_ts is not None and expiry_ts <= time.time())
+    if not access_token:
+        return empty, None
+    return {
+        'authenticated': bool(not expired or has_refresh),
+        'has_refresh_token': has_refresh,
+        'expired': expired,
+        'expires_at': expiry_iso if isinstance(expiry_iso, str) else None,
+        'expires_in': _format_expires_in(expiry_ts),
+    }, access_token
+
+
+def _probe_libtv_oauth_local(oauth_tokens_path=None):
+    meta, _ = _read_libtv_oauth_entry(oauth_tokens_path)
+    return meta
+
+
+def _open_libtv_request(req, settings, *, timeout=10):
+    proxy = (settings or {}).get('proxy') or ''
+    has_env_proxy = any(os.environ.get(k, '').strip() for k in ('HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'))
+    if not has_env_proxy and isinstance(proxy, str) and proxy.lower().startswith(('http://', 'https://')):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({'http': proxy, 'https': proxy}))
+        return opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _parse_libtv_mcp_payload(raw_text):
+    text = str(raw_text or '').strip()
+    if not text:
+        return None
+    rpc_obj = None
+    data_lines = [ln[5:].strip() for ln in text.splitlines() if ln.startswith('data:')]
+    for candidate in reversed(data_lines):
+        if not candidate or candidate == '[DONE]':
+            continue
+        try:
+            rpc_obj = json.loads(candidate)
+            break
+        except ValueError:
+            continue
+    if rpc_obj is None:
+        try:
+            rpc_obj = json.loads(text)
+        except ValueError:
+            return None
+    if not isinstance(rpc_obj, dict):
+        return None
+    res = rpc_obj.get('result')
+    if not isinstance(res, dict):
+        return None
+    if isinstance(res.get('structuredContent'), dict):
+        return res['structuredContent']
+    content = res.get('content')
+    if isinstance(content, list):
+        for item in content:
+            if isinstance(item, dict) and isinstance(item.get('text'), str):
+                try:
+                    parsed = json.loads(item['text'])
+                    if isinstance(parsed, dict):
+                        return parsed
+                except ValueError:
+                    continue
+    return None
+
+
+def _probe_libtv_live(settings, oauth_tokens_path=None, timeout=10):
+    oauth_meta, access_token = _read_libtv_oauth_entry(oauth_tokens_path)
+    out = {
+        'gateway_ready': None,
+        'authenticated': oauth_meta['authenticated'],
+        'expired': oauth_meta['expired'],
+        'nickname': None,
+        'member_name': None,
+        'member_effective': None,
+        'service_version': None,
+        'execution_admission': None,
+        'error': None,
+    }
+    try:
+        req = urllib.request.Request(LIBTV_HEALTH_URL, headers={'User-Agent': 'openedit-workbench'})
+        with _open_libtv_request(req, settings, timeout=timeout) as resp:
+            health = json.loads(resp.read().decode('utf-8', errors='replace'))
+        out['gateway_ready'] = bool(isinstance(health, dict) and health.get('ready'))
+    except Exception as exc:
+        out['gateway_ready'] = False
+        out['error'] = f'无法连接 LibTV 网关: {exc}'
+        return out
+
+    if not access_token:
+        return out
+
+    headers = {
+        'Authorization': f'Bearer {access_token}',
+        'Content-Type': 'application/json',
+        'Accept': 'application/json, text/event-stream',
+        'User-Agent': 'openedit-workbench',
+    }
+
+    def _call_mcp(payload, sid=None):
+        req_headers = dict(headers)
+        if sid:
+            req_headers['Mcp-Session-Id'] = sid
+        req = urllib.request.Request(
+            LIBTV_MCP_URL,
+            data=json.dumps(payload).encode('utf-8'),
+            headers=req_headers,
+            method='POST',
+        )
+        with _open_libtv_request(req, settings, timeout=timeout) as resp:
+            return resp.headers.get('Mcp-Session-Id'), resp.read().decode('utf-8', errors='replace')
+
+    try:
+        sid, _ = _call_mcp({
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'initialize',
+            'params': {
+                'protocolVersion': '2025-03-26',
+                'capabilities': {},
+                'clientInfo': {'name': 'openedit-workbench', 'version': __version__},
+            },
+        })
+        _, doc_raw = _call_mcp({
+            'jsonrpc': '2.0',
+            'id': 2,
+            'method': 'tools/call',
+            'params': {'name': 'doctor', 'arguments': {}},
+        }, sid=sid)
+        doc = _parse_libtv_mcp_payload(doc_raw)
+        if not isinstance(doc, dict):
+            out['error'] = 'LibTV doctor 返回格式异常，请在 Antigravity 中重新检查连接。'
+            return out
+        out['authenticated'] = True
+        out['expired'] = False
+        out['service_version'] = doc.get('serviceVersion')
+        if isinstance(doc.get('executionAdmission'), dict):
+            out['execution_admission'] = doc['executionAdmission']
+        identity = doc.get('identity') if isinstance(doc.get('identity'), dict) else {}
+        out['nickname'] = identity.get('nickname')
+        active_id = identity.get('activeAccountId')
+        accts_wrap = identity.get('accounts') if isinstance(identity.get('accounts'), dict) else {}
+        accts = accts_wrap.get('accounts') if isinstance(accts_wrap.get('accounts'), list) else []
+        chosen = None
+        for item in accts:
+            if not isinstance(item, dict):
+                continue
+            if active_id is not None and item.get('accountId') == active_id:
+                chosen = item
+                break
+            if chosen is None and item.get('isActive'):
+                chosen = item
+        if chosen is None and accts and isinstance(accts[0], dict):
+            chosen = accts[0]
+        member = chosen.get('memberAccount') if isinstance(chosen, dict) and isinstance(chosen.get('memberAccount'), dict) else {}
+        if member:
+            out['member_name'] = member.get('memberName')
+            out['member_effective'] = member.get('effective')
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            out['authenticated'] = False
+            out['expired'] = True
+            out['error'] = 'LibTV OAuth 登录态已过期或无效，请在 Antigravity 重新授权或点击「登录」。'
+        else:
+            out['error'] = f'LibTV 状态检查失败 (HTTP {exc.code})'
+    except Exception as exc:
+        out['error'] = f'LibTV 状态检查失败: {exc}'
+    return out
+
+
 def probe_accounts(
     engine_dir=None,
     tools_dir=None,
@@ -920,14 +1234,17 @@ def probe_accounts(
     refresh='none',
     cloud_status=None,
     gflow_data_dir=None,
+    plugins_dir=None,
+    oauth_tokens_path=None,
 ):
-    """Aggregate Colab and Google Flow account details from local cache or explicit live refresh (0 compute/credits)."""
+    """Aggregate Colab, Google Flow, and LibTV account details cleanly (0 compute/credits)."""
     refresh_mode = str(refresh or 'none').strip().lower()
-    if refresh_mode not in ('none', 'colab', 'flow', 'all'):
+    if refresh_mode not in ('none', 'colab', 'flow', 'libtv', 'all'):
         raise ValueError(f'Invalid refresh target: {refresh!r}')
 
     eng = _resolve_engine_dir(engine_dir)
     tools_root = _resolve_tools_dir(tools_dir)
+    plug_root = _resolve_plugins_dir(plugins_dir)
     cache = _read_accounts_cache(eng)
     settings = read_settings(eng)
     c_status = cloud_status if cloud_status is not None else cloud_runtime.probe_cloud_status(
@@ -1174,6 +1491,49 @@ def probe_accounts(
                 }
         cache['flow'] = cached_flow
 
+    cached_libtv = dict(cache.get('libtv')) if isinstance(cache.get('libtv'), dict) else {}
+    libtv_cfg = _find_libtv_mcp_config(plug_root)
+    libtv_oauth = _probe_libtv_oauth_local(oauth_tokens_path)
+    libtv_plugin_installed = (plug_root / 'libtv-workbench' / 'plugin.json').is_file()
+
+    if refresh_mode in ('libtv', 'all'):
+        live_ltv = _probe_libtv_live(settings, oauth_tokens_path=oauth_tokens_path)
+        cached_libtv = {
+            'gateway_ready': live_ltv.get('gateway_ready'),
+            'authenticated': bool(live_ltv.get('authenticated')),
+            'nickname': live_ltv.get('nickname') or cached_libtv.get('nickname'),
+            'member_name': live_ltv.get('member_name') or cached_libtv.get('member_name'),
+            'member_effective': live_ltv.get('member_effective') if live_ltv.get('member_effective') is not None else cached_libtv.get('member_effective'),
+            'service_version': live_ltv.get('service_version') or cached_libtv.get('service_version'),
+            'execution_admission': live_ltv.get('execution_admission') or cached_libtv.get('execution_admission'),
+            'checked_at': now_iso,
+            'error': live_ltv.get('error'),
+        }
+        if live_ltv.get('expired'):
+            libtv_oauth['expired'] = True
+            libtv_oauth['authenticated'] = bool(libtv_oauth.get('has_refresh_token'))
+        cache['libtv'] = cached_libtv
+
+    libtv_account = {
+        'configured': bool(libtv_cfg.get('configured')),
+        'config_source': libtv_cfg.get('source'),
+        'plugin_installed': libtv_plugin_installed,
+        'mcp_url': LIBTV_MCP_URL,
+        'login_url': LIBTV_WEB_URL,
+        'gateway_ready': cached_libtv.get('gateway_ready'),
+        'authenticated': bool(cached_libtv.get('authenticated') if refresh_mode in ('libtv', 'all') and cached_libtv.get('error') is None and not libtv_oauth.get('expired') else (libtv_oauth.get('authenticated') or (cached_libtv.get('authenticated') and not libtv_oauth.get('expired')))),
+        'has_refresh_token': bool(libtv_oauth.get('has_refresh_token')),
+        'expired': bool(libtv_oauth.get('expired')),
+        'expires_in': libtv_oauth.get('expires_in'),
+        'nickname': cached_libtv.get('nickname'),
+        'member_name': cached_libtv.get('member_name'),
+        'member_effective': cached_libtv.get('member_effective'),
+        'service_version': cached_libtv.get('service_version'),
+        'execution_admission': cached_libtv.get('execution_admission'),
+        'checked_at': cached_libtv.get('checked_at'),
+        'error': cached_libtv.get('error'),
+    }
+
     if refresh_mode != 'none':
         _write_accounts_cache(eng, cache)
 
@@ -1197,11 +1557,23 @@ def probe_accounts(
     return {
         'colab': colab_account,
         'flow': flow_account,
+        'libtv': libtv_account,
         '_cloud_status': c_status,
     }
 
 
-def _probe_extension_runtime(entry, tools_root, engine_root, motion_app_dir=None, *, cloud_status=None, node_info=None):
+def _probe_extension_runtime(
+    entry,
+    tools_root,
+    engine_root,
+    motion_app_dir=None,
+    *,
+    cloud_status=None,
+    node_info=None,
+    plug_root=None,
+    libtv_account=None,
+    oauth_tokens_path=None,
+):
     ext_id = entry['id']
     if ext_id == 'gflow':
         cli = _discover_cli_with_venv(runtime_paths.discover_gflow_cli, tools_root, 'gflow-cli', 'gflow')
@@ -1264,6 +1636,35 @@ def _probe_extension_runtime(entry, tools_root, engine_root, motion_app_dir=None
         return {
             'runtime_ready': ready,
             'runtime_path': str(app_dir) if app_dir else None,
+            'runtime_detail': detail,
+        }
+    if ext_id == 'libtv':
+        acct = dict(libtv_account) if isinstance(libtv_account, dict) else {}
+        cfg = (
+            _find_libtv_mcp_config(plug_root)
+            if plug_root is not None
+            else {'configured': bool(acct.get('configured')), 'source': acct.get('config_source')}
+        )
+        oauth = _probe_libtv_oauth_local(oauth_tokens_path) if oauth_tokens_path is not None or not acct else {
+            'authenticated': bool(acct.get('authenticated')),
+            'expired': bool(acct.get('expired')),
+        }
+        configured = bool(cfg.get('configured') or acct.get('configured'))
+        authed = bool((oauth.get('authenticated') or acct.get('authenticated')) and not (oauth.get('expired') or acct.get('expired')))
+        ready = bool(configured and authed)
+        if ready:
+            parts = [p for p in (acct.get('nickname'), acct.get('member_name')) if p]
+            detail = ' · '.join(parts) if parts else 'Remote MCP 已授权'
+        elif configured:
+            detail = 'MCP 已接入，请登录 LibTV 或在 Antigravity 中完成 OAuth 授权'
+        else:
+            detail = '未接入（点「一键安装」自动配置 Remote MCP）'
+        return {
+            'runtime_ready': ready,
+            'configured': configured,
+            'authenticated': authed,
+            'config_source': cfg.get('source') or acct.get('config_source'),
+            'runtime_path': LIBTV_MCP_URL if configured else None,
             'runtime_detail': detail,
         }
     return {'runtime_ready': False, 'runtime_path': None, 'runtime_detail': '未知运行态'}
@@ -1402,6 +1803,24 @@ def install_extension(
         if ext_id == 'motion' and motion_dir is not None:
             _write_motion_mcp_config(stage, motion_dir, engine_root)
             runtime_result = {'status': 'configured', 'installed': True, 'detail': f'OpenMotion 已安装并绑定 MCP: {motion_dir}'}
+        elif ext_id == 'libtv':
+            cfg_probe = _find_libtv_mcp_config(plug_root)
+            if cfg_probe.get('global_configured') or cfg_probe.get('other_plugin_configured'):
+                (stage / 'mcp_config.json').unlink(missing_ok=True)
+                if not skip_runtime:
+                    runtime_result = {
+                        'status': 'configured',
+                        'installed': True,
+                        'reused_global_mcp': True,
+                        'detail': '已复用现有 LibTV MCP 配置（避免重复加载），请确认完成 OAuth 登录。',
+                    }
+            elif not skip_runtime:
+                runtime_result = {
+                    'status': 'configured',
+                    'installed': True,
+                    'reused_global_mcp': False,
+                    'detail': f'已写入 LibTV Remote MCP 配置（{LIBTV_MCP_URL}），请刷新 Antigravity 并完成登录。',
+                }
         _write_managed_marker(stage, ext_id, entry['version'])
         _swap_staged_dir(stage, target)
 
@@ -2174,6 +2593,7 @@ def list_state(
         refresh=live_accounts,
         cloud_status=cloud_status,
         gflow_data_dir=gflow_data_dir,
+        plugins_dir=plug_root,
     )
     cloud_status = accounts_bundle.pop('_cloud_status', cloud_status)
 
@@ -2196,6 +2616,8 @@ def list_state(
             motion_app_dir=motion_app_dir,
             cloud_status=cloud_status if entry['id'] == 'colab' else None,
             node_info=node_info,
+            plug_root=plug_root if entry['id'] == 'libtv' else None,
+            libtv_account=accounts_bundle.get('libtv') if entry['id'] == 'libtv' else None,
         )
         extensions_out.append({
             'id': entry['id'],
@@ -2209,6 +2631,8 @@ def list_state(
             'estimated_mb': entry['estimated_mb'],
             'auth_hint': entry['auth_hint'],
             'docs_url': entry['docs_url'],
+            'login_url': entry.get('login_url'),
+            'download_url': entry.get('download_url'),
             'installed': ext_installed,
             'managed': bool(marker and marker.get('managed_by') == 'openedit-workbench'),
             'installed_version': installed_version,
@@ -2380,6 +2804,107 @@ def check_release(plugins_dir=None):
     }
 
 
+def _spawn_detached_cli(cmd, env):
+    flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+        env=env,
+        creationflags=flags,
+        start_new_session=os.name != 'nt',
+    )
+    threading.Thread(target=proc.wait, daemon=True).start()
+    return proc
+
+
+def launch_login(provider, tools_dir=None, engine_dir=None, *, gflow_data_dir=None):
+    """Open browser login page or launch CLI OAuth flow for colab, gflow, or libtv."""
+    target = str(provider or '').strip().lower()
+    if target not in ('colab', 'gflow', 'libtv'):
+        raise ValueError(f'Unsupported login provider: {provider!r}')
+
+    tools_root = _resolve_tools_dir(tools_dir)
+    eng = _resolve_engine_dir(engine_dir)
+    env = _env_with_settings(eng)
+
+    if target == 'libtv':
+        opened = webbrowser.open(LIBTV_WEB_URL, new=2)
+        return {
+            'status': 'launched',
+            'provider': 'libtv',
+            'method': 'browser',
+            'url': LIBTV_WEB_URL,
+            'opened': bool(opened),
+            'message': '已在浏览器打开 LibTV 官网，请登录账号（如 Antigravity 尚未完成 MCP 授权，请在对话框调用任意 LibTV 工具或插件页授权一次）。',
+        }
+
+    if target == 'colab':
+        colab_cli = _discover_cli_with_venv(runtime_paths.discover_colab_cli, tools_root, 'google-colab-cli', 'colab')
+        c_status = cloud_runtime.probe_cloud_status(
+            engine_dir=eng, tools_dir=tools_root, live=False, settings=read_settings(eng),
+        )
+        colab_auth = bool(((c_status.get('layer1') or {}).get('checks') or {}).get('colab_auth'))
+        if colab_cli and not colab_auth:
+            try:
+                _spawn_detached_cli([str(colab_cli), 'usage'], env)
+                return {
+                    'status': 'launched',
+                    'provider': 'colab',
+                    'method': 'cli_oauth',
+                    'url': COLAB_WEB_URL,
+                    'opened': True,
+                    'message': '已拉起 Colab OAuth 浏览器授权流程，完成后点击「刷新余额」即可同步。',
+                }
+            except Exception:
+                pass
+        opened = webbrowser.open(COLAB_WEB_URL, new=2)
+        return {
+            'status': 'launched',
+            'provider': 'colab',
+            'method': 'browser',
+            'url': COLAB_WEB_URL,
+            'opened': bool(opened),
+            'message': (
+                '已在浏览器打开 Google Colab；若需更换本机 OAuth 授权账号，可在终端运行 colab usage。'
+                if colab_cli else
+                '已在浏览器打开 Google Colab；如需在工作台直连云端算力，请先点击「下载安装」。'
+            ),
+        }
+
+    gflow_cli = _discover_cli_with_venv(runtime_paths.discover_gflow_cli, tools_root, 'gflow-cli', 'gflow')
+    _, local_profiles = _probe_gflow_local_profiles(gflow_data_dir)
+    has_flow_session = any(p.get('authenticated') or p.get('cookies_present') for p in local_profiles)
+    if gflow_cli and not has_flow_session:
+        try:
+            _spawn_detached_cli([str(gflow_cli), 'auth', 'login', '--browser', 'chrome'], env)
+            return {
+                'status': 'launched',
+                'provider': 'gflow',
+                'method': 'cli_oauth',
+                'url': FLOW_WEB_URL,
+                'opened': True,
+                'message': '已拉起 Chrome 进行 Google Flow 登录，完成后点击「刷新积分」即可同步。',
+            }
+        except Exception:
+            pass
+    opened = webbrowser.open(FLOW_WEB_URL, new=2)
+    return {
+        'status': 'launched',
+        'provider': 'gflow',
+        'method': 'browser',
+        'url': FLOW_WEB_URL,
+        'opened': bool(opened),
+        'message': (
+            '已在浏览器打开 Google Flow；如需添加新账号配置，可在终端运行 gflow auth login --browser chrome。'
+            if gflow_cli else
+            '已在浏览器打开 Google Flow；如需在工作台管理多账号积分，请先点击「下载安装」。'
+        ),
+    }
+
+
 def probe_companion_workbenches(plugins_dir=None):
     """Detect peer Antigravity workbenches (such as retouch-workbench) for cross-workbench collaboration."""
     import retouch_bridge
@@ -2428,13 +2953,18 @@ def main(argv=None):
     p_list.add_argument('--engine-dir')
     p_list.add_argument('--no-release', action='store_true')
     p_list.add_argument('--live-cloud', action='store_true')
-    p_list.add_argument('--live-accounts', choices=('none', 'colab', 'flow', 'all'), default='none')
+    p_list.add_argument('--live-accounts', choices=('none', 'colab', 'flow', 'libtv', 'all'), default='none')
 
-    p_acct = subparsers.add_parser('accounts', help='Inspect or refresh Colab and Google Flow account details')
-    p_acct.add_argument('--refresh', choices=('none', 'colab', 'flow', 'all'), default='none')
+    p_acct = subparsers.add_parser('accounts', help='Inspect or refresh Colab, Google Flow, and LibTV account details')
+    p_acct.add_argument('--refresh', choices=('none', 'colab', 'flow', 'libtv', 'all'), default='none')
     p_acct.add_argument('--engine-dir')
     p_acct.add_argument('--tools-dir')
     p_acct.add_argument('--gflow-data-dir')
+
+    p_login = subparsers.add_parser('login', help='Open browser login or interactive OAuth flow for colab/gflow/libtv')
+    p_login.add_argument('--provider', required=True, choices=('colab', 'gflow', 'libtv'))
+    p_login.add_argument('--tools-dir')
+    p_login.add_argument('--engine-dir')
 
     p_install = subparsers.add_parser('install', help='Install workbench, a tier, an on-demand extension, or an AI pack')
     p_install.add_argument('--kind', choices=('workbench', 'tier', 'extension', 'component'), default='extension')
@@ -2586,6 +3116,12 @@ def main(argv=None):
             )
         elif args.subcommand == 'check-release':
             result = check_release(plugins_dir=args.plugins_dir)
+        elif args.subcommand == 'login':
+            result = launch_login(
+                args.provider,
+                tools_dir=args.tools_dir,
+                engine_dir=args.engine_dir,
+            )
         else:
             raise ValueError(f'Unsupported subcommand: {args.subcommand}')
     except Exception as exc:

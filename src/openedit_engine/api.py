@@ -91,7 +91,7 @@ _SCRIPTS = {
     'style-profile': ('style_profiles.py', 'Inspect executable genre style profiles (anime_mix, lyrical_mv, vlog, explainer_vertical, commercial, documentary) or scaffold a starter edit plan.'),
     'bootstrap': ('bootstrap_tools.py', 'Tiered installer and readiness checker for external open-source tools and offline AI model weights.'),
     'cloud': ('cloud_runtime.py', 'Inspect 3-layer zero-compute Colab+Drive cloud readiness, manage cloud-manifest.json, stop active Colab sessions, and run rclone-backed high-VRAM cloud tasks.'),
-    'extensions': ('extensions.py', 'Inspect, install, or uninstall the Antigravity Video Workbench core plugin, on-demand sub-plugins (gflow/colab/hyperframes/motion), and optional offline AI packs.'),
+    'extensions': ('extensions.py', 'Inspect, install, or uninstall the Antigravity Video Workbench core plugin, on-demand sub-plugins (gflow/colab/libtv/hyperframes/motion), and optional offline AI packs.'),
     'retouch-bridge': ('retouch_bridge.py', 'Exchange frames, layered .pcraft compositions, RGBA overlays, and .cube LUTs with Retouch Workbench (PS).'),
     'checks': ('run_checks.py', 'Run registered open-source self-checks in isolated temporary directories.'),
 }
@@ -1631,6 +1631,11 @@ OPERATION_SCHEMAS = {
             },
             'check-release': {
                 'plugins_dir': _str_param('--plugins-dir'),
+            },
+            'login': {
+                'provider': _str_param('--provider', required=True, choices=('colab', 'gflow', 'libtv')),
+                'tools_dir': _str_param('--tools-dir'),
+                'engine_dir': _str_param('--engine-dir'),
             },
         },
     },

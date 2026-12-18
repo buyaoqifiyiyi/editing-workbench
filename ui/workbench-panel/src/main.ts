@@ -8,6 +8,7 @@ import type {
   AccountRefreshTarget,
   ActiveTab,
   JobView,
+  LoginProvider,
   SettingsUpdate,
   UpdateFeedback,
   WorkbenchHostBridge,
@@ -25,6 +26,7 @@ let savingSettings = false;
 let refreshingState = false;
 let refreshingColab = false;
 let refreshingFlow = false;
+let refreshingLibtv = false;
 let checkingUpdate = false;
 let verifyingVersions = false;
 let updatingWorkbench = false;
@@ -108,6 +110,7 @@ function draw() {
     refreshingState,
     refreshingColab,
     refreshingFlow,
+    refreshingLibtv,
     checkingUpdate,
     verifyingVersions,
     updatingWorkbench,
@@ -161,6 +164,7 @@ async function refreshState(opts?: { force?: boolean; liveCloud?: boolean }) {
 async function refreshAccounts(target: AccountRefreshTarget) {
   if (target === 'colab' || target === 'all') refreshingColab = true;
   if (target === 'flow' || target === 'all') refreshingFlow = true;
+  if (target === 'libtv' || target === 'all') refreshingLibtv = true;
   draw();
   try {
     const res = await app.callServerTool({
@@ -178,6 +182,7 @@ async function refreshAccounts(target: AccountRefreshTarget) {
   } finally {
     if (target === 'colab' || target === 'all') refreshingColab = false;
     if (target === 'flow' || target === 'all') refreshingFlow = false;
+    if (target === 'libtv' || target === 'all') refreshingLibtv = false;
     draw();
   }
 }
@@ -588,6 +593,17 @@ function openExternal(url: string) {
   }
 }
 
+async function launchLogin(provider: LoginProvider, fallbackUrl: string) {
+  const hints: Record<LoginProvider, string> = {
+    colab: '已在浏览器打开 Google Colab，完成登录后可点击「刷新余额」（本机 CLI 首次授权可在终端运行 colab usage）。',
+    gflow: '已在浏览器打开 Google Flow，如需绑定本机 CLI 会话请在终端运行 gflow auth login --browser chrome。',
+    libtv: '已在浏览器打开 LibTV 官网，请登录账号（如未完成 Antigravity MCP OAuth 授权，在对话触发一次 LibTV 工具即可弹出授权）。',
+  };
+  openExternal(fallbackUrl);
+  notice = hints[provider] || '';
+  draw();
+}
+
 const bridge: WorkbenchHostBridge = {
   channelLabel: 'mcp-app',
   refreshState,
@@ -599,6 +615,7 @@ const bridge: WorkbenchHostBridge = {
   verifyVersions,
   runWorkbenchUpdate,
   openExternal,
+  launchLogin,
   startPersistentCloud,
   stopAllCloud,
   bootstrapCloud,

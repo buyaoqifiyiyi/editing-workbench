@@ -1,7 +1,8 @@
 export type ComputeMode = 'local' | 'cloud_thin' | 'hybrid';
 export type CloudProfile = 't4-16g' | 'l4-24g' | 'a100-80g';
 export type ModelsCacheMode = 'auto' | 'hf_only' | 'drive_only' | 'refresh';
-export type AccountRefreshTarget = 'colab' | 'flow' | 'all';
+export type AccountRefreshTarget = 'colab' | 'flow' | 'libtv' | 'all';
+export type LoginProvider = 'colab' | 'gflow' | 'libtv';
 export type ActiveTab = 'overview' | 'setup';
 
 export interface CachedModelItem {
@@ -79,10 +80,15 @@ export interface ExtensionItem {
   description: string;
   platforms: string[];
   auth_hint: string;
+  docs_url?: string;
+  login_url?: string | null;
+  download_url?: string | null;
   installed: boolean;
   managed: boolean;
   supported_on_current_platform?: boolean;
   runtime_ready: boolean;
+  configured?: boolean;
+  authenticated?: boolean;
   cloud_ready?: boolean;
   runtime_detail?: string;
   cloud_status?: {
@@ -150,9 +156,34 @@ export interface FlowAccount {
   error?: string | null;
 }
 
+export interface LibtvAccount {
+  configured: boolean;
+  config_source?: string | null;
+  plugin_installed?: boolean;
+  mcp_url?: string;
+  login_url?: string;
+  gateway_ready?: boolean | null;
+  authenticated: boolean;
+  has_refresh_token?: boolean;
+  expired?: boolean;
+  expires_in?: string | null;
+  nickname?: string | null;
+  member_name?: string | null;
+  member_effective?: boolean | null;
+  service_version?: string | null;
+  execution_admission?: {
+    canvasRun?: boolean;
+    agentStart?: boolean;
+    videoSelection?: boolean;
+  } | null;
+  checked_at?: string | null;
+  error?: string | null;
+}
+
 export interface AccountsState {
   colab: ColabAccount;
   flow: FlowAccount;
+  libtv?: LibtvAccount;
 }
 
 export interface SettingsUpdate {
@@ -252,6 +283,7 @@ export interface WorkbenchHostBridge {
   verifyVersions: () => Promise<void>;
   runWorkbenchUpdate: () => Promise<void>;
   openExternal: (url: string) => void;
+  launchLogin: (provider: LoginProvider, fallbackUrl: string) => Promise<void>;
   startPersistentCloud: () => Promise<void>;
   stopAllCloud: () => Promise<void>;
   bootstrapCloud: () => Promise<void>;

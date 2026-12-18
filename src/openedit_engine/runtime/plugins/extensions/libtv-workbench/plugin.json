@@ -1,0 +1,13 @@
+{
+  "name": "libtv-workbench",
+  "displayName": "LibTV 云端视频工作台",
+  "version": "1.0.0",
+  "description": "LibTV Remote MCP extension for OpenEdit Video Workbench: 0-credit Skill templating, speech-2.8-hd expressive voiceover, and HappyWan/Seedance cloud video generation.",
+  "logo": "assets/logo.svg",
+  "homepage": "https://www.liblib.tv/",
+  "suggestedPrompts": [
+    "检查 LibTV MCP 登录态、执行准入和当前账号权益",
+    "用 LibTV 0 积分 Skill 抽取分镜与微控词块并经本地清洗与 lint",
+    "调用 LibTV speech-2.8-hd 合成高表现力旁白并生成画布视频片段"
+  ]
+}

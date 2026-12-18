@@ -28,7 +28,7 @@ class ExtensionsTests(unittest.TestCase):
     def test_registry_and_templates_follow_antigravity_schema(self):
         registry = extensions.load_registry()
         ids = [item['id'] for item in registry['extensions']]
-        self.assertEqual(ids, ['gflow', 'colab', 'hyperframes', 'motion'])
+        self.assertEqual(ids, ['gflow', 'colab', 'libtv', 'hyperframes', 'motion'])
         for entry in registry['extensions']:
             tpl = api.RUNTIME / entry['template_dir']
             manifest_path = tpl / 'plugin.json'
@@ -120,7 +120,7 @@ class ExtensionsTests(unittest.TestCase):
             tools_dir = root / 'tools'
             engine_dir = root / 'engine'
 
-            for ext_id in ('gflow', 'colab', 'hyperframes', 'motion'):
+            for ext_id in ('gflow', 'colab', 'libtv', 'hyperframes', 'motion'):
                 res = extensions.install_extension(
                     ext_id,
                     plugins_dir=plugins_dir,
@@ -489,12 +489,19 @@ class ExtensionsTests(unittest.TestCase):
             with patch.object(extensions.runtime_paths, 'discover_colab_cli', return_value=Path('colab')), \
                     patch.object(extensions.runtime_paths, 'discover_gflow_cli', return_value=Path('gflow')), \
                     patch.object(extensions.cloud_runtime, 'probe_live', return_value=fake_live), \
+                    patch.object(extensions, '_probe_libtv_live', return_value={
+                        'gateway_ready': True, 'authenticated': False, 'expired': False,
+                        'nickname': None, 'member_name': None, 'member_effective': None,
+                        'service_version': '0.1.0', 'execution_admission': None, 'error': None,
+                    }), \
                     patch('subprocess.run', side_effect=fake_run):
                 refreshed = extensions.probe_accounts(
                     engine_dir=engine_dir,
                     tools_dir=tools_dir,
                     refresh='all',
                     gflow_data_dir=gdir,
+                    plugins_dir=plugins_dir,
+                    oauth_tokens_path=root / 'missing-oauth.json',
                 )
 
             self.assertEqual(refreshed['colab']['email'], 'user@example.com')
@@ -563,6 +570,11 @@ class ExtensionsTests(unittest.TestCase):
         self.assertIn('/api/cloud/bootstrap', sidecar_html)
         self.assertIn('/api/cloud/cache-clean', sidecar_html)
         self.assertIn('/api/release/check', sidecar_html)
+        self.assertIn('/api/open-url', sidecar_html)
+        self.assertIn('/api/auth/login', sidecar_html)
+        self.assertIn('https://www.liblib.tv/', sidecar_html)
+        self.assertIn('https://colab.research.google.com/', sidecar_html)
+        self.assertIn('https://flow.google.com/', sidecar_html)
         self.assertIn('onboard-strip', sidecar_html)
         self.assertIn('onboard-steps', sidecar_html)
         self.assertIn('ver-card', sidecar_html)
@@ -762,6 +774,154 @@ class ExtensionsTests(unittest.TestCase):
             cpu_cmd = mock_run.call_args[0][0]
             self.assertIn('opentimelineio==0.18.1', cpu_cmd)
             self.assertNotIn('onnxruntime-gpu[cuda,cudnn]>=1.31.0', cpu_cmd)
+
+    def test_libtv_install_dedup_oauth_sse_probe_and_launch_login(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-ext-libtv-') as tmp:
+            root = Path(tmp)
+            cfg_root = root / 'config'
+            plug_dir = cfg_root / 'plugins'
+            tools_dir = root / 'tools'
+            engine_dir = root / 'engine'
+            plug_dir.mkdir(parents=True)
+
+            # 1. Fresh install writes libtv-workbench/mcp_config.json when global config is absent
+            res_fresh = extensions.install_extension(
+                'libtv',
+                plugins_dir=plug_dir,
+                tools_dir=tools_dir,
+                engine_dir=engine_dir,
+                skip_runtime=False,
+            )
+            self.assertEqual(res_fresh['status'], 'installed')
+            self.assertFalse(res_fresh['runtime']['reused_global_mcp'])
+            ltv_cfg_file = plug_dir / 'libtv-workbench' / 'mcp_config.json'
+            self.assertTrue(ltv_cfg_file.is_file())
+            self.assertEqual(json.loads(ltv_cfg_file.read_text(encoding='utf-8'))['mcpServers']['LibTV']['url'], extensions.LIBTV_MCP_URL)
+
+            # 2. Global mcp_config.json with LibTV triggers deduplication on plugin reinstall
+            global_mcp = cfg_root / 'mcp_config.json'
+            global_mcp.write_text(json.dumps({'mcpServers': {'LibTV': {'url': extensions.LIBTV_MCP_URL}}}), encoding='utf-8')
+            res_dedup = extensions.install_extension(
+                'libtv',
+                plugins_dir=plug_dir,
+                tools_dir=tools_dir,
+                engine_dir=engine_dir,
+                skip_runtime=False,
+            )
+            self.assertTrue(res_dedup['runtime']['reused_global_mcp'])
+            self.assertFalse(ltv_cfg_file.exists())
+
+            # 3. OAuth probe + SSE doctor response parsing without leaking secrets
+            tok_path = root / 'mcp_oauth_tokens.json'
+            tok_path.write_text(json.dumps({
+                extensions.LIBTV_MCP_URL: {
+                    'client_id': 'secret-client-id',
+                    'token': {
+                        'access_token': 'secret-libtv-access-token',
+                        'refresh_token': 'secret-libtv-refresh-token',
+                        'expiry': '2099-01-01T00:00:00.1234567+00:00',
+                    },
+                },
+            }), encoding='utf-8')
+
+            class _FakeHttpResp:
+                def __init__(self, body_text, hdrs=None):
+                    self._body = body_text.encode('utf-8')
+                    self.headers = hdrs or {}
+
+                def read(self):
+                    return self._body
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+            doctor_payload = {
+                'status': 'ready',
+                'serviceVersion': '0.1.0',
+                'executionAdmission': {'canvasRun': True, 'agentStart': True, 'videoSelection': True},
+                'identity': {
+                    'userId': 13832801,
+                    'nickname': '195****7517',
+                    'activeAccountId': 8901374,
+                    'accounts': {
+                        'accounts': [{
+                            'accountId': 8901374,
+                            'isActive': True,
+                            'memberAccount': {'memberName': '进阶版VIP 连续包月', 'effective': True},
+                        }],
+                    },
+                },
+            }
+            sse_doctor = 'event: message\ndata: ' + json.dumps({
+                'jsonrpc': '2.0',
+                'id': 2,
+                'result': {'content': [{'type': 'text', 'text': json.dumps(doctor_payload)}]},
+            }, ensure_ascii=False) + '\n\n'
+
+            def fake_urlopen(req, timeout=10):
+                url = req.full_url
+                if url == extensions.LIBTV_HEALTH_URL:
+                    return _FakeHttpResp(json.dumps({'ready': True}))
+                body = json.loads((req.data or b'{}').decode('utf-8'))
+                if body.get('method') == 'initialize':
+                    return _FakeHttpResp(json.dumps({'jsonrpc': '2.0', 'id': 1, 'result': {}}), {'Mcp-Session-Id': 'sid-1'})
+                self.assertEqual(req.headers.get('Authorization'), 'Bearer secret-libtv-access-token')
+                return _FakeHttpResp(sse_doctor)
+
+            with patch('urllib.request.urlopen', side_effect=fake_urlopen):
+                bundle = extensions.probe_accounts(
+                    engine_dir=engine_dir,
+                    tools_dir=tools_dir,
+                    refresh='libtv',
+                    plugins_dir=plug_dir,
+                    oauth_tokens_path=tok_path,
+                )
+
+            ltv = bundle['libtv']
+            self.assertTrue(ltv['configured'])
+            self.assertEqual(ltv['config_source'], 'global')
+            self.assertTrue(ltv['gateway_ready'])
+            self.assertTrue(ltv['authenticated'])
+            self.assertEqual(ltv['nickname'], '195****7517')
+            self.assertEqual(ltv['member_name'], '进阶版VIP 连续包月')
+            self.assertTrue(ltv['member_effective'])
+            self.assertEqual(ltv['execution_admission'], {'canvasRun': True, 'agentStart': True, 'videoSelection': True})
+
+            raw_cache = (engine_dir / extensions.ACCOUNTS_CACHE_FILE).read_text(encoding='utf-8')
+            self.assertNotIn('secret-libtv-access-token', raw_cache)
+            self.assertNotIn('secret-libtv-refresh-token', raw_cache)
+            self.assertNotIn('secret-client-id', raw_cache)
+            self.assertNotIn('secret-libtv-access-token', json.dumps(bundle, ensure_ascii=False))
+
+            # 4. launch_login opens browser / triggers CLI OAuth for all 3 providers
+            gdir = root / 'gflow-data'
+            with patch.object(extensions.webbrowser, 'open', return_value=True) as mock_open:
+                r_ltv = extensions.launch_login('libtv', tools_dir=tools_dir, engine_dir=engine_dir)
+            self.assertEqual(r_ltv['method'], 'browser')
+            mock_open.assert_called_once_with(extensions.LIBTV_WEB_URL, new=2)
+
+            with patch.object(extensions, '_discover_cli_with_venv', return_value=Path('colab')), \
+                    patch.object(extensions.cloud_runtime, 'probe_cloud_status', return_value={'layer1': {'checks': {'colab_auth': False}}}), \
+                    patch.object(extensions, '_spawn_detached_cli') as mock_spawn:
+                r_colab_cli = extensions.launch_login('colab', tools_dir=tools_dir, engine_dir=engine_dir)
+            self.assertEqual(r_colab_cli['method'], 'cli_oauth')
+            self.assertEqual(mock_spawn.call_args.args[0], ['colab', 'usage'])
+
+            with patch.object(extensions, '_discover_cli_with_venv', return_value=Path('gflow')), \
+                    patch.object(extensions, '_probe_gflow_local_profiles', return_value=(None, [])), \
+                    patch.object(extensions, '_spawn_detached_cli') as mock_spawn:
+                r_flow_cli = extensions.launch_login('gflow', tools_dir=tools_dir, engine_dir=engine_dir, gflow_data_dir=gdir)
+            self.assertEqual(r_flow_cli['method'], 'cli_oauth')
+            self.assertEqual(mock_spawn.call_args.args[0], ['gflow', 'auth', 'login', '--browser', 'chrome'])
+
+            with patch.object(extensions, '_discover_cli_with_venv', return_value=None), \
+                    patch.object(extensions.webbrowser, 'open', return_value=True) as mock_open:
+                r_flow_web = extensions.launch_login('gflow', tools_dir=tools_dir, engine_dir=engine_dir, gflow_data_dir=gdir)
+            self.assertEqual(r_flow_web['method'], 'browser')
+            mock_open.assert_called_once_with(extensions.FLOW_WEB_URL, new=2)
 
 
 if __name__ == '__main__':

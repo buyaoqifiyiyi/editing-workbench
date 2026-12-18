@@ -182,7 +182,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('core', panel_res)
                 self.assertEqual(Path(panel_res['core']['plugins_dir']), plugins_dir.resolve())
                 state_res = (await client.call_tool('wb_state', {})).structured_content
-                self.assertEqual({e['id'] for e in state_res['extensions']}, {'gflow', 'colab', 'hyperframes', 'motion'})
+                self.assertEqual({e['id'] for e in state_res['extensions']}, {'gflow', 'colab', 'libtv', 'hyperframes', 'motion'})
 
 
 if __name__ == '__main__':

@@ -144,7 +144,21 @@ function mergeAccountsIntoCache(target, res) {
       };
     }
   }
-  if (target === 'colab' || target === 'all') {
+  if (res.accounts.libtv && Array.isArray(cachedState.extensions)) {
+    const ltvExt = cachedState.extensions.find((item) => item && item.id === 'libtv');
+    if (ltvExt) {
+      const ltv = res.accounts.libtv;
+      const authed = Boolean(ltv.authenticated && !ltv.expired);
+      const configured = Boolean(ltv.configured);
+      ltvExt.configured = configured;
+      ltvExt.authenticated = authed;
+      ltvExt.runtime_ready = configured && authed;
+      if (ltv.nickname || ltv.member_name) {
+        ltvExt.runtime_detail = [ltv.nickname, ltv.member_name].filter(Boolean).join(' · ');
+      }
+    }
+  }
+  if (target === 'colab' || target === 'libtv' || target === 'all') {
     cachedAt = Date.now();
   }
 }
@@ -196,16 +210,53 @@ app.api('/api/state', async (data) => {
 
 app.api('/api/accounts/refresh', async (data) => {
   const target = typeof data?.target === 'string' ? data.target.trim().toLowerCase() : 'all';
-  if (!['colab', 'flow', 'all'].includes(target)) {
+  if (!['colab', 'flow', 'libtv', 'all'].includes(target)) {
     return { status: 'failed', error: 'Invalid refresh target' };
   }
-  const timeoutMs = target === 'colab' ? 35000 : 75000;
+  const timeoutMs = target === 'colab' ? 35000 : (target === 'libtv' ? 20000 : 75000);
   try {
     const res = await runExtensionsCli(['accounts', '--refresh', target], timeoutMs);
     if (res && res.accounts) {
       mergeAccountsIntoCache(target, res);
     }
     return res;
+  } catch (err) {
+    return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
+  }
+}, 'POST');
+
+app.api('/api/open-url', (data) => {
+  const raw = typeof data?.url === 'string' ? data.url.trim() : '';
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return { status: 'rejected', error: 'Invalid URL' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { status: 'rejected', error: 'Only https:// URLs are allowed' };
+  }
+  const child = spawn(
+    PYTHON_EXE,
+    ['-I', '-c', 'import sys, webbrowser; webbrowser.open(sys.argv[1], new=2)', parsed.href],
+    {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: process.env,
+    },
+  );
+  child.unref();
+  return { status: 'launched', url: parsed.href };
+}, 'POST');
+
+app.api('/api/auth/login', async (data) => {
+  const provider = typeof data?.provider === 'string' ? data.provider.trim().toLowerCase() : '';
+  if (!['colab', 'gflow', 'libtv'].includes(provider)) {
+    return { status: 'rejected', error: 'Invalid login provider' };
+  }
+  try {
+    return await runExtensionsCli(['login', '--provider', provider], 15000);
   } catch (err) {
     return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
   }
