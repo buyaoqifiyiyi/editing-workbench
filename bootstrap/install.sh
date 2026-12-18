@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-line macOS/Linux installer for OpenEdit Video Workbench (core only)
+# One-line macOS/Linux installer for OpenEdit Video Workbench (plugin-only by default)
 set -euo pipefail
 
 REPO="${OPENEDIT_REPO:-buyaoqifiyiyi/editing-workbench}"
@@ -21,6 +21,21 @@ if [ -z "$REPO_DIR" ]; then
   exit 1
 fi
 
-bash "${REPO_DIR}/scripts/setup.sh" --tier core --install-copy --install-plugin "$@"
+HAS_TIER=0
+for arg in "$@"; do
+  if [ "$arg" = "--tier" ] || [[ "$arg" == --tier=* ]]; then
+    HAS_TIER=1
+    break
+  fi
+done
+SKILL_ARGS=()
+if [ ! -d "${HOME}/.agents/skills/editing-workbench" ]; then
+  SKILL_ARGS+=(--sync-skill)
+fi
+if [ "$HAS_TIER" -eq 1 ]; then
+  bash "${REPO_DIR}/scripts/setup.sh" --install-copy --install-plugin "${SKILL_ARGS[@]}" "$@"
+else
+  bash "${REPO_DIR}/scripts/setup.sh" --plugin-only --install-copy --install-plugin "${SKILL_ARGS[@]}" "$@"
+fi
 echo ""
-echo "[OpenEdit] 安装完成！请打开 Antigravity -> 左侧边栏「视频工作台」按需安装扩展。"
+echo "[OpenEdit] 工作台插件本体安装完成！请打开 Antigravity -> 左侧边栏「视频工作台」，面板将自动检测电脑配置并引导一键下载推荐组合（或按需连接 Colab / Flow）。"

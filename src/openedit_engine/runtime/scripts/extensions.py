@@ -1698,6 +1698,8 @@ def install_tier(
     if tier != 'core' and not skip_pip:
         missing_mods = [m for m in _OPTIONAL_AI_MODULES if importlib.util.find_spec(m) is None]
         if missing_mods:
+            mode_label = 'CUDA 加速' if use_gpu else '标准版'
+            print(f'[OpenEdit] 正在安装 Python AI 依赖（{mode_label}）...', file=sys.stderr, flush=True)
             repo_root = Path(__file__).resolve().parents[4]
             extras = ('all', 'gpu') if use_gpu else ('all',)
             if (repo_root / 'pyproject.toml').is_file():

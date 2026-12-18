@@ -128,6 +128,40 @@ class BootstrapTests(unittest.TestCase):
             self.assertEqual(sub_rep['summary']['already_installed'], 2)
             self.assertEqual(sub_rep['summary']['planned'], 0)
 
+    def test_system_ffmpeg_auto_install_skipped_on_dry_run_and_handles_both_outcomes(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-ffmpeg-auto-') as tmp:
+            root = Path(tmp)
+            tools_dir = root / 'tools'
+            engine_dir = root / 'engine'
+            with patch.object(bootstrap_tools, '_system_ffmpeg_status', return_value={}), \
+                    patch.object(bootstrap_tools, '_try_install_system_ffmpeg') as mock_try:
+                dry = bootstrap_tools.run_bootstrap(
+                    only=['ffmpeg'], tools_dir=tools_dir, engine_dir=engine_dir, dry_run=True,
+                )
+            mock_try.assert_not_called()
+            self.assertEqual(dry['components'][0]['status'], 'planned')
+
+            with patch.object(bootstrap_tools, '_system_ffmpeg_status', return_value={}), \
+                    patch.object(bootstrap_tools, '_try_install_system_ffmpeg', return_value={'ffmpeg': 'C:/ffmpeg.exe', 'ffprobe': 'C:/ffprobe.exe'}) as mock_try_ok:
+                ok_rep = bootstrap_tools.run_bootstrap(
+                    only=['ffmpeg'], tools_dir=tools_dir, engine_dir=engine_dir, dry_run=False,
+                )
+            mock_try_ok.assert_called_once()
+            self.assertEqual(ok_rep['status'], 'passed')
+            self.assertEqual(ok_rep['summary']['installed'], 1)
+            self.assertEqual(ok_rep['components'][0]['status'], 'installed')
+
+            with patch.object(bootstrap_tools, '_system_ffmpeg_status', return_value={}), \
+                    patch.object(bootstrap_tools, '_try_install_system_ffmpeg', return_value=None) as mock_try_miss:
+                skip_rep = bootstrap_tools.run_bootstrap(
+                    only=['ffmpeg'], tools_dir=tools_dir, engine_dir=engine_dir, dry_run=False,
+                )
+            mock_try_miss.assert_called_once()
+            self.assertEqual(skip_rep['status'], 'passed')
+            self.assertEqual(skip_rep['summary']['skipped'], 1)
+            self.assertEqual(skip_rep['components'][0]['status'], 'skipped')
+            self.assertTrue(skip_rep['manual_hints'])
+
     def test_download_file_sha256_verify_and_atomic_cleanup(self):
         payload = b'openedit-bootstrap-verified-bytes'
         good_sha = hashlib.sha256(payload).hexdigest()

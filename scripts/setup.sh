@@ -3,6 +3,7 @@
 set -euo pipefail
 
 TIER="ai"
+PLUGIN_ONLY=0
 HF_MIRROR=0
 WITH_ACESTEP=0
 DRY_RUN=0
@@ -18,6 +19,7 @@ usage() {
   cat <<'EOF'
 Usage: ./scripts/setup.sh [options]
   --tier core|ai|full|gpu-heavy   Install tier (default: ai)
+  --plugin-only                   Install only the lightweight Antigravity workbench plugin (skip binaries/models)
   --hf-mirror                     Use https://hf-mirror.com for Hugging Face downloads
   --with-acestep                  Also install isolated ACE-Step 1.5 (MIT) local music venv & checkpoints
   --dry-run                       Print plan and detect existing tools without downloading
@@ -37,6 +39,8 @@ while [ "$#" -gt 0 ]; do
     --tier)
       [ "$#" -ge 2 ] || { echo "Missing value for --tier" >&2; exit 2; }
       TIER="$2"; shift 2 ;;
+    --plugin-only)
+      PLUGIN_ONLY=1; shift ;;
     --hf-mirror)
       HF_MIRROR=1; shift ;;
     --with-acestep)
@@ -104,12 +108,19 @@ find_python312() {
 }
 
 VENV_PY="$VENV_DIR/bin/python"
+if [ "$PLUGIN_ONLY" -eq 1 ]; then
+  INSTALL_PLUGIN=1
+fi
 EXTRAS=".[all]"
-if [ "$TIER" = "core" ]; then
+if [ "$PLUGIN_ONLY" -eq 1 ] || [ "$TIER" = "core" ]; then
   EXTRAS=".[mcp]"
 fi
 
-echo "[OpenEdit Setup] Repo: $REPO_ROOT | Tier: $TIER | Venv: $VENV_DIR | Tools: $TOOLS_DIR"
+if [ "$PLUGIN_ONLY" -eq 1 ]; then
+  echo "[OpenEdit Setup] Repo: $REPO_ROOT | Mode: plugin-only | Venv: $VENV_DIR | Tools: $TOOLS_DIR"
+else
+  echo "[OpenEdit Setup] Repo: $REPO_ROOT | Tier: $TIER | Venv: $VENV_DIR | Tools: $TOOLS_DIR"
+fi
 
 BASE_PY=""
 if [ ! -x "$VENV_PY" ]; then
@@ -135,7 +146,7 @@ if [ ! -x "$VENV_PY" ]; then
   fi
 fi
 
-if [ -z "${OPENEDIT_FFMPEG:-}" ] || [ -z "${OPENEDIT_FFPROBE:-}" ]; then
+if [ "$PLUGIN_ONLY" -eq 0 ] && { [ -z "${OPENEDIT_FFMPEG:-}" ] || [ -z "${OPENEDIT_FFPROBE:-}" ]; }; then
   if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
     if [ "$DRY_RUN" -eq 1 ]; then
       echo "[DryRun] Would install ffmpeg via Homebrew"
@@ -153,26 +164,38 @@ if [ "$INSTALL_COPY" -eq 1 ]; then
   INSTALL_MODE="copy"
 fi
 
-BOOT_ARGS=(--tier "$TIER" --tools-dir "$TOOLS_DIR" --engine-dir "$ENGINE_DIR")
-if [ "$HF_MIRROR" -eq 1 ]; then
-  BOOT_ARGS+=(--hf-endpoint "https://hf-mirror.com")
-fi
-if [ "$DRY_RUN" -eq 1 ]; then
-  PIP_FLAGS="-e "
-  [ "$INSTALL_COPY" -eq 1 ] && PIP_FLAGS=""
-  echo "[DryRun] Would install package: \"$VENV_PY\" -m pip install ${PIP_FLAGS}${EXTRAS}"
-  BOOT_ARGS+=(--dry-run)
-fi
-
-BOOTSTRAP_PY=""
-if [ -x "$VENV_PY" ]; then
-  BOOTSTRAP_PY="$VENV_PY"
+if [ "$PLUGIN_ONLY" -eq 1 ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    PIP_FLAGS="-e "
+    [ "$INSTALL_COPY" -eq 1 ] && PIP_FLAGS=""
+    echo "[DryRun] Would install plugin-only package: \"$VENV_PY\" -m pip install ${PIP_FLAGS}${EXTRAS}"
+  else
+    "$VENV_PY" -I -m pip install --upgrade pip
+    PIP_FLAG="-e"
+    [ "$INSTALL_COPY" -eq 1 ] && PIP_FLAG="--upgrade"
+    (cd "$REPO_ROOT" && "$VENV_PY" -I -m pip install "$PIP_FLAG" "$EXTRAS")
+  fi
 else
-  BOOTSTRAP_PY="$BASE_PY"
-fi
+  BOOT_ARGS=(--tier "$TIER" --tools-dir "$TOOLS_DIR" --engine-dir "$ENGINE_DIR")
+  if [ "$HF_MIRROR" -eq 1 ]; then
+    BOOT_ARGS+=(--hf-endpoint "https://hf-mirror.com")
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    PIP_FLAGS="-e "
+    [ "$INSTALL_COPY" -eq 1 ] && PIP_FLAGS=""
+    echo "[DryRun] Would install package: \"$VENV_PY\" -m pip install ${PIP_FLAGS}${EXTRAS}"
+    BOOT_ARGS+=(--dry-run)
+  fi
 
-if [ -n "$BOOTSTRAP_PY" ]; then
-  "$BOOTSTRAP_PY" -I -B - "${REPO_ROOT}/src" "$EXTRAS" "$INSTALL_MODE" "${BOOT_ARGS[@]}" <<'PYEOF'
+  BOOTSTRAP_PY=""
+  if [ -x "$VENV_PY" ]; then
+    BOOTSTRAP_PY="$VENV_PY"
+  else
+    BOOTSTRAP_PY="$BASE_PY"
+  fi
+
+  if [ -n "$BOOTSTRAP_PY" ]; then
+    "$BOOTSTRAP_PY" -I -B - "${REPO_ROOT}/src" "$EXTRAS" "$INSTALL_MODE" "${BOOT_ARGS[@]}" <<'PYEOF'
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -198,20 +221,20 @@ if '--dry-run' not in args:
         before_switch = install_engine
 sys.exit(bootstrap_tools.main(args, _before_switch=before_switch))
 PYEOF
-else
-  echo "[DryRun] Would run bootstrap: openedit bootstrap ${BOOT_ARGS[*]}"
-fi
+  else
+    echo "[DryRun] Would run bootstrap: openedit bootstrap ${BOOT_ARGS[*]}"
+  fi
 
-if [ "$WITH_ACESTEP" -eq 1 ] && [ "$TIER" != "gpu-heavy" ]; then
-  ACE_ARGS=(--only acestep --tools-dir "$TOOLS_DIR" --engine-dir "$ENGINE_DIR")
-  if [ "$HF_MIRROR" -eq 1 ]; then
-    ACE_ARGS+=(--hf-endpoint "https://hf-mirror.com")
-  fi
-  if [ "$DRY_RUN" -eq 1 ]; then
-    ACE_ARGS+=(--dry-run)
-  fi
-  if [ -n "$BOOTSTRAP_PY" ]; then
-    "$BOOTSTRAP_PY" -I -B - "${REPO_ROOT}/src" "${ACE_ARGS[@]}" <<'PYEOF'
+  if [ "$WITH_ACESTEP" -eq 1 ] && [ "$TIER" != "gpu-heavy" ]; then
+    ACE_ARGS=(--only acestep --tools-dir "$TOOLS_DIR" --engine-dir "$ENGINE_DIR")
+    if [ "$HF_MIRROR" -eq 1 ]; then
+      ACE_ARGS+=(--hf-endpoint "https://hf-mirror.com")
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+      ACE_ARGS+=(--dry-run)
+    fi
+    if [ -n "$BOOTSTRAP_PY" ]; then
+      "$BOOTSTRAP_PY" -I -B - "${REPO_ROOT}/src" "${ACE_ARGS[@]}" <<'PYEOF'
 from pathlib import Path
 import sys
 src = Path(sys.argv[1])
@@ -219,16 +242,17 @@ sys.path[:0] = [str(src / 'openedit_engine/runtime/scripts'), str(src)]
 import bootstrap_tools
 sys.exit(bootstrap_tools.main(sys.argv[2:]))
 PYEOF
-  else
-    echo "[DryRun] Would run bootstrap: openedit bootstrap ${ACE_ARGS[*]}"
+    else
+      echo "[DryRun] Would run bootstrap: openedit bootstrap ${ACE_ARGS[*]}"
+    fi
   fi
-fi
 
-if [ "$DRY_RUN" -eq 0 ]; then
-  echo "[OpenEdit Setup] Running openedit doctor..."
-  REPORT="$(OPENEDIT_CRAFT_TOOLS_DIR="$TOOLS_DIR" "$VENV_PY" -I -m openedit_engine doctor)"
-  printf '%s\n' "$REPORT"
-  printf '%s' "$REPORT" | "$VENV_PY" -I -c "import json, sys; d = json.load(sys.stdin); raise SystemExit(0 if d.get('status') == 'ready' else 1)"
+  if [ "$DRY_RUN" -eq 0 ]; then
+    echo "[OpenEdit Setup] Running openedit doctor..."
+    REPORT="$(OPENEDIT_CRAFT_TOOLS_DIR="$TOOLS_DIR" "$VENV_PY" -I -m openedit_engine doctor)"
+    printf '%s\n' "$REPORT"
+    printf '%s' "$REPORT" | "$VENV_PY" -I -c "import json, sys; d = json.load(sys.stdin); raise SystemExit(0 if d.get('status') == 'ready' else 1)"
+  fi
 fi
 
 if [ "$SYNC_SKILL" -eq 1 ]; then
@@ -261,6 +285,10 @@ if [ "$INSTALL_PLUGIN" -eq 1 ]; then
       --tools-dir "$TOOLS_DIR" \
       --engine-dir "$ENGINE_DIR"
   fi
+fi
+
+if [ "$PLUGIN_ONLY" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
+  echo "[OpenEdit Setup] 工作台插件本体已安装！请重启或打开 Antigravity -> 左侧边栏「视频工作台」，面板会自动检测本机配置并推荐组合，点击「一键采用推荐组合」即可自动下载安装。"
 fi
 
 echo "[OpenEdit Setup] MCP binary: ${VENV_DIR}/bin/openedit-mcp"

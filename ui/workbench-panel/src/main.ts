@@ -18,6 +18,7 @@ const CACHE_KEY = 'openedit_wb_state_v2';
 const app = new App({ name: 'OpenEdit Video Workbench', version: '1.0.0' }, {});
 
 let activeTab: ActiveTab = 'overview';
+let userPickedTab = false;
 let settingsOpen = false;
 let busy = false;
 let savingSettings = false;
@@ -32,6 +33,14 @@ let notice = '';
 let state: WorkbenchState | null = loadCachedState();
 let job: JobView | null = null;
 let pollTimer: number | null = null;
+
+function syncInitialTab() {
+  if (!userPickedTab && state && !state.core?.ready) {
+    activeTab = 'setup';
+  }
+}
+
+syncInitialTab();
 
 function loadCachedState(): WorkbenchState | null {
   try {
@@ -106,6 +115,7 @@ function draw() {
     notice,
     job,
     onTabChange: (tab) => {
+      userPickedTab = true;
       activeTab = tab;
       draw();
     },
@@ -137,6 +147,7 @@ async function refreshState(opts?: { force?: boolean; liveCloud?: boolean }) {
     if (data && 'core' in data) {
       state = data as unknown as WorkbenchState;
       saveCachedState(state);
+      syncInitialTab();
       notice = '';
     }
   } catch (err) {
@@ -215,7 +226,7 @@ async function startInstall(kind: 'workbench' | 'tier' | 'extension' | 'componen
       draw();
       return;
     }
-    job = { jobId, label, state: String(data?.state || 'running'), log: '任务已启动，正在下载与配置...' };
+    job = { jobId, label, state: String(data?.state || 'running'), log: `正在准备自动下载并配置 ${label}，请稍候...` };
     busy = false;
     draw();
     await pollJob(jobId, label);
@@ -599,6 +610,7 @@ app.ontoolresult = (result) => {
   if (payload && 'core' in payload) {
     state = payload as unknown as WorkbenchState;
     saveCachedState(state);
+    syncInitialTab();
     notice = '';
   }
   draw();

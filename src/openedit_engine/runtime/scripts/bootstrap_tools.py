@@ -457,6 +457,82 @@ def _system_ffmpeg_status():
     return found
 
 
+def _refresh_windows_path():
+    if os.name != 'nt':
+        return
+    try:
+        import winreg
+    except ImportError:
+        return
+    extra_dirs = []
+    for root, subkey in (
+        (winreg.HKEY_CURRENT_USER, r'Environment'),
+        (winreg.HKEY_LOCAL_MACHINE, r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'),
+    ):
+        try:
+            with winreg.OpenKey(root, subkey) as key:
+                raw, _ = winreg.QueryValueEx(key, 'Path')
+        except OSError:
+            continue
+        for part in str(raw or '').split(os.pathsep):
+            expanded = os.path.expandvars(part).strip()
+            if expanded and expanded not in extra_dirs:
+                extra_dirs.append(expanded)
+    if not extra_dirs:
+        return
+    current = [p for p in os.environ.get('PATH', '').split(os.pathsep) if p]
+    seen = {os.path.normcase(os.path.normpath(p)) for p in current}
+    for d in extra_dirs:
+        norm = os.path.normcase(os.path.normpath(d))
+        if norm not in seen:
+            current.append(d)
+            seen.add(norm)
+    os.environ['PATH'] = os.pathsep.join(current)
+
+
+def _try_install_system_ffmpeg(timeout=300):
+    flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+    if os.name == 'nt':
+        winget = shutil.which('winget')
+        if not winget:
+            return None
+        subprocess.run(
+            [
+                winget, 'install', '--id', 'Gyan.FFmpeg', '--exact', '--source', 'winget',
+                '--scope', 'user', '--accept-package-agreements', '--accept-source-agreements',
+            ],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=timeout,
+            check=False,
+            creationflags=flags,
+        )
+        _refresh_windows_path()
+        found = _system_ffmpeg_status()
+        if 'ffmpeg' in found and 'ffprobe' in found:
+            return found
+        return None
+    if sys.platform == 'darwin':
+        brew = shutil.which('brew')
+        if not brew:
+            return None
+        subprocess.run(
+            [brew, 'install', 'ffmpeg'],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=timeout,
+            check=False,
+        )
+        found = _system_ffmpeg_status()
+        if 'ffmpeg' in found and 'ffprobe' in found:
+            return found
+    return None
+
+
 def _default_torch_index_url():
     return '' if sys.platform == 'darwin' else DEFAULT_TORCH_INDEX_URL
 
@@ -930,7 +1006,8 @@ def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_e
             active_paths = software_detection.resolve_active_pair(tools_root, state.get('active_pair'))
         except ValueError:
             active_paths = {}
-        for entry in selected:
+        total = len(selected)
+        for idx, entry in enumerate(selected, start=1):
             present, found_path = detect_component(entry, tools_root, engine_root, preferred=active_paths.get(entry['id']))
             rec = {
                 'id': entry['id'],
@@ -946,11 +1023,30 @@ def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_e
                 items.append(rec)
                 continue
             if entry['kind'] == 'system_ffmpeg':
+                if dry_run:
+                    install_hint = 'brew install ffmpeg' if sys.platform == 'darwin' else 'winget install Gyan.FFmpeg'
+                    msg = f'Install FFmpeg & FFprobe (e.g. `{install_hint}`) or set OPENEDIT_FFMPEG/OPENEDIT_FFPROBE.'
+                    manual_hints.append(msg)
+                    rec.update(status='planned', hint=msg)
+                    summary['planned'] += 1
+                    items.append(rec)
+                    continue
+                print(f'[OpenEdit {idx}/{total}] 正在自动检查/安装 FFmpeg 与 FFprobe...', file=sys.stderr, flush=True)
+                found_ff = None
+                try:
+                    found_ff = _try_install_system_ffmpeg(timeout=max(timeout, 300))
+                except Exception:
+                    found_ff = None
+                if found_ff and 'ffmpeg' in found_ff and 'ffprobe' in found_ff:
+                    rec.update(status='installed', path=found_ff['ffmpeg'])
+                    summary['installed'] += 1
+                    items.append(rec)
+                    continue
                 install_hint = 'brew install ffmpeg' if sys.platform == 'darwin' else 'winget install Gyan.FFmpeg'
                 msg = f'Install FFmpeg & FFprobe (e.g. `{install_hint}`) or set OPENEDIT_FFMPEG/OPENEDIT_FFPROBE.'
                 manual_hints.append(msg)
-                rec.update(status='planned' if dry_run else 'skipped', hint=msg)
-                summary['planned' if dry_run else 'skipped'] += 1
+                rec.update(status='skipped', hint=msg)
+                summary['skipped'] += 1
                 items.append(rec)
                 continue
             if dry_run:
@@ -958,6 +1054,7 @@ def run_bootstrap(*, tier='ai', only=None, tools_dir=None, engine_dir=None, hf_e
                 summary['planned'] += 1
                 items.append(rec)
                 continue
+            print(f'[OpenEdit {idx}/{total}] 正在下载/安装 {entry["id"]} (~{entry["size_mb"]} MB)...', file=sys.stderr, flush=True)
             try:
                 kind = entry['kind']
                 if kind == 'github_craft_release':

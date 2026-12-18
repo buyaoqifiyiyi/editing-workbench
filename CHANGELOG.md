@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.5.1（2026-12-18）
+
+- **轻量插件首装与 3 步傻瓜式引导**：`bootstrap/install.ps1`、`bootstrap/install.sh`、`Install.cmd` 与 `Install-macOS.command` 默认走新增的 `-PluginOnly` / `--plugin-only` 模式，新用户将仓库发给 AI Agent 后只需 ~20 MB 秒装插件本体，打开 Antigravity 面板自动跳转到配置推荐页。
+- **一键推荐自动补齐 FFmpeg 与实时进度**：在面板点击「一键采用推荐组合」后，自动尝试通过 WinGet（Windows）或 Homebrew（macOS）补齐 FFmpeg/FFprobe，并将下载安装进度实时输出到任务日志中。
+- **Colab / Google Flow 交互式连接引导**：在面板内新增带状态检查的「云端算力与扩展连接引导」折叠区，提供一键安装扩展、一键复制 `colab usage` / `rclone` / `gflow auth` 授权命令及 Colab 个人账号计费提示；同步补充 `README.md` 与 `docs/team-plugin-guide.md` 的 Agent 首装流程说明。
+
 ## 1.5.0（2026-12-18）
 
 - **按本机硬件自动推荐组合（`detect_hardware` + `recommend_setup`）**：自动识别 NVIDIA 独显与显存、Apple Silicon 芯片、系统内存与工具盘可用空间，结合 Colab 云端就绪状态动态推荐最适合的本地 / 混合 / 云端算力模式与安装档位，并在工作台面板顶部提供推荐卡片与动态 `推荐` 徽标（完整保留全本地四档入口）。

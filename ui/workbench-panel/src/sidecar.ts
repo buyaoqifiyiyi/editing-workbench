@@ -47,6 +47,7 @@ function saveCachedState(next: WorkbenchState | null): void {
 
 const boot = loadInitialState();
 let activeTab: ActiveTab = 'overview';
+let userPickedTab = false;
 let settingsOpen = false;
 let busy = false;
 let savingSettings = false;
@@ -61,6 +62,14 @@ let notice = '';
 let state: WorkbenchState | null = boot.state;
 let job: JobView | null = null;
 let pollTimer: number | null = null;
+
+function syncInitialTab() {
+  if (!userPickedTab && state && !state.core?.ready) {
+    activeTab = 'setup';
+  }
+}
+
+syncInitialTab();
 
 function stopPoll() {
   if (pollTimer !== null) {
@@ -103,6 +112,7 @@ function draw() {
     notice,
     job,
     onTabChange: (tab) => {
+      userPickedTab = true;
       activeTab = tab;
       draw();
     },
@@ -131,6 +141,7 @@ async function refreshState(opts?: { force?: boolean; liveCloud?: boolean }) {
     if (data && 'core' in data) {
       state = data as unknown as WorkbenchState;
       saveCachedState(state);
+      syncInitialTab();
       notice = '';
     } else if (data && data.error) {
       notice = `读取状态失败: ${String(data.error)}`;
@@ -205,7 +216,7 @@ async function startInstall(kind: 'workbench' | 'tier' | 'extension' | 'componen
       draw();
       return;
     }
-    job = { jobId, label, state: 'running', log: '任务已启动，正在下载与配置，请稍候...' };
+    job = { jobId, label, state: 'running', log: `正在准备自动下载并配置 ${label}，请稍候...` };
     busy = false;
     draw();
     await pollJob(jobId, label);

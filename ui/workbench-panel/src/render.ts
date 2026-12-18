@@ -853,11 +853,173 @@ function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTML
   );
 }
 
+function copyCmdButton(cmd: string): HTMLButtonElement {
+  const btn = el('button', { className: 'copy-cmd-btn' }, '复制命令') as HTMLButtonElement;
+  btn.onclick = () => {
+    const markCopied = () => {
+      btn.textContent = '已复制 ✓';
+      window.setTimeout(() => {
+        btn.textContent = '复制命令';
+      }, 1800);
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      void navigator.clipboard.writeText(cmd).then(markCopied).catch(() => {
+        btn.textContent = '请手动复制';
+      });
+      return;
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = cmd;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.append(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      markCopied();
+    } catch {
+      btn.textContent = '请手动复制';
+    }
+  };
+  return btn;
+}
+
+function renderCloudGuideSection(s: WorkbenchState, ctx: RenderContext, installBusy: boolean): HTMLElement {
+  const l1Checks = s.cloud?.layer1?.checks;
+  const manifestPresent = Boolean(s.cloud?.layer2?.present);
+  const colabReady = Boolean(s.cloud?.ready);
+  const colabCliReady = Boolean(l1Checks?.colab_cli && l1Checks?.rclone_cli);
+  const colabAuthReady = Boolean(l1Checks?.colab_auth);
+  const driveReady = Boolean(l1Checks?.rclone_remote);
+  const gflowExt = s.extensions.find((e) => e.id === 'gflow');
+  const gflowReady = Boolean(gflowExt?.runtime_ready);
+  const flowAuthReady = Boolean((s.accounts?.flow?.profiles || []).some((p) => p.authenticated));
+  const computeMode = s.settings?.compute_mode || 'local';
+  const shouldOpen = !colabReady && (computeMode !== 'local' || !s.core?.ready);
+
+  const guideBody = el(
+    'div',
+    { className: 'guide-body' },
+    el(
+      'div',
+      { className: 'guide-group' },
+      el('div', { className: 'guide-group-title' }, 'Colab 云端大显存（24G / 80G 按需加速，不连接也能全程纯本地使用）'),
+      el(
+        'div',
+        { className: 'guide-step' },
+        el(
+          'div',
+          { className: 'guide-step-main' },
+          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '1. 安装 Colab CLI 与 rclone'), statusPhrase(colabCliReady ? '已安装' : '未安装', colabCliReady ? 'ok' : 'muted')),
+          el('p', { className: 'row-desc' }, '在隔离环境安装云端连接工具与 Google Drive 传输客户端。'),
+        ),
+        !colabCliReady
+          ? el('button', { className: 'primary', disabled: installBusy, onclick: () => void ctx.bridge.startInstall('extension', 'colab', 'Colab Cloud GPU') }, '一键安装')
+          : null,
+      ),
+      el(
+        'div',
+        { className: 'guide-step' },
+        el(
+          'div',
+          { className: 'guide-step-main' },
+          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '2. 浏览器登录 Google Colab 授权'), statusPhrase(colabAuthReady ? '已授权' : '待授权', colabAuthReady ? 'ok' : 'warn')),
+          el('p', { className: 'row-desc' }, '终端运行后自动弹浏览器完成登录；Colab 点数绑定个人账号、不能家庭组共享，可按需买 Pay-As-You-Go 点数包或先用免费额度。'),
+          el('div', { className: 'cmd-row' }, el('code', { className: 'cmd-chip' }, 'colab usage'), copyCmdButton('colab usage')),
+        ),
+      ),
+      el(
+        'div',
+        { className: 'guide-step' },
+        el(
+          'div',
+          { className: 'guide-step-main' },
+          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '3. 连接 Google Drive 云盘缓存'), statusPhrase(driveReady ? '已连接' : '待配置', driveReady ? 'ok' : 'warn')),
+          el('p', { className: 'row-desc' }, '授权 rclone 读写同名个人 Google Drive，用于大模型缓存与视频输入输出秒传。'),
+          el('div', { className: 'cmd-row' }, el('code', { className: 'cmd-chip' }, 'rclone config create gdrive drive scope=drive'), copyCmdButton('rclone config create gdrive drive scope=drive')),
+        ),
+      ),
+      el(
+        'div',
+        { className: 'guide-step' },
+        el(
+          'div',
+          { className: 'guide-step-main' },
+          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '4. 初始化云盘工作区并核验'), statusPhrase(manifestPresent ? '已就绪' : '待初始化', manifestPresent ? 'ok' : 'muted')),
+          el('p', { className: 'row-desc' }, '创建 OpenEditCloud/models 目录与云端清单，并刷新查看余额与实例状态。'),
+        ),
+        el(
+          'div',
+          { className: 'actions' },
+          el('button', { disabled: installBusy, onclick: () => void ctx.bridge.bootstrapCloud() }, '一键初始化云端'),
+          el('button', { disabled: installBusy || ctx.refreshingColab, onclick: () => void ctx.bridge.refreshAccounts('colab') }, ctx.refreshingColab ? '核验中...' : '刷新核验'),
+        ),
+      ),
+    ),
+    el(
+      'div',
+      { className: 'guide-group' },
+      el('div', { className: 'guide-group-title' }, 'Google Flow AI 生图 / 生视频（可选）'),
+      el(
+        'div',
+        { className: 'guide-step' },
+        el(
+          'div',
+          { className: 'guide-step-main' },
+          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '1. 安装 Google Flow 扩展'), statusPhrase(gflowReady ? '已安装' : '未安装', gflowReady ? 'ok' : 'muted')),
+          el('p', { className: 'row-desc' }, '用于 Nano Banana 3 生图、透明拆层与 Veo/Omni 视频生成。'),
+        ),
+        !gflowReady
+          ? el('button', { disabled: installBusy, onclick: () => void ctx.bridge.startInstall('extension', 'gflow', 'Google Flow') }, '一键安装')
+          : null,
+      ),
+      el(
+        'div',
+        { className: 'guide-step' },
+        el(
+          'div',
+          { className: 'guide-step-main' },
+          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '2. 浏览器登录 Google Flow'), statusPhrase(flowAuthReady ? '已登录' : '待登录', flowAuthReady ? 'ok' : 'muted')),
+          el('p', { className: 'row-desc' }, '在终端打开 Chrome 完成 Google Flow 登录，登录态仅保存在本机。'),
+          el('div', { className: 'cmd-row' }, el('code', { className: 'cmd-chip' }, 'gflow auth login --browser chrome'), copyCmdButton('gflow auth login --browser chrome')),
+        ),
+        el('button', { disabled: installBusy || ctx.refreshingFlow, onclick: () => void ctx.bridge.refreshAccounts('flow') }, ctx.refreshingFlow ? '刷新中...' : '刷新余额'),
+      ),
+    ),
+  );
+
+  return el(
+    'details',
+    { id: 'cloud-guide', className: 'guide-details', ...(shouldOpen ? { open: true } : {}) },
+    el(
+      'summary',
+      null,
+      el('div', { className: 'row-title-line' }, el('span', null, '云端算力与扩展连接引导（Colab / Google Flow）'), statusPhrase(colabReady ? '云端已就绪' : '按需引导', colabReady ? 'ok' : 'muted')),
+      el('span', { className: 'summary-chevron' }, svgIcon(ICON_CHEVRON_DOWN, 14)),
+    ),
+    guideBody,
+  );
+}
+
 function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   const wrap = el('div', { className: 'setup-stack' });
   const computeMode = s.settings?.compute_mode || 'local';
+  const coreReady = Boolean(s.core?.ready);
+  const jobRunning = ctx.job?.state === 'running' || ctx.job?.state === 'cancelling' || ctx.job?.state === 'timing_out';
+  const installBusy = ctx.busy || jobRunning;
 
-  wrap.append(renderVersionUpdateSection(s, ctx));
+  const onboardSteps = !coreReady
+    ? el(
+      'div',
+      { className: 'onboard-steps' },
+      el('div', { className: 'onboard-step is-done' }, el('span', { className: 'onboard-num' }, '1'), el('span', null, '工作台插件本体'), statusPhrase('已就绪 ✓', 'ok')),
+      el('div', { className: 'onboard-step is-active' }, el('span', { className: 'onboard-num' }, '2'), el('span', null, '一键下载推荐组合'), statusPhrase(jobRunning ? '下载中...' : '点击下方采用', jobRunning ? 'warn' : 'muted', jobRunning)),
+      el('div', { className: 'onboard-step' }, el('span', { className: 'onboard-num' }, '3'), el('span', null, '按需连接 Colab / Flow'), statusPhrase(s.cloud?.ready ? '已就绪' : '可选', s.cloud?.ready ? 'ok' : 'muted')),
+    )
+    : null;
+
+  const versionSection = renderVersionUpdateSection(s, ctx);
 
   // Hardware-aware recommendation card
   const rec = s.recommendation;
@@ -873,7 +1035,7 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         'button',
         {
           className: 'primary',
-          disabled: ctx.busy || ctx.savingSettings,
+          disabled: installBusy || ctx.savingSettings,
           onclick: () => void ctx.bridge.saveSettings({ compute_mode: rec.compute_mode }, false),
         },
         '切换至推荐模式',
@@ -883,7 +1045,7 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         'button',
         {
           className: 'primary',
-          disabled: ctx.busy || ctx.savingSettings,
+          disabled: installBusy || ctx.savingSettings,
           onclick: () => {
             void (async () => {
               if (rec.tier_id !== 'cloud-gpu' && computeMode !== rec.compute_mode) {
@@ -893,9 +1055,32 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
             })();
           },
         },
-        '一键采用推荐组合',
+        jobRunning ? el('span', { className: 'spin' }) : null,
+        jobRunning ? '正在自动下载...' : '一键采用推荐组合',
       );
     }
+
+    const recActions = el(
+      'div',
+      { className: 'hw-rec-actions' },
+      recAction,
+      !s.cloud?.ready
+        ? el(
+          'button',
+          {
+            disabled: ctx.savingSettings,
+            onclick: () => {
+              const target = document.getElementById('cloud-guide') as HTMLDetailsElement | null;
+              if (target) {
+                target.open = true;
+                target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }
+            },
+          },
+          '想连 Colab？看引导',
+        )
+        : null,
+    );
 
     recCard = el(
       'div',
@@ -913,7 +1098,7 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         el('div', { className: 'hw-meta' }, hw.summary),
         el('p', { className: 'row-desc' }, rec.reason),
       ),
-      recAction,
+      recActions,
     );
   }
 
@@ -928,22 +1113,22 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         ? statusPhrase(active ? '当前使用中' : '云端就绪', 'ok')
         : statusPhrase(`${t.installed_count}/${t.total_count}`, 'warn');
       if (t.ready && !active) {
-        btn = el('button', { ...(t.recommended ? { className: 'primary' } : {}), disabled: ctx.busy, onclick: () => void ctx.bridge.saveSettings({ compute_mode: 'cloud_thin' }, false) }, '切换此档');
+        btn = el('button', { ...(t.recommended ? { className: 'primary' } : {}), disabled: installBusy, onclick: () => void ctx.bridge.saveSettings({ compute_mode: 'cloud_thin' }, false) }, '切换此档');
       } else if (t.ready) {
-        btn = el('button', { disabled: ctx.busy || ctx.refreshingColab, onclick: () => void ctx.bridge.refreshAccounts('colab') }, '实时核验');
+        btn = el('button', { disabled: installBusy || ctx.refreshingColab, onclick: () => void ctx.bridge.refreshAccounts('colab') }, '实时核验');
       } else {
-        btn = el('button', { ...(t.recommended ? { className: 'primary' } : {}), disabled: ctx.busy, onclick: () => void ctx.bridge.startInstall('tier', t.id, t.display_name) }, '启用云端档');
+        btn = el('button', { ...(t.recommended ? { className: 'primary' } : {}), disabled: installBusy, onclick: () => void ctx.bridge.startInstall('tier', t.id, t.display_name) }, '启用云端档');
       }
     } else if (computeMode === 'cloud_thin' && t.cloud_covered) {
       status = statusPhrase(t.status_label || '云端接管', 'ok');
-      btn = el('button', { disabled: ctx.busy, onclick: () => void ctx.bridge.startInstall('tier', t.id, t.display_name) }, t.ready ? '修复本机' : '仍装本机');
+      btn = el('button', { disabled: installBusy, onclick: () => void ctx.bridge.startInstall('tier', t.id, t.display_name) }, t.ready ? '修复本机' : '仍装本机');
     } else {
       status = t.ready
         ? statusPhrase(t.status_label || '已装齐', 'ok')
         : statusPhrase(`${t.installed_count}/${t.total_count}`, 'muted');
       btn = el(
         'button',
-        { ...(t.recommended && !t.ready ? { className: 'primary' } : {}), disabled: ctx.busy, onclick: () => void ctx.bridge.startInstall('tier', t.id, t.display_name) },
+        { ...(t.recommended && !t.ready ? { className: 'primary' } : {}), disabled: installBusy, onclick: () => void ctx.bridge.startInstall('tier', t.id, t.display_name) },
         t.ready ? '修复' : '一步装齐',
       );
     }
@@ -970,19 +1155,19 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
     );
   }
 
-  wrap.append(
+  const tiersSection = el(
+    'section',
+    { className: 'setup-section' },
     el(
-      'section',
-      { className: 'setup-section' },
-      el(
-        'div',
-        { className: 'section-head' },
-        el('h2', { className: 'section-title' }, '工作台算力与安装档位'),
-      ),
-      recCard,
-      tierRows,
+      'div',
+      { className: 'section-head' },
+      el('h2', { className: 'section-title' }, '工作台算力与安装档位'),
     ),
+    recCard,
+    tierRows,
   );
+
+  const cloudGuideSection = renderCloudGuideSection(s, ctx, installBusy);
 
   // Extensions grid
   const extGrid = el('div', { className: 'ext-grid' });
@@ -995,14 +1180,14 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
 
     const btns = el('div', { className: 'actions' });
     if (ext.runtime_ready) {
-      btns.append(el('button', { disabled: ctx.busy, onclick: () => void ctx.bridge.startInstall('extension', ext.id, ext.display_name) }, '同步插件'));
+      btns.append(el('button', { disabled: installBusy, onclick: () => void ctx.bridge.startInstall('extension', ext.id, ext.display_name) }, '同步插件'));
     } else {
       btns.append(
         el(
           'button',
           {
             className: 'primary',
-            disabled: ctx.busy || ext.supported_on_current_platform === false,
+            disabled: installBusy || ext.supported_on_current_platform === false,
             onclick: () => void ctx.bridge.startInstall('extension', ext.id, ext.display_name),
           },
           '一键安装',
@@ -1010,7 +1195,7 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
       );
     }
     if (ext.installed && ext.managed) {
-      btns.append(el('button', { className: 'danger', disabled: ctx.busy, onclick: () => void ctx.bridge.uninstallExtension(ext.id, ext.display_name) }, '卸载'));
+      btns.append(el('button', { className: 'danger', disabled: installBusy, onclick: () => void ctx.bridge.uninstallExtension(ext.id, ext.display_name) }, '卸载'));
     }
 
     extGrid.append(
@@ -1028,13 +1213,11 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
     );
   }
 
-  wrap.append(
-    el(
-      'section',
-      { className: 'setup-section' },
-      el('div', { className: 'section-head' }, el('h2', { className: 'section-title' }, '可选能力扩展')),
-      extGrid,
-    ),
+  const extSection = el(
+    'section',
+    { className: 'setup-section' },
+    el('div', { className: 'section-head' }, el('h2', { className: 'section-title' }, '可选能力扩展')),
+    extGrid,
   );
 
   // Google Drive Lazy-Cached Models
@@ -1067,7 +1250,7 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
             'button',
             {
               className: 'danger',
-              disabled: ctx.busy,
+              disabled: installBusy,
               onclick: () => void ctx.bridge.cleanCachedModels({ key: cm.cache_key }),
             },
             '清理',
@@ -1076,29 +1259,28 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
       );
     }
   }
-  wrap.append(
+  const cacheSection = el(
+    'section',
+    { className: 'setup-section' },
     el(
-      'section',
-      { className: 'setup-section' },
+      'div',
+      { className: 'section-head' },
+      el('h2', { className: 'section-title' }, `Google Drive 云盘模型缓存（${cachedModels.length} 项 · ${formatBytes(cachedTotalBytes)}）`),
       el(
         'div',
-        { className: 'section-head' },
-        el('h2', { className: 'section-title' }, `Google Drive 云盘模型缓存（${cachedModels.length} 项 · ${formatBytes(cachedTotalBytes)}）`),
-        el(
-          'div',
-          { className: 'actions' },
-          el('button', { disabled: ctx.busy, onclick: () => void ctx.bridge.bootstrapCloud() }, '初始化/同步云端'),
-          cachedModels.length > 0
-            ? el('button', { className: 'danger', disabled: ctx.busy, onclick: () => void ctx.bridge.cleanCachedModels({ all: true }) }, '清空缓存')
-            : null,
-        ),
+        { className: 'actions' },
+        el('button', { disabled: installBusy, onclick: () => void ctx.bridge.bootstrapCloud() }, '初始化/同步云端'),
+        cachedModels.length > 0
+          ? el('button', { className: 'danger', disabled: installBusy, onclick: () => void ctx.bridge.cleanCachedModels({ all: true }) }, '清空缓存')
+          : null,
       ),
-      cacheRows,
     ),
+    cacheRows,
   );
 
   // Collapsible local components
   const comps = s.components || [];
+  let compDetails: HTMLElement | null = null;
   if (comps.length > 0) {
     const installed = comps.filter((c) => c.installed).length;
     const compTable = el('div', { className: 'comp-table' });
@@ -1118,7 +1300,7 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
         ),
       );
     }
-    const details = el(
+    compDetails = el(
       'details',
       { className: 'comp-details' },
       el(
@@ -1129,8 +1311,15 @@ function renderSetupTab(s: WorkbenchState, ctx: RenderContext): HTMLElement {
       ),
       compTable,
     );
-    wrap.append(details);
   }
+
+  if (!coreReady) {
+    if (onboardSteps) wrap.append(onboardSteps);
+    wrap.append(tiersSection, cloudGuideSection, extSection, versionSection, cacheSection);
+  } else {
+    wrap.append(versionSection, tiersSection, cloudGuideSection, extSection, cacheSection);
+  }
+  if (compDetails) wrap.append(compDetails);
 
   return wrap;
 }
@@ -1273,6 +1462,10 @@ export function renderWorkbench(root: HTMLElement, ctx: RenderContext): void {
   shell.append(el('div', { className: 'banner', hidden: !bannerText }, bannerText));
 
   if (ctx.job) {
+    const jobRunning = ctx.job.state === 'running' || ctx.job.state === 'cancelling' || ctx.job.state === 'timing_out';
+    const jobTitle = jobRunning
+      ? `${ctx.job.label} · 正在下载与安装...`
+      : (ctx.job.state === 'succeeded' ? `${ctx.job.label} · 已完成` : `${ctx.job.label} · 执行失败`);
     shell.append(
       el(
         'section',
@@ -1280,7 +1473,7 @@ export function renderWorkbench(root: HTMLElement, ctx: RenderContext): void {
         el(
           'div',
           { className: 'job-head' },
-          el('strong', null, `${ctx.job.label} · ${ctx.job.state}`),
+          el('div', { className: 'job-title-wrap' }, jobRunning ? el('span', { className: 'spin' }) : null, el('strong', null, jobTitle)),
           el('button', { className: 'ghost', onclick: () => ctx.onDismissJob() }, '收起日志'),
         ),
         el('pre', { className: 'log' }, ctx.job.log),

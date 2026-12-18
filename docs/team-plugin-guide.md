@@ -1,33 +1,39 @@
 # 团队版「视频工作台」插件使用与维护指南
 
-本仓库将 **OpenEdit 视频工作台** 打包为 Antigravity 核心本体插件（默认仅装 `core` 核心剪辑环境：`Python 3.12 + openedit-engine + FFmpeg + FilmCraft + EffectCraft`），其余重型工具与云端能力通过工作台内嵌可视化面板按需下载安装。
+本仓库将 **OpenEdit 视频工作台** 打包为 Antigravity 核心本体插件（默认仅装轻量插件本体与 MCP 桥接，~20 MB 秒装），打开工作台面板后会自动体检电脑配置并推荐最合适组合，一键自动下载核心剪辑环境、离线 AI 与可选云端扩展。
 
 ---
 
-## 一、团队成员首次安装（仅需一次）
+## 一、团队成员首次安装（傻瓜式 3 步）
 
-### Windows 成员
+### 第 1 步：秒装工作台插件本体
+
+#### Windows 成员
 - **方式 A（一行命令）**：在 PowerShell 运行：
   ```powershell
   irm https://raw.githubusercontent.com/buyaoqifiyiyi/editing-workbench/main/bootstrap/install.ps1 | iex
   ```
 - **方式 B（下载压缩包双击）**：下载仓库 ZIP 解压后，双击根目录的 `Install.cmd`。
 
-### macOS 成员
+#### macOS 成员
 - **方式 A（一行命令）**：在终端运行：
   ```bash
   curl -fsSL https://raw.githubusercontent.com/buyaoqifiyiyi/editing-workbench/main/bootstrap/install.sh | bash
   ```
-- **方式 B（双击运行）**：下载仓库解压后双击 `Install-macOS.command`（需已安装 Homebrew 或提前安装 Python 3.12 与 FFmpeg）。
+- **方式 B（双击运行）**：下载仓库解压后双击 `Install-macOS.command`。
 
-安装完成后打开 Antigravity：
-1. 在左侧栏或对话框右上角打开 **「视频工作台」**（无需在聊天里消耗模型额度）。
-2. 在 **「按需插件」** 页签按需要点选安装：
-   - **Google Flow (`gflow`)**：AI 生图（Nano Banana 3）、透明拆层、Veo/Omni 生视频；安装后在终端运行一次 `gflow auth login --browser chrome`。
-   - **Colab Cloud GPU (`colab`)**：云端 Hunyuan3D / Blender Cycles / 超分；安装后在终端运行一次 `colab usage` 完成授权。
-   - **HyperFrames (`hyperframes`)**：HTML/GSAP 动态图表与透明叠加层。
-   - **OpenMotion (`motion`)**：OpenMotion 交互动效 MCP（自动绑定本机 FFmpeg 与代理）。
-3. 在 **「可选离线 AI 模型」** 页签按需拉取 RIFE、抠像、Whisper、SAM2、ACE-Step 等权重；国内网络可在顶部「网络与镜像设置」中一键开启 `hf-mirror`。
+### 第 2 步：自动体检配置并一键下载推荐组合
+
+安装完成后打开（或重启）Antigravity，在左侧栏打开 **「视频工作台」**：
+1. 检测到本机尚未下载核心剪辑引擎时，面板会自动打开配置页并显示探测到的显卡/显存、Apple Silicon、内存与剩余磁盘空间，给出最优组合推荐（N 卡自动开启 CUDA 加速）。
+2. 直接点击 **「一键采用推荐组合」**，即自动补齐 FFmpeg、FilmCraft/EffectCraft 与对应档位的离线 AI；不想连云端也可全程纯本地使用。
+
+### 第 3 步：按需连接云端与扩展（可选引导）
+
+面板内的 **「云端算力与扩展连接引导」** 提供分步状态检测与一键复制命令：
+- **Colab Cloud GPU (`colab`)**：按面板引导安装扩展，并分别在终端复制运行 `colab usage` 与 `rclone config create gdrive drive scope=drive` 弹出浏览器完成授权（注：Colab 点数绑定个人账号、不能家庭组共享，可按需买 Pay-As-You-Go 点数包或先用免费额度）。
+- **Google Flow (`gflow`)**：安装后复制 `gflow auth login --browser chrome` 在终端弹 Chrome 完成登录。
+- **OpenMotion (`motion`)** / **可选离线 AI 模型**：在面板内直接一键安装，国内网络可在右上角齿轮「设置」中开启 `hf-mirror`。
 
 ---
 

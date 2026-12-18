@@ -1,8 +1,29 @@
-# OpenEdit Engine（纯开源 Agent 剪辑引擎 v1.5.0）
+# OpenEdit Engine（纯开源 Agent 剪辑引擎 v1.5.1）
 
 **OpenEdit Engine** 是一个面向 AI Agent（Codex、Antigravity、DSH、OpenCode 等）与命令行的**纯开源视频剪辑、动效合成与媒体处理引擎**，由 **ArtCraft FilmCraft**、**ArtCraft EffectCraft**、**FFmpeg / FFprobe** 以及可插拔本地开源 AI 音频/视觉工具组成，支持 **Windows x64 与 macOS（Apple Silicon / Intel）双平台一键部署**。
 
 > **架构声明**：自 `1.0.0` 起，引擎已全面移除商业剪辑宿主（剪映、DaVinci Resolve、Adobe Premiere / After Effects）依赖与历史独立桌面/Web 工作台（商业闭源适配基线已冻结并保存在 Git 标签 `archive/commercial-v0.6.3`）。
+
+## 新用户与 AI Agent 一键接入（傻瓜式 3 步）
+
+把本仓库链接交给 AI Agent 或按下面 3 步操作，**先秒装轻量插件本体，再按本机配置一键下载推荐组合**，避免首次安装就盲目拉取几 GB 模型：
+
+1. **第 1 步 · 只装工作台插件本体（~20 MB 秒装）**：
+   - **Windows（PowerShell 一行命令，或下载仓库 ZIP 解压后直接双击 `Install.cmd`）**：
+     ```powershell
+     irm https://raw.githubusercontent.com/buyaoqifiyiyi/editing-workbench/main/bootstrap/install.ps1 | iex
+     ```
+   - **macOS（终端一行命令，或下载解压后双击 `Install-macOS.command`）**：
+     ```bash
+     curl -fsSL https://raw.githubusercontent.com/buyaoqifiyiyi/editing-workbench/main/bootstrap/install.sh | bash
+     ```
+   > 上述入口默认以 `-PluginOnly` / `--plugin-only` 安装工作台插件本体与轻量虚拟环境；如需跳过面板直接在命令行整套安装，可追加 `-Tier full`（Win）或 `--tier full`（Mac）。
+2. **第 2 步 · 自动体检配置 → 面板一键下载推荐组合**：
+   - 打开或重启 Antigravity，在左侧边栏打开 **「视频工作台」**（检测到核心引擎尚未下载时会自动停在配置推荐页）。
+   - 面板会自动展示探测到的显卡/显存、Apple Silicon、内存、可用磁盘空间及最匹配的推荐组合，直接点击 **「一键采用推荐组合」** 即可自动下载安装 FFmpeg、核心剪辑引擎与对应档位离线 AI（检测到 NVIDIA 独显会自动开启 CUDA 加速）。
+   - 若由 AI Agent 协助，可运行 `$enginePython -m openedit_engine extensions list --no-release` 读取 `hardware` 与 `recommendation` 并告知用户结果。
+3. **第 3 步 · 可选：按引导连接 Colab / Google Flow**：
+   - 不连云端也可全程纯本地剪辑与运行对应档位离线 AI；如希望将 24G/80G 超重型 AI（如高精抠像、云端 3D、4K 超分）交给 Google Colab，或启用 Google Flow 生图/生视频，按面板内 **「云端算力与扩展连接引导」** 一键安装扩展并复制 `colab usage` / `rclone config create gdrive drive scope=drive` / `gflow auth login --browser chrome` 在终端弹浏览器授权即可（Colab 点数绑定个人账号、不支持家庭组共享）。
 
 ## 纯开源核心能力
 
@@ -24,15 +45,15 @@
 
 ## 安装与常用命令
 
-### 一键安装（换新机 / 全新环境）
+### 命令行进阶安装（手动指定档位）
 
 正式版及更新说明见 [GitHub Releases](https://github.com/buyaoqifiyiyi/editing-workbench/releases)。下载所选正式版的源码 ZIP 可获得安装脚本和 Agent Skill 模板；Python wheel 用于已有 Python 3.12 环境的用户。
 
 #### Windows x64 一键安装
 
-在联网的 Windows x64 电脑上，下载并解压项目 ZIP，双击根目录的 **`Install.cmd`** 即可完成 **`core` 基础档**安装（看到 `OpenEdit setup completed.` 表示成功；首次安装会通过 WinGet 补齐 Python 3.12、FFmpeg 和 FFprobe，安装 FilmCraft、EffectCraft 和 MCP 支持，并在尚未安装剪辑 Skill 时复制模板；若缺少 WinGet，请在 Microsoft Store 安装或更新「应用安装程序」后重试）。安装完成后即可移走解压目录，重新打开 Agent 客户端加载 Skill。
+在联网的 Windows x64 电脑上，下载并解压项目 ZIP，双击根目录的 **`Install.cmd`** 默认只装 **`-PluginOnly` 工作台插件本体**（看到 `OpenEdit setup completed.` 表示成功），随后打开 Antigravity 左侧栏「视频工作台」即可一键自动下载推荐组合；若想直接在命令行按档位装齐，可运行 `scripts\setup.ps1`：
 
-> **注意**：双击 `Install.cmd` **仅安装基础档**；换新机要安装包含离线 AI 模型与 HyperFrames 的**完全体**，请在仓库目录用 PowerShell 运行 `scripts\setup.ps1`：
+> **注意**：双击 `Install.cmd` 默认**只装工作台插件本体**（打开面板后再一键下载推荐组合）；如想不经过面板直接在命令行装齐离线 AI 模型与 HyperFrames，可在仓库目录用 PowerShell 运行 `scripts\setup.ps1`：
 
 ```powershell
 # 查看将要安装的工具、模型清单与磁盘预估（零下载、零修改）

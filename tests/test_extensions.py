@@ -564,8 +564,16 @@ class ExtensionsTests(unittest.TestCase):
         self.assertIn('/api/cloud/cache-clean', sidecar_html)
         self.assertIn('/api/release/check', sidecar_html)
         self.assertIn('onboard-strip', sidecar_html)
+        self.assertIn('onboard-steps', sidecar_html)
         self.assertIn('ver-card', sidecar_html)
         self.assertIn('hw-rec-card', sidecar_html)
+        self.assertIn('guide-details', sidecar_html)
+        self.assertIn('copy-cmd-btn', sidecar_html)
+
+        repo_root = Path(__file__).resolve().parents[1]
+        if (repo_root / 'bootstrap' / 'install.ps1').is_file():
+            self.assertIn('-PluginOnly', (repo_root / 'bootstrap' / 'install.ps1').read_text(encoding='utf-8'))
+            self.assertIn('--plugin-only', (repo_root / 'bootstrap' / 'install.sh').read_text(encoding='utf-8'))
 
     def test_purge_local_ai_keeps_active_core_and_cleans_heavy_packs(self):
         with tempfile.TemporaryDirectory(prefix='openedit-purge-test-') as tmp:
