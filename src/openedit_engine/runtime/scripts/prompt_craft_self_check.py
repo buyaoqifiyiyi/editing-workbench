@@ -75,9 +75,16 @@ def check(root):
         'subject': 'stylized tiny robot lifting a lantern',
     })
     assert 'stylized 3D animated' in anim3d_res['prompt'] and not anim3d_res['warnings'], anim3d_res
+
+    omni_res = prompt_craft.compile_shot_prompt({
+        'model': 'omni', 'medium': 'live_action', 'lang': 'zh',
+        'scale': 'mcu', 'camera_move': 'dolly_in', 'subject': '咖啡师手冲咖啡',
+        'on_screen_text': '晨间手冲', 'duration': 6,
+    })
+    assert omni_res['negative_prompt'] == '' and '无切镜' in omni_res['prompt'] and not omni_res['warnings'], omni_res
     checks.append('model compilers and 2d_anime / 3d_animation medium safeguards verified')
 
-    # 3. Lint catches multi-axis camera, 2D optical leakage, Veo dialogue overflow, literal metaphor, vague buzzwords
+    # 3. Lint catches multi-axis camera, 2D optical leakage, Veo dialogue overflow, literal metaphor, buzzwords, and model contracts
     assert any('Multi-axis camera conflict' in w for w in prompt_guard.lint_prompt(
         'pan left while tilting up and pushing dolly in and orbiting 360', is_video=True
     ))
@@ -87,11 +94,23 @@ def check(root):
     assert any('Veo dialogue budget' in w for w in prompt_guard.lint_prompt(
         '"一二三四五六七八九十一二三四五六"', model='veo', duration=4, is_video=True
     ))
+    assert any('Omni 1.2 end-frame duration limit' in w for w in prompt_guard.lint_prompt(
+        'slow dolly in', model='omni', duration=12, has_end_frame=True, is_video=True
+    ))
+    assert any('Seedance subtitle-leak' in w for w in prompt_guard.lint_prompt(
+        '她说：“你好世界再见”，屏幕重复你好世界再见', model='seedance', duration=6, is_video=True
+    ))
+    assert any('HappyWan frame/reference conflict' in w for w in prompt_guard.lint_prompt(
+        'slow dolly in', model='happywan', has_initial_frame=True, refs=['a.png'], is_video=True
+    ))
+    assert any('Kling O3 / Motion Control prompt length' in w for w in prompt_guard.lint_prompt(
+        'X' * 2050, model='kling', submodel='kling_o3', is_video=True
+    ))
     assert any('Literal-metaphor hazard' in w for w in prompt_guard.lint_prompt(
         '她像美人鱼般游过客厅', is_video=True
     ))
     assert any('Vague buzzword' in w for w in prompt_guard.lint_prompt('高级感电影感大片感画面'))
-    checks.append('prompt_guard catches multi-axis camera, 2D leakage, Veo budget, metaphor, and buzzwords')
+    checks.append('prompt_guard catches multi-axis camera, 2D leakage, Veo/Omni/Seedance/HappyWan/Kling rules, metaphor, and buzzwords')
 
     # 4. Batch shots compilation via CLI cmd_compile
     shots_file = root / 'shots.json'

@@ -896,25 +896,45 @@ class ExtensionsTests(unittest.TestCase):
             self.assertNotIn('secret-client-id', raw_cache)
             self.assertNotIn('secret-libtv-access-token', json.dumps(bundle, ensure_ascii=False))
 
-            # 4. launch_login opens browser / triggers CLI OAuth for all 3 providers
+            # 4. launch_login opens real authorization / interactive login pages for all 3 providers
             gdir = root / 'gflow-data'
-            with patch.object(extensions.webbrowser, 'open', return_value=True) as mock_open:
-                r_ltv = extensions.launch_login('libtv', tools_dir=tools_dir, engine_dir=engine_dir)
-            self.assertEqual(r_ltv['method'], 'browser')
-            mock_open.assert_called_once_with(extensions.LIBTV_WEB_URL, new=2)
+            with patch.object(extensions, '_spawn_detached_cli') as mock_spawn:
+                r_ltv = extensions.launch_login('libtv', tools_dir=tools_dir, engine_dir=engine_dir, oauth_tokens_path=tok_path)
+            self.assertEqual(r_ltv['method'], 'mcp_oauth')
+            self.assertEqual(r_ltv['status'], 'launched')
+            ltv_cmd = mock_spawn.call_args.args[0]
+            self.assertIn('oauth-login', ltv_cmd)
+            self.assertIn('--provider', ltv_cmd)
+            self.assertIn('libtv', ltv_cmd)
+            self.assertTrue(mock_spawn.call_args.kwargs.get('gui'))
 
+            fake_colab_py = root / 'colab-venv' / 'python.exe'
+            fake_colab_py.parent.mkdir(parents=True, exist_ok=True)
+            fake_colab_py.write_text('stub', encoding='utf-8')
             with patch.object(extensions, '_discover_cli_with_venv', return_value=Path('colab')), \
-                    patch.object(extensions.cloud_runtime, 'probe_cloud_status', return_value={'layer1': {'checks': {'colab_auth': False}}}), \
+                    patch.object(extensions, '_discover_colab_python', return_value=fake_colab_py), \
                     patch.object(extensions, '_spawn_detached_cli') as mock_spawn:
-                r_colab_cli = extensions.launch_login('colab', tools_dir=tools_dir, engine_dir=engine_dir)
-            self.assertEqual(r_colab_cli['method'], 'cli_oauth')
-            self.assertEqual(mock_spawn.call_args.args[0], ['colab', 'usage'])
+                r_colab_oauth = extensions.launch_login('colab', tools_dir=tools_dir, engine_dir=engine_dir)
+            self.assertEqual(r_colab_oauth['method'], 'oauth_browser')
+            self.assertEqual(r_colab_oauth['status'], 'launched')
+            self.assertEqual(mock_spawn.call_args.args[0][0], str(fake_colab_py))
+            self.assertTrue(mock_spawn.call_args.kwargs.get('gui'))
+
+            with patch.object(extensions, '_discover_cli_with_venv', return_value=None):
+                r_colab_missing = extensions.launch_login('colab', tools_dir=tools_dir, engine_dir=engine_dir)
+            self.assertEqual(r_colab_missing['status'], 'needs_install')
+            self.assertFalse(r_colab_missing['opened'])
 
             with patch.object(extensions, '_discover_cli_with_venv', return_value=Path('gflow')), \
                     patch.object(extensions, '_spawn_detached_cli') as mock_spawn:
                 r_flow_cli = extensions.launch_login('gflow-cli', tools_dir=tools_dir, engine_dir=engine_dir, gflow_data_dir=gdir)
             self.assertEqual(r_flow_cli['method'], 'cli_oauth')
             self.assertEqual(mock_spawn.call_args.args[0], ['gflow', 'auth', 'login', '--browser', 'chrome'])
+            self.assertTrue(mock_spawn.call_args.kwargs.get('gui'))
+
+            with patch.object(extensions, '_discover_cli_with_venv', return_value=None):
+                r_flow_cli_missing = extensions.launch_login('gflow-cli', tools_dir=tools_dir, engine_dir=engine_dir, gflow_data_dir=gdir)
+            self.assertEqual(r_flow_cli_missing['status'], 'needs_install')
 
             fake_ego = root / 'ego-bin' / ('ego.exe' if sys.platform == 'win32' else 'ego-lite')
             fake_ego.parent.mkdir(parents=True, exist_ok=True)
@@ -924,7 +944,7 @@ class ExtensionsTests(unittest.TestCase):
                     patch.object(extensions, '_spawn_detached_cli') as mock_spawn:
                 r_flow_ego = extensions.launch_login('gflow', tools_dir=tools_dir, engine_dir=engine_dir, ego_user_data_dir=root / 'ego-user')
             self.assertEqual(r_flow_ego['method'], 'ego_browser')
-            expected_ego_cmd = ['open', '-a', str(fake_ego), extensions.FLOW_WEB_URL] if sys.platform == 'darwin' else [str(fake_ego), extensions.FLOW_WEB_URL]
+            expected_ego_cmd = ['open', '-a', str(fake_ego), extensions.FLOW_LOGIN_URL] if sys.platform == 'darwin' else [str(fake_ego), extensions.FLOW_LOGIN_URL]
             self.assertEqual(mock_spawn.call_args.args[0], expected_ego_cmd)
             self.assertTrue(mock_spawn.call_args.kwargs.get('gui'))
 
@@ -933,7 +953,7 @@ class ExtensionsTests(unittest.TestCase):
                     patch.object(extensions.webbrowser, 'open', return_value=True) as mock_open:
                 r_flow_web = extensions.launch_login('gflow', tools_dir=tools_dir, engine_dir=engine_dir, ego_user_data_dir=root / 'ego-user')
             self.assertEqual(r_flow_web['method'], 'browser')
-            mock_open.assert_called_once_with(extensions.FLOW_WEB_URL, new=2)
+            mock_open.assert_called_once_with(extensions.FLOW_LOGIN_URL, new=2)
 
     def test_flow_ego_probe_credit_preservation_and_login_modes(self):
         with tempfile.TemporaryDirectory(prefix='openedit-ext-flow-ego-') as tmp:
@@ -1311,6 +1331,247 @@ class ExtensionsTests(unittest.TestCase):
             self.assertIn('cancel_job', panel_html)
             self.assertIn('/api/job/cancel', sidecar_html)
             self.assertIn('production_profile', (api.RUNTIME / 'guides' / 'production.md').read_text(encoding='utf-8'))
+
+    def test_libtv_oauth_pkce_worker_and_token_store_preservation(self):
+        import base64
+        import hashlib
+        import http.server
+        import threading
+        import urllib.error
+        from urllib.parse import parse_qs, urlparse
+        import urllib.request
+
+        captured = {}
+
+        class _MockOAuthHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, _fmt, *_args):
+                return
+
+            def do_GET(self):
+                if self.path == '/.well-known/oauth-authorization-server':
+                    base = f'http://127.0.0.1:{self.server.server_address[1]}'
+                    body = json.dumps({
+                        'authorization_endpoint': f'{base}/authorize',
+                        'token_endpoint': f'{base}/token',
+                        'registration_endpoint': f'{base}/register',
+                        'scopes_supported': ['libtv:account:read', 'libtv:project:read'],
+                    }).encode('utf-8')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self):
+                length = int(self.headers.get('Content-Length') or 0)
+                raw = self.rfile.read(length).decode('utf-8')
+                if self.path == '/register':
+                    captured['register'] = json.loads(raw)
+                    body = json.dumps({'client_id': 'dyn-client-123'}).encode('utf-8')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path == '/token':
+                    form = {k: v[0] for k, v in parse_qs(raw).items()}
+                    captured['token'] = form
+                    body = json.dumps({
+                        'access_token': 'new-pkce-access-token',
+                        'refresh_token': 'new-pkce-refresh-token',
+                        'token_type': 'Bearer',
+                        'expires_in': 3600,
+                    }).encode('utf-8')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), _MockOAuthHandler)
+        srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        srv_thread.start()
+        try:
+            base = f'http://127.0.0.1:{srv.server_address[1]}'
+            with tempfile.TemporaryDirectory(prefix='openedit-libtv-pkce-') as tmp:
+                root = Path(tmp)
+                engine_dir = root / 'engine'
+                tok_path = root / 'mcp_oauth_tokens.json'
+                tok_path.write_text(json.dumps({
+                    'https://other.example/mcp': {'client_id': 'keep-me', 'token': {'access_token': 'sibling-tok'}},
+                }), encoding='utf-8')
+
+                auth_seen = threading.Event()
+
+                def fake_open(url, new=2):
+                    captured['auth_url'] = url
+                    auth_seen.set()
+                    parsed = urlparse(url)
+                    qs = parse_qs(parsed.query)
+                    redir = qs['redirect_uri'][0]
+                    good_state = qs['state'][0]
+                    captured['challenge'] = qs['code_challenge'][0]
+                    captured['method'] = qs['code_challenge_method'][0]
+
+                    def _send_callbacks():
+                        try:
+                            urllib.request.urlopen(f'{redir}?code=bad&state=wrong-state', timeout=5)
+                        except urllib.error.HTTPError as exc:
+                            captured['csrf_status'] = exc.code
+                        with urllib.request.urlopen(f'{redir}?code=ok-code-99&state={good_state}', timeout=5) as r:
+                            captured['ok_status'] = r.status
+
+                    threading.Thread(target=_send_callbacks, daemon=True).start()
+                    return True
+
+                with patch.object(extensions.webbrowser, 'open', side_effect=fake_open):
+                    res = extensions.run_libtv_oauth_worker(
+                        engine_dir=engine_dir,
+                        oauth_tokens_path=tok_path,
+                        timeout=15,
+                        open_browser=True,
+                        discovery_url=f'{base}/.well-known/oauth-authorization-server',
+                    )
+                self.assertTrue(auth_seen.is_set())
+                self.assertEqual(res['status'], 'succeeded')
+                self.assertEqual(captured['csrf_status'], 400)
+                self.assertEqual(captured['ok_status'], 200)
+                self.assertEqual(captured['method'], 'S256')
+                verifier = captured['token']['code_verifier']
+                expected_challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode('ascii')).digest()).rstrip(b'=').decode('ascii')
+                self.assertEqual(captured['challenge'], expected_challenge)
+
+                saved = json.loads(tok_path.read_text(encoding='utf-8'))
+                self.assertEqual(saved['https://other.example/mcp']['client_id'], 'keep-me')
+                self.assertEqual(saved[extensions.LIBTV_MCP_URL]['client_id'], 'dyn-client-123')
+                self.assertEqual(saved[extensions.LIBTV_MCP_URL]['token']['access_token'], 'new-pkce-access-token')
+                self.assertEqual(saved[extensions.LIBTV_MCP_URL]['token']['refresh_token'], 'new-pkce-refresh-token')
+
+                state_raw = (engine_dir / extensions.AUTH_LOGIN_STATE_FILE).read_text(encoding='utf-8')
+                self.assertNotIn('new-pkce-access-token', state_raw)
+                self.assertNotIn('new-pkce-refresh-token', state_raw)
+                self.assertNotIn(verifier, state_raw)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_libtv_live_probe_auto_refreshes_expired_and_401_tokens(self):
+        import io
+        import urllib.error
+
+        class _FakeResp:
+            def __init__(self, body, headers=None):
+                self._body = body.encode('utf-8')
+                self.headers = headers or {}
+
+            def read(self):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        with tempfile.TemporaryDirectory(prefix='openedit-libtv-refresh-') as tmp:
+            root = Path(tmp)
+            engine_dir = root / 'engine'
+            tok_path = root / 'mcp_oauth_tokens.json'
+            tok_path.write_text(json.dumps({
+                'https://other.example/mcp': {'client_id': 'keep-sibling'},
+                extensions.LIBTV_MCP_URL: {
+                    'client_id': 'cid-1',
+                    'token_url': 'https://mcp.liblib.tv/token',
+                    'auth_style': 1,
+                    'token': {
+                        'access_token': 'expired-tok',
+                        'refresh_token': 'refresh-1',
+                        'token_type': 'Bearer',
+                        'expiry': '2020-01-01T00:00:00+00:00',
+                        'expires_in': 3600,
+                    },
+                },
+            }), encoding='utf-8')
+
+            calls = []
+
+            def fake_urlopen(req, _settings, timeout=10):
+                url = req.full_url
+                calls.append((url, req.get_header('Authorization')))
+                if url == extensions.LIBTV_HEALTH_URL:
+                    return _FakeResp(json.dumps({'ready': True}))
+                if url == 'https://mcp.liblib.tv/token':
+                    return _FakeResp(json.dumps({
+                        'access_token': 'fresh-tok-2',
+                        'refresh_token': 'refresh-2',
+                        'token_type': 'Bearer',
+                        'expires_in': 3600,
+                    }))
+                if url == extensions.LIBTV_MCP_URL:
+                    payload = json.loads(req.data.decode('utf-8'))
+                    if payload['method'] == 'initialize':
+                        return _FakeResp('data: {"jsonrpc":"2.0","id":1,"result":{}}\n', {'Mcp-Session-Id': 'sid-1'})
+                    return _FakeResp(json.dumps({
+                        'jsonrpc': '2.0',
+                        'id': 2,
+                        'result': {
+                            'structuredContent': {
+                                'serviceVersion': '2.0',
+                                'identity': {'nickname': '195****', 'activeAccountId': 1, 'accounts': {'accounts': [{'accountId': 1, 'isActive': True, 'memberAccount': {'memberName': '进阶版VIP', 'effective': True}}]}},
+                            }
+                        },
+                    }))
+                raise AssertionError(url)
+
+            with patch.object(extensions, '_open_libtv_request', side_effect=fake_urlopen):
+                acct = extensions.probe_accounts(engine_dir=engine_dir, refresh='libtv', oauth_tokens_path=tok_path)
+            self.assertTrue(acct['libtv']['authenticated'])
+            self.assertFalse(acct['libtv']['expired'])
+            self.assertEqual(acct['libtv']['member_name'], '进阶版VIP')
+            self.assertTrue(any(u == 'https://mcp.liblib.tv/token' for u, _ in calls))
+            saved = json.loads(tok_path.read_text(encoding='utf-8'))
+            self.assertEqual(saved['https://other.example/mcp']['client_id'], 'keep-sibling')
+            self.assertEqual(saved[extensions.LIBTV_MCP_URL]['token']['access_token'], 'fresh-tok-2')
+            self.assertEqual(saved[extensions.LIBTV_MCP_URL]['token']['refresh_token'], 'refresh-2')
+
+            # Simulate server returning HTTP 401 even though local expiry is in the future
+            calls.clear()
+            did_401 = {'done': False}
+
+            def fake_401(req, _settings, timeout=10):
+                url = req.full_url
+                if url == extensions.LIBTV_HEALTH_URL:
+                    return _FakeResp(json.dumps({'ready': True}))
+                if url == extensions.LIBTV_MCP_URL and not did_401['done']:
+                    did_401['done'] = True
+                    raise urllib.error.HTTPError(url, 401, 'Unauthorized', {}, io.BytesIO(b''))
+                if url == 'https://mcp.liblib.tv/token':
+                    return _FakeResp(json.dumps({
+                        'access_token': 'fresh-tok-3',
+                        'token_type': 'Bearer',
+                        'expires_in': 3600,
+                    }))
+                if url == extensions.LIBTV_MCP_URL:
+                    payload = json.loads(req.data.decode('utf-8'))
+                    if payload['method'] == 'initialize':
+                        return _FakeResp('data: {"jsonrpc":"2.0","id":1,"result":{}}\n', {'Mcp-Session-Id': 'sid-2'})
+                    return _FakeResp(json.dumps({'jsonrpc': '2.0', 'id': 2, 'result': {'structuredContent': {'serviceVersion': '2.1', 'identity': {'nickname': '195****'}}}}))
+                raise AssertionError(url)
+
+            with patch.object(extensions, '_open_libtv_request', side_effect=fake_401):
+                out_401 = extensions._probe_libtv_live({}, oauth_tokens_path=tok_path)
+            self.assertTrue(out_401['authenticated'])
+            self.assertTrue(out_401['oauth_refreshed'])
+            saved2 = json.loads(tok_path.read_text(encoding='utf-8'))
+            self.assertEqual(saved2[extensions.LIBTV_MCP_URL]['token']['access_token'], 'fresh-tok-3')
+            self.assertEqual(saved2[extensions.LIBTV_MCP_URL]['token']['refresh_token'], 'refresh-2')
 
 
 if __name__ == '__main__':

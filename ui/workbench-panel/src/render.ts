@@ -514,7 +514,7 @@ function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
           ? `默认 ${flow?.default_profile || profiles[0]?.profile || ''}`
           : (cliInstalled ? '绑定后显示多账号实时积分' : '可选安装，用于实时查积分'),
       ),
-      cliInstalled && !hasProfiles
+      cliInstalled
         ? el(
             'button',
             {
@@ -522,7 +522,7 @@ function renderFlowCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
               disabled: ctx.busy,
               onclick: () => void ctx.bridge.launchLogin('gflow-cli', gflowExt?.login_url || 'https://flow.google.com/'),
             },
-            '绑定 CLI 查积分',
+            hasProfiles ? '绑定/切换 CLI 账号' : '绑定 CLI 查积分',
           )
         : null,
     ),
@@ -646,13 +646,16 @@ function renderLibtvCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   const configured = Boolean(ltv?.configured || ltvExt?.configured);
   const pluginInstalled = Boolean(ltv?.plugin_installed || ltvExt?.installed);
   const authed = Boolean((ltv?.authenticated || ltvExt?.authenticated) && !ltv?.expired);
+  const needsRefresh = Boolean(!authed && ltv?.has_refresh_token && ltv?.expired);
   const memberName = ltv?.member_name || null;
 
   const statusNode = !configured
     ? statusPhrase('未安装', 'muted')
     : (ltv?.error
       ? statusPhrase('需注意', 'warn')
-      : (authed ? statusPhrase('已授权', 'ok') : statusPhrase('待登录', 'warn')));
+      : (authed
+        ? statusPhrase('已授权', 'ok')
+        : (needsRefresh ? statusPhrase('令牌待续期', 'warn') : statusPhrase('待登录', 'warn'))));
 
   const subText = configured
     ? `Remote MCP · ${ltv?.config_source === 'global' ? '全局已接入' : '插件已接入'}${ltv?.nickname ? ` · ${ltv.nickname}` : ''}`
@@ -662,13 +665,16 @@ function renderLibtvCard(s: WorkbenchState, ctx: RenderContext): HTMLElement {
   let heroUnit = '点下载安装自动配置';
   if (memberName) {
     heroVal = memberName;
-    heroUnit = ltv?.member_effective ? 'VIP 生效中' : '会员状态';
+    heroUnit = ltv?.member_effective ? (needsRefresh ? '令牌待续期 · 点刷新' : 'VIP 生效中') : '会员状态';
   } else if (authed) {
     heroVal = '已授权';
     heroUnit = '点刷新读取会员权益';
+  } else if (needsRefresh) {
+    heroVal = '令牌待续期';
+    heroUnit = '点刷新自动续期或重授';
   } else if (configured) {
     heroVal = '待登录';
-    heroUnit = '点击登录并在官网或插件授权';
+    heroUnit = '点登录直接弹出 MCP 授权页';
   }
 
   const hero = el(
@@ -1347,6 +1353,7 @@ function renderCloudGuideSection(s: WorkbenchState, ctx: RenderContext, installB
   const libtvExt = s.extensions.find((e) => e.id === 'libtv');
   const libtvConfigured = Boolean(s.accounts?.libtv?.configured || libtvExt?.configured);
   const libtvAuthReady = Boolean((s.accounts?.libtv?.authenticated || libtvExt?.authenticated) && !s.accounts?.libtv?.expired);
+  const libtvNeedsRefresh = Boolean(!libtvAuthReady && s.accounts?.libtv?.has_refresh_token && s.accounts?.libtv?.expired);
   const computeMode = s.settings?.compute_mode || 'local';
   const shouldOpen = !colabReady && (computeMode !== 'local' || !s.core?.ready);
 
@@ -1377,7 +1384,7 @@ function renderCloudGuideSection(s: WorkbenchState, ctx: RenderContext, installB
           'div',
           { className: 'guide-step-main' },
           el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '2. 浏览器登录 Google Colab 授权'), statusPhrase(colabAuthReady ? '已授权' : '待授权', colabAuthReady ? 'ok' : 'warn')),
-          el('p', { className: 'row-desc' }, '终端运行后自动弹浏览器完成登录；Colab 点数绑定个人账号、不能家庭组共享，可按需买 Pay-As-You-Go 点数包或先用免费额度。'),
+          el('p', { className: 'row-desc' }, '点击直接弹出 Google Colab OAuth 授权登录页（选账号并点击允许即可，无需敲终端命令）；Colab 点数绑定个人账号、不能家庭组共享，可按需买 Pay-As-You-Go 点数包或先用免费额度。'),
           el('div', { className: 'cmd-row' }, el('code', { className: 'cmd-chip' }, 'colab usage'), copyCmdButton('colab usage')),
         ),
         el('button', { disabled: installBusy, onclick: () => void ctx.bridge.launchLogin('colab', 'https://colab.research.google.com/') }, '跳转登录'),
@@ -1434,7 +1441,7 @@ function renderCloudGuideSection(s: WorkbenchState, ctx: RenderContext, installB
           'div',
           { className: 'guide-step-main' },
           el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '2. 在 ego lite 中登录 Google Flow'), statusPhrase(egoCookies ? '已检测到会话' : (egoInstalled ? '待登录' : '待安装 ego'), egoCookies ? 'ok' : 'warn')),
-          el('p', { className: 'row-desc' }, '点击直接用 ego lite 打开 flow.google.com 登录（不是系统 Chrome）；或运行下方命令从 Chrome 一键导入现有登录态。'),
+          el('p', { className: 'row-desc' }, '点击直接在 ego lite 弹出 Google 账号授权登录页并跳转 flow.google.com；或运行下方命令从 Chrome 一键导入现有登录态。'),
           el('div', { className: 'cmd-row' }, el('code', { className: 'cmd-chip' }, 'ego-browser import --browser chrome'), copyCmdButton('ego-browser import --browser chrome')),
         ),
         el('button', { ...(egoInstalled && !egoCookies ? { className: 'primary' } : {}), disabled: installBusy, onclick: () => void ctx.bridge.launchLogin('gflow', 'https://flow.google.com/') }, '在 ego 打开 Flow'),
@@ -1479,8 +1486,8 @@ function renderCloudGuideSection(s: WorkbenchState, ctx: RenderContext, installB
         el(
           'div',
           { className: 'guide-step-main' },
-          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '2. 登录 LibTV 并完成 OAuth 授权'), statusPhrase(libtvAuthReady ? '已授权' : '待登录', libtvAuthReady ? 'ok' : 'muted')),
-          el('p', { className: 'row-desc' }, '点击跳转至 LibTV 官网登录账号；安装好插件后在 Antigravity 触发一次 LibTV 工具即可完成 OAuth 绑定。'),
+          el('div', { className: 'row-title-line' }, el('span', { className: 'row-title' }, '2. 登录 LibTV 并完成 OAuth 授权'), statusPhrase(libtvAuthReady ? '已授权' : (libtvNeedsRefresh ? '令牌待续期' : '待登录'), libtvAuthReady ? 'ok' : 'muted')),
+          el('p', { className: 'row-desc' }, '点击直接弹出 LibTV MCP OAuth 授权登录页，完成后自动回填凭证并同步状态；令牌过期时点「刷新状态」可自动续期。'),
         ),
         el(
           'div',

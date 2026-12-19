@@ -28,7 +28,7 @@ class PromptCraftTests(unittest.TestCase):
         self.assertEqual(len(cat['lighting']), 7)
         self.assertEqual(len(cat['film_stock']), 5)
         self.assertEqual(set(cat['models']['video']), {
-            'veo', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan',
+            'veo', 'omni', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan',
             'vidu', 'luma', 'pixverse', 'omnihuman',
         })
         self.assertEqual(set(cat['models']['image']), {
@@ -65,7 +65,7 @@ class PromptCraftTests(unittest.TestCase):
             'sfx': 'porcelain cup clink',
             'duration': 6,
         }
-        for model in ('veo', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan',
+        for model in ('veo', 'omni', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan',
                       'vidu', 'luma', 'pixverse', 'omnihuman'):
             for lang in ('zh', 'en'):
                 with self.subTest(model=model, lang=lang):
@@ -73,7 +73,7 @@ class PromptCraftTests(unittest.TestCase):
                     self.assertEqual(res['status'], 'passed', res)
                     self.assertTrue(res['prompt'])
                     self.assertEqual(res['warnings'], [], (model, lang, res['warnings']))
-                    if model in ('runway', 'luma'):
+                    if model in ('runway', 'luma', 'omni', 'happywan'):
                         self.assertEqual(res['negative_prompt'], '')
                     if model == 'sora':
                         self.assertEqual(res['model_status'], 'discontinued_2026_09')
@@ -374,6 +374,149 @@ class PromptCraftTests(unittest.TestCase):
         rich_json = json.loads(proc_rich.stdout)
         self.assertTrue(rich_json['richness']['passed'])
         self.assertEqual(rich_json['warnings'], [])
+
+    def test_deep_research_models_omni_seedance_happywan_kling(self):
+        # 1. Google Flow Omni 1.2 Flash: alias, prose, auto-cut lock, quoted text, delta edit, timeline
+        omni_zh = prompt_craft.compile_shot_prompt({
+            'model': 'omni-1.2', 'lang': 'zh', 'scale': 'mcu', 'camera_move': 'dolly_in',
+            'subject': '咖啡师手冲挂耳咖啡', 'environment': '木质吧台晨光',
+            'on_screen_text': '晨间手冲', 'duration': 6,
+        })
+        self.assertEqual(omni_zh['model'], 'omni')
+        self.assertEqual(omni_zh['negative_prompt'], '')
+        self.assertIn('单镜头一镜到底持续拍摄（无切镜）', omni_zh['prompt'])
+        self.assertIn('"晨间手冲"', omni_zh['prompt'])
+        self.assertEqual(omni_zh['warnings'], [], omni_zh['warnings'])
+
+        omni_en = prompt_craft.compile_shot_prompt({
+            'model': 'omni', 'lang': 'en', 'scale': 'ms', 'camera_move': 'tracking_follow',
+            'subject': 'a trail runner moving steadily', 'environment': 'coastal gravel path at dawn',
+            'on_screen_text': 'SUMMER RUN', 'duration': 8,
+        })
+        self.assertEqual(omni_en['negative_prompt'], '')
+        self.assertIn('one continuous unbroken take (no cuts)', omni_en['prompt'])
+        self.assertIn('"SUMMER RUN"', omni_en['prompt'])
+        self.assertEqual(omni_en['warnings'], [], omni_en['warnings'])
+
+        omni_edit = prompt_craft.compile_shot_prompt({
+            'model': 'omni', 'lang': 'en', 'edit_instruction': 'swap the mug color to matte blue',
+        })
+        self.assertIn('Keep everything else identical', omni_edit['prompt'])
+        self.assertEqual(omni_edit['negative_prompt'], '')
+        self.assertEqual(omni_edit['warnings'], [], omni_edit['warnings'])
+
+        omni_tl = prompt_craft.compile_shot_prompt({
+            'model': 'omni', 'lang': 'en', 'duration': 8,
+            'shots_timeline': [
+                {'time': '0:00-0:03', 'camera': 'Locked wide shot', 'subject': 'barista', 'action': 'opens jar'},
+                {'time': '0:03-0:06', 'camera': 'Close-up', 'subject': 'steam', 'action': 'rises', 'sfx': 'kettle hiss'},
+            ],
+        })
+        self.assertIn('Hard cut.', omni_tl['prompt'])
+        self.assertEqual(omni_tl['warnings'], [], omni_tl['warnings'])
+
+        # Omni 1.2 lint traps
+        self.assertTrue(any('Omni 1.2 end-frame duration limit' in w for w in prompt_guard.lint_prompt(
+            'slow push in, one continuous take', model='omni', duration=12, has_end_frame=True, is_video=True,
+        )))
+        self.assertTrue(any('Omni 1.2 duration warning' in w for w in prompt_guard.lint_prompt(
+            'slow push in', model='omni', duration=4.5, is_video=True,
+        )))
+        self.assertTrue(any('Omni 1.2 reference cap' in w for w in prompt_guard.lint_prompt(
+            'slow push in', model='omni', refs=[f'r{i}.png' for i in range(8)], is_video=True,
+        )))
+        self.assertTrue(any('Model negative-prompt' in w for w in prompt_guard.lint_prompt(
+            'slow push in, without glare', model='omni', is_video=True,
+        )))
+
+        # 2. Seedance 2.6 / 2.5: timeline, delta edit, audio tags, subtitle echo trap
+        sd_tl = prompt_craft.compile_shot_prompt({
+            'model': 'seedance-2.6', 'lang': 'zh', 'duration': 10, 'refs': ['hero.png', 'scene.png'],
+            'shots_timeline': [
+                {'time': '0-4s', 'camera': '中景前推', 'subject': '@图片1', 'action': '抬手轻触杯沿', 'sfx': '瓷杯轻响'},
+                {'time': '4-10s', 'camera': '特写定机位', 'subject': '热气', 'action': '缓慢升起', 'dialogue': '这一杯正好'},
+            ],
+        })
+        self.assertEqual(sd_tl['model'], 'seedance')
+        self.assertIn('<音效：瓷杯轻响>', sd_tl['prompt'])
+        self.assertIn('{对白：「这一杯正好」}' if '「' in sd_tl['prompt'] else '{对白："这一杯正好"}', sd_tl['prompt'])
+        self.assertEqual(sd_tl['warnings'], [], sd_tl['warnings'])
+
+        sd_edit = prompt_craft.compile_shot_prompt({
+            'model': 'seedance', 'lang': 'en', 'edit_instruction': 'change jacket from grey to navy wool',
+        })
+        self.assertIn('delta edit:', sd_edit['prompt'])
+        self.assertEqual(sd_edit['warnings'], [], sd_edit['warnings'])
+
+        self.assertTrue(any('Seedance subtitle-leak' in w for w in prompt_guard.lint_prompt(
+            '她微笑说：“今晚月色真好”，字幕打出今晚月色真好', model='seedance', duration=6, is_video=True,
+        )))
+
+        # 3. HappyWan: timeline, 3d_animation, negative_prompt=='', lint traps
+        hw_tl = prompt_craft.compile_shot_prompt({
+            'model': 'happywan', 'lang': 'zh', 'duration': 20, 'refs': ['actor.png'],
+            'shots_timeline': [
+                {'time': '00:00–00:08', 'camera': '黎明全景', 'subject': '@图1', 'action': '沿着阶梯上行', 'sfx': '海风'},
+                {'time': '00:08–00:20', 'camera': '中近景缓推', 'subject': '@图1', 'action': '轻声开口', 'dialogue': '天快亮了'},
+            ],
+        })
+        self.assertEqual(hw_tl['negative_prompt'], '')
+        self.assertIn('「天快亮了」', hw_tl['prompt'])
+        self.assertEqual(hw_tl['warnings'], [], hw_tl['warnings'])
+
+        self.assertTrue(any('HappyWan duration warning' in w for w in prompt_guard.lint_prompt(
+            '缓慢推镜', model='happywan', duration=50, is_video=True,
+        )))
+        self.assertTrue(any('HappyWan frame/reference conflict' in w for w in prompt_guard.lint_prompt(
+            '缓慢推镜', model='happywan', has_initial_frame=True, refs=['char.png'], is_video=True,
+        )))
+        self.assertTrue(any('HappyWan long-form drift' in w for w in prompt_guard.lint_prompt(
+            '主角在街道里慢慢走着看夜景', model='happywan', duration=25, is_video=True,
+        )))
+        self.assertFalse(any('HappyWan long-form drift' in w for w in prompt_guard.lint_prompt(
+            '一镜到底连续拍摄：主角在街道里慢慢走着看夜景', model='happywan', duration=25, is_video=True,
+        )))
+
+        # 4. Kling 4.5 / 4.0 / O3 / Motion Control
+        kling_vid = prompt_craft.compile_shot_prompt({
+            'model': 'kling-motion', 'lang': 'zh', 'character_orientation': 'video',
+            'camera_move': 'orbit_arc', 'subject': '黑衣舞者', 'environment': '暗调舞台烟雾',
+        })
+        self.assertEqual(kling_vid['model'], 'kling')
+        self.assertNotIn('环绕', kling_vid['prompt'])
+        self.assertIn('镜像驱动视频', kling_vid['prompt'])
+        self.assertEqual(kling_vid['warnings'], [], kling_vid['warnings'])
+
+        kling_img = prompt_craft.compile_shot_prompt({
+            'model': 'kling', 'submodel': 'kling_motion', 'lang': 'en',
+            'character_orientation': 'image', 'camera_move': 'dolly_in',
+            'subject': 'a street musician', 'environment': 'neon alley at night',
+        })
+        self.assertIn('dolly-in', kling_img['prompt'])
+        self.assertIn('static-camera driving video', kling_img['prompt'])
+        self.assertEqual(kling_img['warnings'], [], kling_img['warnings'])
+
+        kling_tl = prompt_craft.compile_shot_prompt({
+            'model': 'kling-o3', 'lang': 'en', 'duration': 10, 'refs': ['hero.png', 'bottle.png'],
+            'shots_timeline': [
+                {'time': '0-4s', 'camera': 'Macro wide shot', 'subject': '@Element2', 'action': 'sits on wet stone'},
+                {'time': '4-10s', 'camera': 'Medium push-in', 'subject': '@Element1', 'action': 'picks up @Element2'},
+            ],
+        })
+        self.assertIn('@Element1', kling_tl['prompt'])
+        self.assertIn('Shot 1 (0-4s):', kling_tl['prompt'])
+        self.assertIn('Hard cut.', kling_tl['prompt'])
+        self.assertEqual(kling_tl['warnings'], [], kling_tl['warnings'])
+
+        self.assertTrue(any('Kling O3 / Motion Control prompt length' in w for w in prompt_guard.lint_prompt(
+            'A' * 2050, model='kling', submodel='kling_o3', is_video=True,
+        )))
+        self.assertTrue(any('Kling O3 duration warning' in w for w in prompt_guard.lint_prompt(
+            'slow dolly in', model='kling', submodel='kling_o3', duration=20, is_video=True,
+        )))
+        self.assertFalse(any('Attribute-bleeding' in w for w in prompt_guard.lint_prompt(
+            '@Element1 蟹将军站在城头，@Element2 传令兵急报，@Element3 大军集结', model='kling', is_video=True,
+        )))
 
 
 if __name__ == '__main__':

@@ -119,7 +119,11 @@ _MULTI_SUBJECT_ROLE_RE = re.compile(
     r'\bgeneral\b|\bmessenger\b|\bsoldiers\b|\bcrowd\b|\bhero\b|\bvillain\b)',
     re.IGNORECASE,
 )
-_ANCHOR_RE = re.compile(r'(\{\{Node\s+[^}]+\}\}|\{\{Image\s+\d+\}\}|Image\s+\d+|图[一二三123])', re.IGNORECASE)
+_ANCHOR_RE = re.compile(
+    r'(\{\{Node\s+[^}]+\}\}|\{\{Image\s+\d+\}\}|Image\s+\d+|图[一二三123]|'
+    r'@(?:Image|Video|Audio|Element|图片|图|视频|音频|figure)\s*\d+|<<<(?:image|video)_\d+>>>)',
+    re.IGNORECASE,
+)
 
 _PERIOD_ERA_RE = re.compile(r'(ancient|three_kingdoms|dynasty|hanfu|medieval|1980s|1990s|古风|三国|怀旧)', re.IGNORECASE)
 
@@ -145,7 +149,7 @@ _CAMERA_AXIS_PATTERNS = {
         re.IGNORECASE,
     ),
     'depth': re.compile(
-        r'(\bdolly\s*(?:in|out)\b|\bpush\s*in\b|\bpull\s*(?:out|back)\b|\bzoom\s*(?:in|out)\b|缓推|推近|推进|拉远|后拉|变焦)',
+        r'(\bdolly\s*(?:in|out)\b|\bpush[\s-]*in\b|\bpull[\s-]*(?:out|back)\b|\bzoom\s*(?:in|out)\b|缓推|推近|推进|拉远|后拉|变焦)',
         re.IGNORECASE,
     ),
     'orbit': re.compile(
@@ -157,16 +161,20 @@ _CAMERA_AXIS_PATTERNS = {
         re.IGNORECASE,
     ),
 }
-_MULTI_SHOT_MARKER_RE = re.compile(r'(镜头\s*\d+|shot\s*\d+|\[\d+:\d+\s*[-–]\s*\d+:\d+\])', re.IGNORECASE)
+_MULTI_SHOT_MARKER_RE = re.compile(
+    r'(第\s*\d+\s*个?镜头|镜头\s*\d+|shot\s*\d+(?:\s*\(\s*\d+(?::\d+)?\s*[-–]\s*\d+(?::\d+)?\s*s?\s*\))?|'
+    r'\[\d+(?::\d+)?\s*[-–]\s*\d+(?::\d+)?\s*(?:s|秒)?\]|\b\d+\s*[-–]\s*\d+\s*s\s*:)',
+    re.IGNORECASE,
+)
 _HIGH_RISK_CAMERA_RE = re.compile(
     r'(镜面穿镜|穿镜变装|门框穿越|portal\s+through\s+mirror|360\s*度环绕|360-?degree\s+orbit|'
     r'dolly\s*zoom|vertigo\s+effect|希区柯克变焦|无缝甩镜转场|seamless\s+whip\s+transition)',
     re.IGNORECASE,
 )
 _ANY_CAMERA_ANCHOR_RE = re.compile(
-    r'(\bstatic\b|\bfixed\b|\bunmoving\b|\blocks?\b|\bdolly\b|\btruck\b|\bpedestal\b|'
+    r'(\bstatic\b|\bfixed\b|\bunmoving\b|\block(?:s|ed(?:-?off)?)?\b|\bdolly\b|\btruck\b|\bpedestal\b|'
     r'\bpan\b|\btilt\b|\btracking\b|\bfollow\b|\blead\b|\borbit\b|\barc\b|\bcrane\b|\bhandheld\b|'
-    r'\brack\s*focus\b|\bdutch\b|\bwhip\b|\bfpv\b|\bpush\s*in\b|\bpull\s*(?:out|back)\b|'
+    r'\brack\s*focus\b|\bdutch\b|\bwhip\b|\bfpv\b|\bpush[\s-]*in\b|\bpull[\s-]*(?:out|back)\b|'
     r'cel\s+layout|cel\s+layer|layout\s+(?:pan|rise|descent|pull|scale)|background\s+(?:layout\s+)?scroll|'
     r'canted\s+diagonal|perspective\s+layout|'
     r'定机位|固定机位|机位静止|推镜|缓推|前推|推近|推轨|退镜|拉镜|后拉|拉远|拉起|降镜|横移|横摇|俯拍|仰拍|升降|左摇|右摇|仰摇|俯摇|升起|下降|拉升|下沉|'
@@ -176,8 +184,14 @@ _ANY_CAMERA_ANCHOR_RE = re.compile(
 )
 
 VIDEO_MODEL_IDS = frozenset({
-    'veo', 'veo-lite', 'veo3', 'veo31', 'seedance', 'sora', 'kling', 'wan',
-    'runway', 'hailuo', 'happywan', 'omni-1.2', 'vidu', 'luma', 'pixverse', 'omnihuman',
+    'veo', 'veo-lite', 'veo3', 'veo31',
+    'omni', 'omni-1.2', 'omni-1.2-flash', 'omni_1_2_flash',
+    'seedance', 'seedance-2.6', 'seedance26',
+    'sora',
+    'kling', 'kling-o3', 'kling-v3-omni', 'kling-v4', 'kling-v4-5', 'kling-motion', 'kling-v3-motion-control',
+    'wan', 'runway', 'hailuo',
+    'happywan', 'happywan-prime',
+    'vidu', 'luma', 'pixverse', 'omnihuman',
 })
 _RICH_CAMERA_RE = re.compile(
     r'(' + _ANY_CAMERA_ANCHOR_RE.pattern + r'|\b(?:1[4-9]|[2-9]\d|1\d\d|200)mm\b|'
@@ -209,7 +223,8 @@ _RICH_SUPPORT_RE = re.compile(
 )
 _RICH_AUDIO_RE = re.compile(
     r'(声音|音效|台词|对白|战鼓|拟音|混响|嗡鸣|咔咔|回响|破音|气音|无背景配乐|'
-    r'\bsfx:|ambient|\bdialogue:|\bspeech:|no\s+background\s+music|\broom\s+tone\b|\bfoley\b|\bn/a\b)',
+    r'\bsfx:|ambient|\bdialogue:|\bspeech:|no\s+background\s+music|\broom\s+tone\b|\bfoley\b|\bn/a\b|'
+    r'\{对白|[<＜]音效|纯环境|同期声|无对白|no\s+dialogue|no\s+bgm|diegetic|「[^」]{2,}」)',
     re.IGNORECASE,
 )
 _STRIP_NEG_SENTENCE_RE = re.compile(
@@ -252,6 +267,10 @@ _MODEL_NEG_RE = re.compile(r'(--no\b|negative\s*prompt|\bwithout\s+\w+|严禁|�
 _HANDHELD_CLOSEUP_RE = re.compile(r'(特写|近景|close-?up|ecu|mcu)', re.IGNORECASE)
 _HANDHELD_PROP_RE = re.compile(r'(手持|捧花|仙女棒|举着|holding|sparkler|bouquet)', re.IGNORECASE)
 _HEADROOM_GUARD_RE = re.compile(r'(headroom|头顶留白|留白|完整头部|完整双眼|full head|both eyes)', re.IGNORECASE)
+_SINGLE_TAKE_LOCK_RE = re.compile(
+    r'(一镜到底|连续长镜头|不切镜|无切镜|continuous\s+(?:shot|take)|single\s+(?:continuous\s+)?(?:shot|take)|no\s+cuts)',
+    re.IGNORECASE,
+)
 
 
 def lint_costume_period(prompt, refs):
@@ -413,14 +432,25 @@ def lint_medium_leakage(prompt, *, medium=None):
     return warnings
 
 
-def lint_physics_and_model_rules(prompt, *, model=None, duration=None, aspect=None, has_initial_frame=False, is_video=False):
-    """Check literal-metaphor hazards, Veo dialogue budgets, FLUX/Runway negative bans, Seedance integer seconds, and 21:9 headroom."""
-    _ = bool(has_initial_frame)
+def lint_physics_and_model_rules(
+    prompt,
+    *,
+    model=None,
+    duration=None,
+    aspect=None,
+    has_initial_frame=False,
+    has_end_frame=False,
+    refs=None,
+    submodel=None,
+    is_video=False,
+):
+    """Check literal-metaphor hazards, Veo/Omni/Seedance/HappyWan/Kling contracts, negative bans, and 21:9 headroom."""
     text = str(prompt or '').strip()
     if not text:
         return []
     warnings = []
     norm_model = str(model or '').strip().lower()
+    is_omni = norm_model in ('omni', 'omni-1.2', 'omni-1.2-flash', 'omni_1_2_flash')
 
     if _LITERAL_METAPHOR_RE.search(text):
         warnings.append(
@@ -450,7 +480,7 @@ def lint_physics_and_model_rules(prompt, *, model=None, duration=None, aspect=No
                 f'exceeds {dur:g}s lip-sync budget (<= {max_cjk} zh chars / {max_words} en words).'
             )
 
-    if norm_model in ('flux', 'runway', 'luma') and (
+    if (norm_model in ('flux', 'runway', 'luma') or is_omni) and (
         _MODEL_NEG_RE.search(text) or _INLINE_NOT_BAN_RE.search(text) or _NEG_BLOCK_LEAK_RE.search(text)
     ):
         warnings.append(
@@ -458,12 +488,77 @@ def lint_physics_and_model_rules(prompt, *, model=None, duration=None, aspect=No
             'rewrite as direct affirmative visual descriptions.'
         )
 
-    if norm_model == 'seedance' and isinstance(duration, (int, float)) and not isinstance(duration, bool):
-        dur = float(duration)
-        if not dur.is_integer() or not (4.0 <= dur <= 30.0):
+    if is_omni:
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+            dur = float(duration)
+            if not dur.is_integer() or not (3.0 <= dur <= 15.0):
+                warnings.append(
+                    f'Omni 1.2 duration warning: duration={duration} should be an integer in [3, 15] seconds.'
+                )
+            if has_end_frame and dur > 10.0:
+                warnings.append(
+                    'Omni 1.2 end-frame duration limit warning: max 10s when using end_frame '
+                    '(above 10s Flow silently drops the end frame and bills start-only).'
+                )
+        if refs and len(list(refs)) > 7:
             warnings.append(
-                f'Seedance duration warning: duration={duration} should be an integer in [4, 30] seconds.'
+                'Omni 1.2 reference cap warning: max 7 combined image/@Name references '
+                '(max 5 for local video edit).'
             )
+
+    if norm_model.startswith('seedance'):
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+            dur = float(duration)
+            if not dur.is_integer() or not (4.0 <= dur <= 30.0):
+                warnings.append(
+                    f'Seedance duration warning: duration={duration} should be an integer in [4, 30] seconds.'
+                )
+        for m in _DIALOGUE_QUOTE_RE.finditer(text):
+            line = (m.group(1) or m.group(2) or m.group(3) or '').strip()
+            if len(line) >= 4:
+                remainder = text[:m.start()] + text[m.end():]
+                if line in remainder:
+                    warnings.append(
+                        'Seedance subtitle-leak warning: do not repeat quoted dialogue verbatim in narration text '
+                        '(triggers burned-in subtitles).'
+                    )
+                    break
+
+    if norm_model.startswith('happywan'):
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+            dur = float(duration)
+            if not (2.0 <= dur <= 45.0):
+                warnings.append(
+                    f'HappyWan duration warning: duration={duration} must be within 2–45 seconds.'
+                )
+            elif dur >= 15.0 and not _MULTI_SHOT_MARKER_RE.search(text) and not _SINGLE_TAKE_LOCK_RE.search(text):
+                warnings.append(
+                    'HappyWan long-form drift warning: 15–45s prompts without timestamped shot blocks '
+                    '([00:00-00:08]) or explicit single-take lock risk scene/wardrobe drift.'
+                )
+        if (has_initial_frame or has_end_frame) and refs:
+            warnings.append(
+                'HappyWan frame/reference conflict warning: do not combine start/end frames with reference lists '
+                'in one pass (mutually exclusive).'
+            )
+
+    if norm_model.startswith('kling'):
+        variant = str(submodel or norm_model).strip().lower()
+        if variant in ('kling_o3', 'kling-o3', 'kling-v3-omni', 'kling_motion', 'kling-motion', 'kling-v3-motion-control'):
+            if len(text) > 2000:
+                warnings.append(
+                    f'Kling O3 / Motion Control prompt length warning: {len(text)} chars exceeds 2000-char contract limit.'
+                )
+        if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+            dur = float(duration)
+            if variant in ('kling_o3', 'kling-o3', 'kling-v3-omni'):
+                if not (3.0 <= dur <= 15.0):
+                    warnings.append(f'Kling O3 duration warning: duration={duration} should be within 3–15 seconds.')
+            elif variant in ('kling_40', 'kling-v4'):
+                if not (3.0 <= dur <= 30.0):
+                    warnings.append(f'Kling 4.0 duration warning: duration={duration} should be within 3–30 seconds.')
+            elif not (3.0 <= dur <= 45.0):
+                warnings.append(f'Kling duration warning: duration={duration} should be within 3–45 seconds.')
 
     if (str(aspect or '').strip() == '21:9' and (is_video or norm_model)
             and _HANDHELD_CLOSEUP_RE.search(text) and _HANDHELD_PROP_RE.search(text)
@@ -526,8 +621,8 @@ def lint_video_prompt_richness(prompt, *, is_video=False, model=None, medium=Non
     missing_desc = '、'.join(rep['missing']) if rep['missing'] else '具体正向画面密度'
     return [(
         f"Sparse video prompt warning (richness {rep['score']}/{rep['max_score']}, effective={rep['effective_units']}): "
-        f"missing {missing_desc}; enrich via LibTV 0-credit video/storyboard Skill + local 3-step cleanup "
-        "or expand all 6 director dimensions (camera/depth/lighting+material/motion-beat/support/audio)."
+        f"missing {missing_desc}; author/expand all 6 director dimensions in target-model native syntax first "
+        "(prompt-craft compile), and when LibTV is connected run a 0-credit Skill by default to fuse micro-details + local 3-step cleanup."
     )]
 
 
@@ -541,6 +636,8 @@ def lint_prompt(
     duration=None,
     aspect=None,
     has_initial_frame=False,
+    has_end_frame=False,
+    submodel=None,
     strict_camera=False,
     strict_richness=False,
 ):
@@ -560,6 +657,9 @@ def lint_prompt(
         duration=duration,
         aspect=aspect,
         has_initial_frame=has_initial_frame,
+        has_end_frame=has_end_frame,
+        refs=refs,
+        submodel=submodel,
         is_video=is_video,
     ))
     if strict_richness:
@@ -711,6 +811,8 @@ def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None, wo
                 duration=shot.get('duration'),
                 aspect=shot.get('aspect'),
                 has_initial_frame=bool(shot.get('start_frame_from') or shot.get('initial_frame')),
+                has_end_frame=bool(shot.get('end_frame') or shot.get('end_frame_from')),
+                submodel=shot.get('submodel'),
                 strict_richness=strict_richness,
             ):
                 warnings.append(f'{sid}: {w}')

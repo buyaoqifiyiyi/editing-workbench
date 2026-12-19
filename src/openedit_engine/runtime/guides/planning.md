@@ -81,7 +81,7 @@ OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时�
 
 音乐主导先定实际 BGM 源段，配合 `music-structure`（下行拍/Drop）、`separate`（人声分离）、`sfx`/`sfx-search`（音效床与 CC0 拟音）与 `ducking`/`audio-master --sidechain`（闪避与母带）。**演唱 MV** 先分离人声 + `transcribe` 对歌词（乱码直接问用户），**纯音乐**跳过分离/转写/问歌词，由配器、能量起伏与旋律动机定落点（疑似无人声先看 `separate` 后 `vocals` RMS 是否静音，禁直接 `transcribe` 器乐出幻觉）；绝不直抄未经核对的平台 LRC 时码。原声主导保留因果、完整口型与反应（详见 [混剪声音策略](../references/styles/anime-mix.md#bgm-与原声并置)）。指定自动卡点需按 [原生视听与音乐编排](../references/music-edit.md) 核查授权与配置，严禁均匀每 N 拍切镜冒充内容匹配。
 
-**全流程借力与旁白红线**：从零制片/短剧且已接入 `LibTV` MCP 时，按需用片型/资产/难镜 Skill 以 `autoGenerate: false`（0 积分）做免费策划与微控抽词，但**不可盲目照搬**，须经本地去私货与正向清洗并结合素材、合规与节拍做独立判断和二次改编；**正式成片严禁私自用本机机械 TTS（Edge TTS / Piper `voiceover`）合成旁白**（缺情绪、错断句、无气口），优先真人干声或 `LibTV` `synthesize_speech` 等高表现力配音并留足呼吸气口。
+**全流程借力与旁白红线**：从零制片/短剧时，先按目标模型原生语法与剪辑判断自研方案和提示词（不光靠 LibTV）；已接 `LibTV` 时默认走一遍 0 积分 Skill（`autoGenerate: false`，不用白不用）抽微控细节与自研主稿**双线融合**，但**不可盲目照搬**，须经本地去私货、去跨模型冲突与正向清洗并独立改编；**正式成片严禁私自用本机机械 TTS（Edge TTS / Piper `voiceover`）合成旁白**，优先真人干声或 `LibTV` `synthesize_speech` 并留足呼吸气口。
 
 完成条件：段落与声音变化对应合理，留足阅读与反应时长，未试听标清未核实。
 

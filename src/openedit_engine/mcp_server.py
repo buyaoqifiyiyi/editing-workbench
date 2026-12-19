@@ -544,6 +544,32 @@ def create_server(state_dir=None, *, check_releases=True):
         except (ValueError, OSError) as exc:
             return {'status': 'failed', 'error': str(exc)}
 
+    @server.tool(
+        meta={'ui': {'visibility': ['app']}},
+        structured_output=True,
+    )
+    async def wb_login(provider: str) -> dict[str, Any]:
+        """App-only tool: launch each provider's real OAuth or interactive login page."""
+        target = str(provider or '').strip().lower()
+        if target not in ('colab', 'gflow', 'gflow-cli', 'libtv'):
+            return {'status': 'rejected', 'error': f'Invalid login provider: {provider!r}'}
+        try:
+            _invalidate_state_cache()
+            return await asyncio.to_thread(extensions.launch_login, target)
+        except (ValueError, OSError) as exc:
+            return {'status': 'failed', 'error': str(exc)}
+
+    @server.tool(
+        meta={'ui': {'visibility': ['app']}},
+        structured_output=True,
+    )
+    async def wb_open_ego(url: str) -> dict[str, Any]:
+        """App-only tool: open an https:// AI creation website in ego lite (or fallback browser)."""
+        try:
+            return await asyncio.to_thread(extensions.open_in_ego, url)
+        except (ValueError, OSError) as exc:
+            return {'status': 'failed', 'error': str(exc)}
+
     return server
 
 

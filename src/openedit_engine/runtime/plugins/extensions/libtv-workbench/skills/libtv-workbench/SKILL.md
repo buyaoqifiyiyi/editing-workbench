@@ -15,7 +15,7 @@ description: LibTV Remote MCP extension for OpenEdit Video Workbench. Use for OA
 ## 2. 0 积分抽词与本地三步清洗
 
 1. 调用 `search_skill_templates` 时传**单个无空格中文关键词**（避免空格多词返回空），优先高版本模板。
-2. 需用 `run_agent(autoGenerate=false)`（0 积分）抽取分镜架构与微控词块时，**严禁原样照搬**——须在本机剥离私有 IP/多余设定与内联 `NOT ...` / `NEG:` 残留，全部改写为正向视觉描述并过一次 `openedit prompt-craft lint` 后再用于生图或生视频。
+2. 已接入 LibTV 时，第 0/1/2 阶段**默认必走一遍 `run_agent(autoGenerate=false)`（0 积分，不用白不用）**抽取分镜架构与垂类微控词块，与 Agent 自己按目标模型原生语法起草的主稿**双线融合**；严禁原样照搬或跳过本地三步清洗（剥离私有 IP/跨模型冲突语法与 `NOT ...`/`NEG:` 残留、全部改写为正向视觉描述）及 `openedit prompt-craft lint --model <目标模型>` 终检。
 
 ## 3. 配音、生镜与交付链接
 

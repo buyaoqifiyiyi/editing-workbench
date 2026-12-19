@@ -274,6 +274,16 @@ export interface ActiveJobSnapshot {
   error?: string | null;
 }
 
+export interface AuthLoginStatus {
+  provider?: LoginProvider | string;
+  state?: 'starting' | 'awaiting_callback' | 'succeeded' | 'failed' | string;
+  started_at?: number;
+  updated_at?: number;
+  finished_at?: number;
+  message?: string;
+  error?: string;
+}
+
 export interface WorkbenchState {
   core: {
     version: string;
@@ -323,6 +333,7 @@ export interface WorkbenchState {
     } | null;
   };
   accounts?: AccountsState;
+  auth_login?: AuthLoginStatus | null;
   ego_web?: EgoWebState;
   settings: SettingsUpdate;
 }

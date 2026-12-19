@@ -1,5 +1,16 @@
 # 更新日志
 
+## 1.5.8（2026-12-19）
+
+- **三云端模块（Google Colab / Google Flow / LibTV）统一升级为直接弹出真实授权登录页，并新增 LibTV 令牌自动续期**：
+  - **LibTV**：新增 RFC 8414 / PKCE `S256` 动态注册与本地回调工作线程（`extensions.py oauth-login`），点击「登录」直接弹出 `mcp.liblib.tv` MCP OAuth 授权确认页并原子写回凭证（不覆盖其他 MCP 账号，不落盘泄露密钥）；新增 `refresh_token` 无感自动续期与 HTTP 401 自动重试，面板区分「已授权 / 令牌待续期 / 待登录」并在授权完成后自动轮询刷新状态。
+  - **Google Colab**：点「登录」直接通过本机 `google-colab-cli` 环境启动 `InstalledAppFlow.run_local_server`（`prompt=select_account consent`）弹出 Google 选账号授权页并自动写入系统钥匙串（未安装 CLI 时明确提示先下载安装）。
+  - **Google Flow**：主按钮直接在 `ego lite` 弹出 Google 账号选择与登录页并登录跳转 Flow，同时在积分栏常驻「绑定/切换 CLI 账号」按钮直接拉起前台 Chrome 执行 `gflow auth login --browser chrome`。
+  - **双通道统一**：MCP Server 新增 App-only 工具 `wb_login` 与 `wb_open_ego`，使 Sidecar 面板与对话框 MCP App 面板拥有完全一致的真授权体验。
+- **多模型生视频提示词编译与双线融合升级**：
+  - `prompt_craft.py`、`prompt_guard.py` 与 `api.py` 新增 `omni` 模型、`--submodel`、`--has-end-frame`、`--edit-instruction`、`--on-screen-text` 与 `--character-orientation` 参数支持与校验；指南与技能文档升级为「Agent 先按目标模型原生语法自研 6 维导演主稿 + 已接 LibTV 时默认走一遍 0 积分垂类 Skill 抽微控细节双线融合 + 本地三步清洗与 `--strict-richness` 门禁」。
+- **上游外围基线更新**：同步更新 HyperFrames `0.10.46`、PySceneDetect `0.7.4`、`gflow` `0.119.0` 与云端 Blender `5.2.6` 基线。
+
 ## 1.5.7（2026-12-19）
 
 - **全满血本地模型清单与无 Colab 自适应制作方案**：

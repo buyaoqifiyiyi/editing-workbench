@@ -41,7 +41,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual({t.name for t in tools.tools},
                                      {'describe_operations', 'read_guide', 'search_knowledge',
                                       'start_job', 'job_status', 'read_job_output', 'cancel_job', 'craft_session', 'preview_frame', 'multicam_preview', 'effectcraft_layout', 'desktop_screenshot', 'caption_review',
-                                      'workbench_panel', 'wb_state', 'wb_install', 'wb_uninstall', 'wb_settings', 'wb_check_release'})
+                                      'workbench_panel', 'wb_state', 'wb_install', 'wb_uninstall', 'wb_settings', 'wb_check_release', 'wb_login', 'wb_open_ego'})
                     discovered = await client.call_tool('describe_operations', {})
                     self.assertFalse(discovered.is_error)
                     for op in ('doctor', 'validate', 'build', 'render-overlay', 'filmcraft-exec', 'effectcraft-exec'):
@@ -99,7 +99,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                     {t.name for t in tools.tools},
                     {'describe_operations', 'read_guide', 'search_knowledge',
                      'start_job', 'job_status', 'read_job_output', 'cancel_job', 'craft_session', 'preview_frame', 'multicam_preview', 'effectcraft_layout', 'desktop_screenshot', 'caption_review',
-                     'workbench_panel', 'wb_state', 'wb_install', 'wb_uninstall', 'wb_settings', 'wb_check_release'},
+                     'workbench_panel', 'wb_state', 'wb_install', 'wb_uninstall', 'wb_settings', 'wb_check_release', 'wb_login', 'wb_open_ego'},
                 )
                 described = (await client.call_tool('describe_operations', {})).structured_content
                 self.assertIn('validate', described['operation_schemas'])
@@ -208,6 +208,22 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(cancelled['state'], 'cancelled')
                     st2 = (await client.call_tool('wb_state', {})).structured_content
                     self.assertIsNone(st2['active_job'])
+
+    async def test_wb_login_and_wb_open_ego_tools(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-mcp-login-') as state:
+            async with Client(create_server(state, check_releases=False)) as client:
+                with patch('openedit_engine.mcp_server.extensions.launch_login', return_value={'status': 'launched', 'provider': 'libtv', 'method': 'mcp_oauth', 'opened': True}) as mock_login:
+                    res = (await client.call_tool('wb_login', {'provider': 'libtv'})).structured_content
+                self.assertEqual(res['method'], 'mcp_oauth')
+                mock_login.assert_called_once_with('libtv')
+
+                bad = (await client.call_tool('wb_login', {'provider': 'unknown'})).structured_content
+                self.assertEqual(bad['status'], 'rejected')
+
+                with patch('openedit_engine.mcp_server.extensions.open_in_ego', return_value={'status': 'launched', 'method': 'ego_browser', 'url': 'https://flow.google.com/'}) as mock_ego:
+                    ego_res = (await client.call_tool('wb_open_ego', {'url': 'https://flow.google.com/'})).structured_content
+                self.assertEqual(ego_res['status'], 'launched')
+                mock_ego.assert_called_once_with('https://flow.google.com/')
 
 
 if __name__ == '__main__':

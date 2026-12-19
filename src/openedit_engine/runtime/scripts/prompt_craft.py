@@ -10,9 +10,23 @@ import editor
 import prompt_guard
 
 VIDEO_MODELS = (
-    'veo', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan',
+    'veo', 'omni', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan',
     'vidu', 'luma', 'pixverse', 'omnihuman',
 )
+MODEL_ALIASES = {
+    'omni-1.2': ('omni', None),
+    'omni-1.2-flash': ('omni', None),
+    'omni_1_2_flash': ('omni', None),
+    'seedance-2.6': ('seedance', 'seedance_26'),
+    'seedance-2.5': ('seedance', 'seedance_25'),
+    'happywan-prime': ('happywan', 'happywan_prime'),
+    'kling-o3': ('kling', 'kling_o3'),
+    'kling-v3-omni': ('kling', 'kling_o3'),
+    'kling-v4': ('kling', 'kling_40'),
+    'kling-v4-5': ('kling', 'kling_45'),
+    'kling-motion': ('kling', 'kling_motion'),
+    'kling-v3-motion-control': ('kling', 'kling_motion'),
+}
 IMAGE_MODELS = ('flux', 'midjourney', 'gpt_image', 'seedream', 'nano3', 'qwen_image')
 SUPPORTED_MODELS = VIDEO_MODELS + IMAGE_MODELS
 SUPPORTED_MEDIA = ('live_action', '3d_animation', '2d_anime')
@@ -63,7 +77,7 @@ GENRE_WORKFLOW_MATRIX = {
         'workflow_mode': 'motion_first',
         'style_profile': 'product_promo',
         'mode_mix': {'t2v': '45%', 'r2v': '40%', 'i2v_or_3d': '15%'},
-        'recommended_video_models': ['veo', 'seedance', 'kling', 'happywan', 'wan'],
+        'recommended_video_models': ['veo', 'seedance', 'kling', 'happywan', 'wan', 'omni'],
         'recommended_image_models': ['seedream', 'qwen_image', 'nano3', 'flux'],
         'keyframe_policy': '仅密集中文瓶身特写与片尾 Hero 定版用 2K+I2V/3D；流体/精华/水雾/肤质动态全走 T2V 或资产参考 R2V。',
         'anti_stiffness_rules': [
@@ -84,7 +98,7 @@ GENRE_WORKFLOW_MATRIX = {
         'workflow_mode': 'motion_first',
         'style_profile': 'product_promo',
         'mode_mix': {'t2v': '50%', 'r2v': '35%', 'i2v_or_3d': '15%'},
-        'recommended_video_models': ['veo', 'kling', 'seedance', 'luma'],
+        'recommended_video_models': ['veo', 'kling', 'seedance', 'luma', 'omni'],
         'recommended_image_models': ['seedream', 'nano3', 'qwen_image'],
         'keyframe_policy': '蒸汽、拉丝、倾倒溅落优先 T2V 释放流体惯性；带商标瓶罐用 R2V 资产图或局部回贴，汉字招牌/礼盒定版才用 I2V。',
         'anti_stiffness_rules': [
@@ -103,7 +117,7 @@ GENRE_WORKFLOW_MATRIX = {
         'workflow_mode': 'hybrid_precision',
         'style_profile': 'product_promo',
         'mode_mix': {'cg_3d_hyperframes': '45%', 'r2v_or_i2v': '35%', 't2v': '20%'},
-        'recommended_video_models': ['veo', 'luma', 'runway', 'seedance'],
+        'recommended_video_models': ['veo', 'luma', 'runway', 'seedance', 'omni'],
         'recommended_image_models': ['flux', 'seedream', 'qwen_image'],
         'keyframe_policy': '硬件结构爆炸与转盘必走 Blender/Colab-3D 保 1:1 几何；抽象声学/材质隐喻走 T2V；界面展示走 HyperFrames 活视频容器。',
         'anti_stiffness_rules': [
@@ -140,7 +154,7 @@ GENRE_WORKFLOW_MATRIX = {
         'workflow_mode': 'motion_first',
         'style_profile': 'commercial',
         'mode_mix': {'t2v': '40%', 'r2v': '45%', 'v2v_or_i2v': '15%'},
-        'recommended_video_models': ['runway', 'veo', 'kling', 'wan'],
+        'recommended_video_models': ['runway', 'veo', 'kling', 'wan', 'omni'],
         'recommended_image_models': ['midjourney', 'flux', 'seedream'],
         'keyframe_policy': '高速追拍、飞沙溅水、航拍穿行优先 T2V 或白模/实拍 V2V 运动引导；车型外观锁靠多角度 R2V，车标尾版用 I2V。',
         'anti_stiffness_rules': [
@@ -212,7 +226,7 @@ GENRE_WORKFLOW_MATRIX = {
         'workflow_mode': 'hybrid_precision',
         'style_profile': 'corporate_promo',
         'mode_mix': {'live_or_r2v': '55%', 't2v': '25%', 'hyperframes_motion': '20%'},
-        'recommended_video_models': ['veo', 'runway', 'luma', 'happywan'],
+        'recommended_video_models': ['veo', 'runway', 'luma', 'happywan', 'omni'],
         'recommended_image_models': ['flux', 'seedream', 'qwen_image'],
         'keyframe_policy': '真实厂房/门店必须保留实拍底片或真实门头参考 R2V（禁用假图冒充实景）；概念科技/宏观航拍空镜可用 T2V；数字大字走 HyperFrames 无框排版。',
         'anti_stiffness_rules': [
@@ -230,7 +244,7 @@ GENRE_WORKFLOW_MATRIX = {
         'workflow_mode': 'performance_driven',
         'style_profile': 'explainer_horizontal',
         'mode_mix': {'broll_t2v_or_collage': '45%', 'v2v_style_or_mv': '30%', 'hyperframes_manim': '25%'},
-        'recommended_video_models': ['pixverse', 'runway', 'veo', 'seedance'],
+        'recommended_video_models': ['pixverse', 'runway', 'veo', 'seedance', 'omni'],
         'recommended_image_models': ['nano3', 'midjourney', 'qwen_image'],
         'keyframe_policy': '科普抽象概念用三闸门半调拼贴（collage-broll）或 Manim/HyperFrames；MV 节拍镜用 PixVerse V7 / Runway V2V 转绘 + T2V 奇观空镜。',
         'anti_stiffness_rules': [
@@ -252,17 +266,23 @@ MODEL_PROFILES = {
         'strengths': '高写实流体物理、Ingredients to Video（最多3张资产锁身份不锁构图）、Start/End Frame 桥接与原生空间音画同步（4/6/8s）。',
         'pitfalls': '对话受 4/6/8s 词数硬预算限制；gflow-cli 下 veo-fast/veo-quality 已于 2026-12-07 停用，优先网页满血或 veo-lite/omni-1.2。',
     },
+    'omni': {
+        'kind': 'video', 'status': 'active', 'local_channel': 'Google Flow (omni-1.2-flash / omni_1_2_flash)',
+        'supported_modes': ['t2v', 'r2v_7refs', 'i2v_frames', 'v2v_delta_edit', 'multi_shot'],
+        'strengths': '全模态原生音画一体（3-15s 整数秒）、最多 7 项图片/@Name 参考（本地 video edit 最多 5 图）、多轮对话局部改片、360p/720p 试样后可免费 1080p 放大。',
+        'pitfalls': '带 end_frame 时最长仅 10s（超 10s Flow 静默丢尾帧并按单首帧计费）；无独立负向框，须全正向叙述；开放提示词易自动切镜/加对白，单镜必写 no cuts 与声音锁；不支持 gflow video chain。区别于 Kling O3 Omni 与 OmniHuman 1.5。',
+    },
     'seedance': {
-        'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (Seedance 2.5 / 2.5 Flash / 2.5 Draft)',
-        'supported_modes': ['t2v', 'r2v_multimodal', 'i2v', 'v2v_edit', 'multi_shot'],
-        'strengths': '全模态参考旗舰（@Image/@Video/@Audio 多素材映射）、30s 多镜头整数秒时间轴、480P Draft 低成本试片与同步 {对白}/<音效>/(BGM)。',
-        'pitfalls': '只接受整数秒时长（2.0 为 4-15s，2.5 为 4-30s）；不同角色必须单责绑定 @素材 防串染。',
+        'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (Seedance 2.6 / 2.6 Flash / 2.5 / 2.5 Draft / 2.0)',
+        'supported_modes': ['t2v', 'r2v_multimodal', 'i2v', 'v2v_edit', 'extend', 'multi_shot'],
+        'strengths': '全模态参考旗舰（@Image/@Video/@Audio 单责映射，4-30s 整数秒）；2.6 升级原生 4K 10-bit 24fps、10+ 语种口型与局部精准编辑（Precision Delta Editing）；{对白}/<音效>/(BGM) 音画分轨。',
+        'pitfalls': '2.6 已取消 480p 档（试样请用 2.5 Draft 或 2.6 Flash）；严禁在引语对白后用旁白原文重复台词（会触发烧录字幕）；仅接受整数秒时长。',
     },
     'kling': {
-        'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (Kling 3.0 / O3 / 4.0 / 4.5 / Motion Control)',
-        'supported_modes': ['t2v', 'r2v_elements', 'i2v', 'v2v_motion_control', 'multi_shot'],
-        'strengths': '高动能物理动作与多镜导演模式（单次最多6切）、O3 视频编辑一致性、Kling 3.0 动作迁移与 Kling 4.5 动漫表演。',
-        'pitfalls': '单镜限 1 主体 + 1 运镜轴，多轴并发必抖动；I2V 严禁复述首帧外貌。',
+        'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (Kling 4.5 Preview / 4.0 / O3 Omni / 3.0 / 3.0 Motion Control)',
+        'supported_modes': ['t2v', 'r2v_elements', 'i2v', 'v2v_edit', 'v2v_motion_control', 'multi_shot'],
+        'strengths': '4.0（3-30s 4K 11000 字）高视听品质；4.5 Preview（3-45s 22000 字）专精动漫与细腻表演；O3 Omni（3-15s smartStoryboard 多镜+编辑+音画）；3.0 动作迁移支持 characterOrientation=video|image。',
+        'pitfalls': 'O3 与动作迁移提示词硬上限 2000 字符；单镜严控 1 主动作 + 1 运镜轴，I2V 不复述首帧外貌；动作迁移选 image 朝向时驱动视频须为固定机位且景别对齐。',
     },
     'wan': {
         'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (Wan 2.6 / 2.7 / 3.0) & Open-Source Wan 2.2+VACE',
@@ -283,10 +303,10 @@ MODEL_PROFILES = {
         'pitfalls': '须用官方三段式并结尾声明“非叙事性音乐：N/A”；首尾帧 2 图不自动切镜。',
     },
     'happywan': {
-        'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (HappyWan / HappyWan-Prime)',
-        'supported_modes': ['t2v', 'r2v_reference', 'i2v'],
-        'strengths': '原生 21:9/16:9 1080P@24fps、支持多图全能参考（<=6张）与自然同期声对白，适合 15s×2 并行商业大片与短剧原声镜。',
-        'pitfalls': '21:9 手持道具近景必须显式写中景构图与头顶 headroom，防裁额头；人物用独立单张定妆图。',
+        'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (HappyWan / HappyWan-Prime, Wan × HappyHorse)',
+        'supported_modes': ['t2v', 'r2v_reference', 'i2v', 'extend', 'edit'],
+        'strengths': '长时序 2-45s 音画同步（480P/720P/1080P、25000 字长提示词），四段式模块化剧本与选择性参考继承（@图1/{{Node id}}），支持 21:9 电影宽屏。',
+        'pitfalls': '首尾帧与参考图列表严格互斥（禁混用）；无独立负向词框，约束须行内尾注且禁与 @图N 矛盾；15-45s 未写 [00:00-00:08] 分镜或一镜到底锁易漂移；21:9 近景留足 headroom。',
     },
     'vidu': {
         'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (Vidu Q2 / Q3 Pro / Q4 Preview)',
@@ -309,8 +329,8 @@ MODEL_PROFILES = {
     'omnihuman': {
         'kind': 'video', 'status': 'active', 'local_channel': 'LibTV (OmniHuman 1.5)',
         'supported_modes': ['r2v_avatar_audio', 'v2v_lipsync'],
-        'strengths': '多模态数字人视频生成，擅长口播、电商带货与音频驱动全身微动作，气口自然。',
-        'pitfalls': '需写明真实皮肤纹理、自然停顿与手持微景别，防过度磨皮产生“AI 塑料感”。',
+        'strengths': '音频驱动数字人表演（Prompt=演技指导而非场景生成），按 "先...再..." 编排动作与 talking/singing 状态，契合语音韵律与自然微表情。',
+        'pitfalls': '需写明真实皮肤纹理、毛孔与自然呼吸停顿，防过度磨皮产生“AI 塑料感”；勿与 Google Flow Omni 1.2 Flash 或 Kling O3 Omni 混淆。',
     },
     'sora': {
         'kind': 'video', 'status': 'discontinued_2026_09', 'local_channel': '已停服（2026-04 停 App / 2026-09 停 API，仅留历史编译器兼容）',
@@ -946,6 +966,18 @@ def _format_for_model(spec, camera_clause, style_clause, *, lang, medium):
     ambient = str(spec.get('ambient') or '').strip()
     has_init = bool(spec.get('has_initial_frame'))
     aspect = str(spec.get('aspect') or '').strip()
+    edit_instruction = str(spec.get('edit_instruction') or '').strip()
+    on_screen_text = str(spec.get('on_screen_text') or '').strip()
+    shots_timeline = spec.get('shots_timeline') if isinstance(spec.get('shots_timeline'), list) else None
+    single_shot = True if spec.get('single_shot') is None else bool(spec.get('single_shot'))
+    char_orient = str(spec.get('character_orientation') or '').strip().lower()
+    submodel = str(spec.get('submodel') or '').strip().lower()
+    refs_list = [str(r).strip() for r in (spec.get('refs') or []) if str(r).strip()]
+
+    def _quote(text_val, *, cjk_brackets=False):
+        if any(q in text_val for q in ('"', '“', '「')):
+            return text_val
+        return f'「{text_val}」' if cjk_brackets else f'"{text_val}"'
 
     subj_action = (
         ' '.join(x for x in (subject, action) if x)
@@ -964,7 +996,7 @@ def _format_for_model(spec, camera_clause, style_clause, *, lang, medium):
         if style_clause:
             segs.append(style_clause)
         if dialogue:
-            quoted = dialogue if ('"' in dialogue or '“' in dialogue or '「' in dialogue) else f'"{dialogue}"'
+            quoted = _quote(dialogue)
             segs.append(f'Dialogue: {quoted}' if lang == 'en' else f'台词：{quoted}')
         if sfx:
             segs.append(f'SFX: {sfx}')
@@ -976,9 +1008,122 @@ def _format_for_model(spec, camera_clause, style_clause, *, lang, medium):
         neg = 'subtitles, watermark, background music' if lang == 'en' else '字幕，水印，背景音乐'
         return prompt, neg
 
+    if model == 'omni':
+        if edit_instruction:
+            if lang == 'en':
+                prompt = (
+                    f'Change {edit_instruction}. Keep everything else identical '
+                    '(preserve subject identity, lighting direction, wardrobe, and camera motion).'
+                )
+            else:
+                prompt = f'局部调整：{edit_instruction}。其余画面元素保持完全一致（锁定主体外貌、光影方向、服装与原有运镜轨迹）。'
+            return prompt, ''
+        if shots_timeline:
+            blocks = []
+            for idx, item in enumerate(shots_timeline, 1):
+                if not isinstance(item, dict):
+                    continue
+                t_rng = str(item.get('time') or f'0:0{idx-1}-0:0{idx}').strip()
+                t_cam = str(item.get('camera') or '').strip()
+                t_sub = str(item.get('subject') or '').strip()
+                t_act = str(item.get('action') or '').strip()
+                t_dlg = str(item.get('dialogue') or '').strip()
+                t_sfx = str(item.get('sfx') or '').strip()
+                core_bits = [x for x in (t_cam, t_sub, t_act) if x]
+                if t_dlg:
+                    core_bits.append(f'Dialogue: {_quote(t_dlg)}' if lang == 'en' else f'台词：{_quote(t_dlg)}')
+                if t_sfx:
+                    core_bits.append(f'Audio: {t_sfx}' if lang == 'en' else f'音效：{t_sfx}')
+                sep = ', ' if lang == 'en' else '，'
+                blocks.append(f'[{t_rng}] {sep.join(core_bits)}')
+            joiner = ' Hard cut. ' if lang == 'en' else ' 硬切。'
+            tail_parts = [x for x in (env, style_clause) if x]
+            if on_screen_text:
+                tail_parts.append(f'On-screen text: "{on_screen_text}"' if lang == 'en' else f'画面文字："{on_screen_text}"')
+            prompt = joiner.join(blocks)
+            if tail_parts:
+                prompt = f'{prompt}. ' + ('. '.join(tail_parts) if lang == 'en' else '。'.join(tail_parts))
+            return prompt, ''
+        prose = []
+        if subj_action:
+            prose.append(subj_action)
+        if env:
+            prose.append(env)
+        cam_take = (
+            f'{camera_clause}, one continuous unbroken take (no cuts)'
+            if (lang == 'en' and single_shot)
+            else (f'{camera_clause}，单镜头一镜到底持续拍摄（无切镜）' if single_shot else camera_clause)
+        )
+        prose.append(cam_take)
+        if style_clause:
+            prose.append(style_clause)
+        audio_bits = []
+        if dialogue:
+            audio_bits.append(f'Dialogue: {_quote(dialogue)}' if lang == 'en' else f'台词：{_quote(dialogue)}')
+        if sfx:
+            audio_bits.append(sfx)
+        if ambient:
+            audio_bits.append(ambient)
+        if audio_bits:
+            if not dialogue:
+                audio_bits.append('pure diegetic sound' if lang == 'en' else '纯同期环境音，无背景配乐')
+            prose.append((f'Audio: {", ".join(audio_bits)}' if lang == 'en' else f'声音：{"，".join(audio_bits)}'))
+        else:
+            prose.append(
+                'Audio: pure diegetic room tone only (no dialogue or BGM)'
+                if lang == 'en'
+                else '声音：纯环境同期底噪，无对白、无背景配乐'
+            )
+        if on_screen_text:
+            prose.append(f'On-screen text: "{on_screen_text}"' if lang == 'en' else f'画面文字："{on_screen_text}"')
+        prompt = ('. '.join(prose) + '.' if lang == 'en' else '。'.join(prose) + '。')
+        return prompt, ''
+
     if model == 'seedance':
+        if edit_instruction:
+            if lang == 'en':
+                prompt = f'Preserve untouched frames, identity, and lighting; delta edit: {edit_instruction}.'
+            else:
+                prompt = f'保持主体身份、光影与未改帧一致，局部精准修改：{edit_instruction}。'
+            return prompt, ('subtitles, text overlay, background music' if lang == 'en' else '字幕，花字，背景音乐')
+        if shots_timeline:
+            ref_head = ''
+            if refs_list:
+                ref_tags = ', '.join(f'@Image{i}' for i in range(1, len(refs_list) + 1)) if lang == 'en' else '、'.join(f'@图片{i}' for i in range(1, len(refs_list) + 1))
+                ref_head = (f'References: {ref_tags} (one dedicated role per asset). ' if lang == 'en' else f'参考映射：{ref_tags}（单素材单职责）。')
+            seg_lines = []
+            for idx, item in enumerate(shots_timeline, 1):
+                if not isinstance(item, dict):
+                    continue
+                t_rng = str(item.get('time') or f'{(idx-1)*3}-{idx*3}s').strip()
+                t_cam = str(item.get('camera') or '').strip()
+                t_sub = str(item.get('subject') or '').strip()
+                t_act = str(item.get('action') or '').strip()
+                t_dlg = str(item.get('dialogue') or '').strip()
+                t_sfx = str(item.get('sfx') or '').strip()
+                bits = [x for x in (t_cam, t_sub, t_act) if x]
+                if t_dlg:
+                    bits.append(f'{{Dialogue: {_quote(t_dlg)}}}' if lang == 'en' else f'{{对白：{_quote(t_dlg)}}}')
+                if t_sfx:
+                    bits.append(f'<SFX: {t_sfx}>' if lang == 'en' else f'<音效：{t_sfx}>')
+                seg_lines.append(f'{t_rng}: ' + (', '.join(bits) if lang == 'en' else '，'.join(bits)))
+            footer = (
+                f'Style & lighting: {style_clause or "coherent lighting and texture"}. Keep lighting and identity consistent across cuts; (no BGM, clean text-free frame).'
+                if lang == 'en'
+                else f'光影质感：{style_clause or "主光方向明确且跨切一致"}。保持光影与身份统一；（无背景配乐，无字幕）。'
+            )
+            prompt = ref_head + ' '.join(seg_lines) + ' ' + footer
+            return prompt, ('subtitles, text overlay, background music' if lang == 'en' else '字幕，花字，背景音乐')
         end_st = str(spec.get('end_state') or '').strip()
-        audio_line = '；'.join(x for x in (dialogue, sfx, ambient) if x) or ('同期物理拟音与环境底噪，无背景配乐' if lang == 'zh' else 'diegetic SFX and room tone, no background music')
+        audio_parts = []
+        if dialogue:
+            audio_parts.append(f'{{Dialogue: {_quote(dialogue)}}}' if lang == 'en' else f'{{对白：{_quote(dialogue)}}}')
+        if sfx:
+            audio_parts.append(f'<SFX: {sfx}>' if lang == 'en' else f'<音效：{sfx}>')
+        if ambient:
+            audio_parts.append(ambient)
+        audio_parts.append('(no BGM, clean text-free frame)' if lang == 'en' else '(无背景配乐，无字幕)')
+        audio_line = (' ' if lang == 'en' else '；').join(audio_parts)
         if lang == 'en':
             items = [
                 f'Initial state: {subject or "anchored starting posture"}.',
@@ -1026,7 +1171,64 @@ def _format_for_model(spec, camera_clause, style_clause, *, lang, medium):
         return prompt, neg
 
     if model == 'kling':
-        segs = [x for x in (subj_action, env, style_clause, camera_clause) if x]
+        if submodel == 'kling_motion' or char_orient in ('video', 'image'):
+            eff_orient = char_orient or 'video'
+            if eff_orient == 'video':
+                segs = [x for x in (subject, env, style_clause) if x]
+                orient_note = (
+                    'character pose, motion, and camera mirror the driving video'
+                    if lang == 'en'
+                    else '角色动作、朝向与运镜严格镜像驱动视频'
+                )
+                segs.append(orient_note)
+            else:
+                segs = [x for x in (camera_clause, subject, env, style_clause) if x]
+                orient_note = (
+                    'character orientation anchored to input image, pair with static-camera driving video'
+                    if lang == 'en'
+                    else '角色基础朝向锚定参考图，请配固定机位驱动视频'
+                )
+                segs.append(orient_note)
+            if sfx or ambient:
+                segs.append(' / '.join(x for x in (sfx, ambient) if x))
+            prompt = (', '.join(segs) if lang == 'en' else '，'.join(segs))
+            neg = 'subtitles, camera shake, extra limbs' if lang == 'en' else '字幕，多余肢体，画面撕裂'
+            return prompt, neg
+        if shots_timeline:
+            el_head = ''
+            if refs_list:
+                el_tags = ', '.join(f'@Element{i}' for i in range(1, len(refs_list) + 1))
+                el_head = (f'Elements: {el_tags}. ' if lang == 'en' else f'主体锚定：{el_tags}。')
+            shot_parts = []
+            for idx, item in enumerate(shots_timeline, 1):
+                if not isinstance(item, dict):
+                    continue
+                t_rng = str(item.get('time') or f'{(idx-1)*3}-{idx*3}s').strip()
+                t_cam = str(item.get('camera') or '').strip()
+                t_sub = str(item.get('subject') or '').strip()
+                t_act = str(item.get('action') or '').strip()
+                t_dlg = str(item.get('dialogue') or '').strip()
+                bits = [x for x in (t_cam, t_sub, t_act) if x]
+                if t_dlg:
+                    bits.append(f'Dialogue: {_quote(t_dlg)}' if lang == 'en' else f'台词：{_quote(t_dlg)}')
+                if lang == 'en':
+                    shot_parts.append(f'Shot {idx} ({t_rng}): ' + ', '.join(bits))
+                else:
+                    shot_parts.append(f'第{idx}个镜头 [{t_rng}]：' + '，'.join(bits))
+            joiner = '. Hard cut. ' if lang == 'en' else '。硬切转场。'
+            tail = (
+                f'Style: {style_clause or "coherent lighting"}. Keep consistent identity across cuts.'
+                if lang == 'en'
+                else f'画风与光影：{style_clause or "光影一致"}。跨切镜保持角色外貌服装统一。'
+            )
+            prompt = el_head + joiner.join(shot_parts) + '. ' + tail
+            neg = 'subtitles, camera shake, extra limbs' if lang == 'en' else '字幕，多余肢体，画面撕裂'
+            return prompt, neg
+        segs = [x for x in (camera_clause, subj_action, env, style_clause) if x]
+        if dialogue:
+            segs.append(f'Dialogue: {_quote(dialogue)}' if lang == 'en' else f'台词：{_quote(dialogue)}')
+        if sfx:
+            segs.append(f'SFX: {sfx}' if lang == 'en' else f'音效：{sfx}')
         prompt = (', '.join(segs) if lang == 'en' else '，'.join(segs))
         neg = 'subtitles, camera shake, extra limbs' if lang == 'en' else '字幕，多余肢体，画面撕裂'
         return prompt, neg
@@ -1068,10 +1270,50 @@ def _format_for_model(spec, camera_clause, style_clause, *, lang, medium):
                 '35mm 电影风格主干' if medium == 'live_action'
                 else ('风格化 3D 动画电影质感' if medium == '3d_animation' else '2D 剧场版动画画风主干')
             )
-        segs = [backbone, subj_action, env, camera_clause, style_clause]
-        prompt = (', '.join(x for x in segs if x) if lang == 'en' else '，'.join(x for x in segs if x))
-        neg = 'subtitles, cropped forehead, watermark' if lang == 'en' else '字幕，裁切额头，水印'
-        return prompt, neg
+        parts = [backbone]
+        if refs_list:
+            ref_tags = ', '.join(f'@figure{i}' for i in range(1, len(refs_list) + 1)) if lang == 'en' else '、'.join(f'@图{i}' for i in range(1, len(refs_list) + 1))
+            parts.append(
+                f'References: retain identity and outfit from {ref_tags} only'
+                if lang == 'en'
+                else f'参考清单：仅保留 {ref_tags} 主体身份与服装细节'
+            )
+        if shots_timeline:
+            for idx, item in enumerate(shots_timeline, 1):
+                if not isinstance(item, dict):
+                    continue
+                t_rng = str(item.get('time') or f'00:0{(idx-1)*5}–00:{idx*5:02d}').strip()
+                t_cam = str(item.get('camera') or '').strip()
+                t_sub = str(item.get('subject') or '').strip()
+                t_act = str(item.get('action') or '').strip()
+                t_dlg = str(item.get('dialogue') or '').strip()
+                t_sfx = str(item.get('sfx') or '').strip()
+                bits = [x for x in (t_cam, t_sub, t_act) if x]
+                if t_dlg:
+                    bits.append(f'Dialogue: {_quote(t_dlg)}' if lang == 'en' else f'台词：{_quote(t_dlg, cjk_brackets=True)}')
+                if t_sfx:
+                    bits.append(f'SFX: {t_sfx}' if lang == 'en' else f'环境音：{t_sfx}')
+                sep = ', ' if lang == 'en' else '，'
+                parts.append(f'[{t_rng}] {sep.join(bits)}')
+            if style_clause:
+                parts.append(style_clause)
+        else:
+            take_prefix = 'Continuous single take' if lang == 'en' else '一镜到底连续拍摄'
+            body = ', '.join(x for x in (subj_action, env, camera_clause, style_clause) if x) if lang == 'en' else '，'.join(x for x in (subj_action, env, camera_clause, style_clause) if x)
+            parts.append(f'{take_prefix}: {body}' if lang == 'en' else f'{take_prefix}：{body}')
+            audio_bits = []
+            if dialogue:
+                audio_bits.append(f'Dialogue: {_quote(dialogue)}' if lang == 'en' else f'台词：{_quote(dialogue, cjk_brackets=True)}')
+            if sfx:
+                audio_bits.append(sfx)
+            if ambient:
+                audio_bits.append(ambient)
+            if audio_bits:
+                parts.append((f'Audio: {", ".join(audio_bits)}' if lang == 'en' else f'声音：{"，".join(audio_bits)}'))
+        tail = 'zero background music, clean text-free frame' if lang == 'en' else '无背景音乐、无字幕'
+        parts.append(tail)
+        prompt = ('. '.join(x for x in parts if x) if lang == 'en' else '。'.join(x for x in parts if x))
+        return prompt, ''
 
     if model == 'vidu':
         audio_cue = '；'.join(x for x in (dialogue, sfx, ambient) if x)
@@ -1097,8 +1339,9 @@ def _format_for_model(spec, camera_clause, style_clause, *, lang, medium):
 
     if model == 'omnihuman':
         skin_anchor = (
-            'natural skin texture with subtle pores, organic breathing pauses' if lang == 'en'
-            else '真实自然肤质纹理，保留呼吸气口与自然微动作'
+            'natural skin texture with subtle pores, organic breathing pauses, natural talking micro-gestures'
+            if lang == 'en'
+            else '真实自然肤质纹理，保留呼吸气口与自然口播微动作'
         )
         segs = [subj_action, skin_anchor, env, camera_clause, style_clause]
         if dialogue:
@@ -1135,9 +1378,16 @@ def _format_for_model(spec, camera_clause, style_clause, *, lang, medium):
 def _normalize_shot_spec(raw):
     if not isinstance(raw, dict):
         raise ValueError('Shot spec must be a JSON object')
-    model = str(raw.get('model') or 'veo').strip().lower()
+    model_raw = str(raw.get('model') or 'veo').strip().lower()
+    submodel = str(raw.get('submodel') or '').strip().lower() or None
+    if model_raw in MODEL_ALIASES:
+        model, alias_sub = MODEL_ALIASES[model_raw]
+        if not submodel and alias_sub:
+            submodel = alias_sub
+    else:
+        model = model_raw
     if model not in SUPPORTED_MODELS:
-        raise ValueError(f'Unknown model {model!r}; choose from {", ".join(SUPPORTED_MODELS)}')
+        raise ValueError(f'Unknown model {model_raw!r}; choose from {", ".join(SUPPORTED_MODELS)}')
     medium = str(raw.get('medium') or 'live_action').strip().lower()
     if medium not in SUPPORTED_MEDIA:
         raise ValueError(f'Unknown medium {medium!r}; choose from {", ".join(SUPPORTED_MEDIA)}')
@@ -1196,6 +1446,7 @@ def _normalize_shot_spec(raw):
     return {
         **raw,
         'model': model,
+        'submodel': submodel,
         'medium': medium,
         'lang': lang,
         'camera_move': camera_move,
@@ -1221,6 +1472,13 @@ def compile_shot_prompt(spec):
     prompt_text, negative_prompt = _format_for_model(norm, camera_clause, style_clause, lang=lang, medium=medium)
 
     move_info = CINEMATIC_CAMERA_MOVES[norm['camera_move']]
+    is_delta_edit = bool(str(norm.get('edit_instruction') or '').strip())
+    char_orient_norm = str(norm.get('character_orientation') or '').strip().lower()
+    is_video_mirror_motion = (
+        model == 'kling'
+        and (norm.get('submodel') == 'kling_motion' or char_orient_norm == 'video')
+        and char_orient_norm != 'image'
+    )
     warnings = prompt_guard.lint_prompt(
         prompt_text,
         refs=norm.get('refs'),
@@ -1230,7 +1488,9 @@ def compile_shot_prompt(spec):
         duration=norm.get('duration'),
         aspect=norm.get('aspect'),
         has_initial_frame=bool(norm.get('has_initial_frame') or norm.get('start_frame_from') or norm.get('initial_frame')),
-        strict_camera=True,
+        has_end_frame=bool(norm.get('has_end_frame') or norm.get('end_frame') or norm.get('end_frame_from')),
+        submodel=norm.get('submodel'),
+        strict_camera=not (is_delta_edit or is_video_mirror_motion),
     )
     errors = []
 
@@ -1332,14 +1592,17 @@ def cmd_route(args):
 def cmd_compile(args):
     defaults = {
         k: getattr(args, k)
-        for k in ('model', 'medium', 'lang', 'scale', 'lens', 'camera_move', 'speed', 'phase',
+        for k in ('model', 'submodel', 'medium', 'lang', 'scale', 'lens', 'camera_move', 'speed', 'phase',
                   'trigger', 'end_state', 'subject', 'action', 'environment', 'lighting',
                   'film_stock', 'dialogue', 'sfx', 'ambient', 'duration', 'aspect',
-                  'camera_side', 'flow_direction', 'style_notes')
+                  'camera_side', 'flow_direction', 'style_notes', 'edit_instruction',
+                  'on_screen_text', 'character_orientation')
         if getattr(args, k, None) is not None
     }
     if getattr(args, 'has_initial_frame', False):
         defaults['has_initial_frame'] = True
+    if getattr(args, 'has_end_frame', False):
+        defaults['has_end_frame'] = True
     if getattr(args, 'ref', None):
         defaults['refs'] = list(args.ref)
 
@@ -1376,6 +1639,8 @@ def cmd_lint(args):
             duration=getattr(args, 'duration', None),
             aspect=getattr(args, 'aspect', None),
             has_initial_frame=bool(getattr(args, 'has_initial_frame', False)),
+            has_end_frame=bool(getattr(args, 'has_end_frame', False)),
+            submodel=getattr(args, 'submodel', None),
             strict_camera=bool(getattr(args, 'strict_camera', False)),
             strict_richness=strict_richness,
         )
@@ -1430,7 +1695,8 @@ def main():
     p_route.add_argument('--shot-role', choices=SHOT_ROLES)
 
     p_cmp = sub.add_parser('compile', help='Compile a single shot or storyboard shots.json into model-native prompts')
-    p_cmp.add_argument('--model', choices=SUPPORTED_MODELS, default='veo')
+    p_cmp.add_argument('--model', choices=SUPPORTED_MODELS + tuple(MODEL_ALIASES), default='veo')
+    p_cmp.add_argument('--submodel', help='Optional variant hint (e.g. kling_o3, kling_motion, kling_40, kling_45)')
     p_cmp.add_argument('--medium', choices=SUPPORTED_MEDIA, default='live_action')
     p_cmp.add_argument('--lang', choices=('zh', 'en'), default='zh')
     p_cmp.add_argument('--scale', choices=tuple(SHOT_SCALES))
@@ -1451,6 +1717,10 @@ def main():
     p_cmp.add_argument('--duration', type=float)
     p_cmp.add_argument('--aspect')
     p_cmp.add_argument('--has-initial-frame', action='store_true')
+    p_cmp.add_argument('--has-end-frame', action='store_true')
+    p_cmp.add_argument('--edit-instruction', help='Delta edit instruction (Omni/Seedance surgical video edit)')
+    p_cmp.add_argument('--on-screen-text', help='Quoted on-screen text (Omni 1.2 Flash)')
+    p_cmp.add_argument('--character-orientation', choices=('video', 'image'), help='Kling Motion Control orientation')
     p_cmp.add_argument('--ref', action='append', default=[])
     p_cmp.add_argument('--camera-side')
     p_cmp.add_argument('--flow-direction')
@@ -1463,11 +1733,13 @@ def main():
 
     p_lint = sub.add_parser('lint', help='Lint prompt hygiene, camera conflicts, medium leakage, model rules, and storyboard blocking')
     p_lint.add_argument('--prompt')
-    p_lint.add_argument('--model', choices=SUPPORTED_MODELS)
+    p_lint.add_argument('--model', choices=SUPPORTED_MODELS + tuple(MODEL_ALIASES))
+    p_lint.add_argument('--submodel', help='Optional variant hint (e.g. kling_o3, kling_motion, kling_40, kling_45)')
     p_lint.add_argument('--medium', choices=SUPPORTED_MEDIA)
     p_lint.add_argument('--duration', type=float)
     p_lint.add_argument('--aspect')
     p_lint.add_argument('--has-initial-frame', action='store_true')
+    p_lint.add_argument('--has-end-frame', action='store_true')
     p_lint.add_argument('--is-video', action='store_true')
     p_lint.add_argument('--strict-camera', action='store_true')
     p_lint.add_argument('--strict-richness', action='store_true', help='Warn when a video prompt lacks 6-dimension director detail')

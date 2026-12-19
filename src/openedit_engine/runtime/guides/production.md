@@ -12,7 +12,7 @@
 
 ### 第 0 阶段：LibTV 免费策划、独立改编与定调
 
-1. **创意前置全流程默认过 LibTV 0 积分 Skill → 本地二次纯净（第 3 阶段后期不绕 LibTV）**：**独立判断，不可照搬**剧本，先出《视听二次加工》明确动作替台词与留白。已接 `LibTV` MCP 做从零制片/写生镜 Prompt 时，第 0 阶段策划（**LibTV 免费策划 `autoGenerate: false`、0 积分**）、第 1 阶段资产微控、第 2 阶段分镜与生视频 Prompt **默认先调垂类 Skill（`<=1250` 字分段取回）**抽齐 6 维导演血肉，再回到本地做 [三步二次纯净与防干瘪门禁](../references/prompt-compilation-craft.md) 并过 `openedit prompt-craft lint --is-video --strict-camera --strict-richness`（0 告警）；未接 LibTV、纯实拍粗剪或仅微调 1–2 处时可跳过 LibTV，但仍须补齐 6 维并通过 `--strict-richness`。
+1. **自研原生主稿为主 × 已接 LibTV 默认必走一遍 0 积分 Skill 融合（第 3 阶段后期不绕 LibTV）**：**独立判断，不可照搬**剧本，先出《视听二次加工》明确动作替台词与留白。写生镜 Prompt 时**先由 Agent 按目标模型原生语法独立起草 6 维导演主稿（不光靠 LibTV）**；已接 `LibTV` MCP 时（除纯实拍粗剪或微调 1–2 处外），第 0 阶段策划（**LibTV 免费策划 `autoGenerate: false`、0 积分**）、第 1 阶段资产微控、第 2 阶段分镜**默认必走一遍对应垂类 Skill（不用白不用，`<=1250` 字分段取回）抽微控细节与自研主稿双线融合**，经 [三步清洗与防干瘪门禁](../references/prompt-compilation-craft.md) 过 `openedit prompt-craft lint --model <目标模型> --is-video --strict-camera --strict-richness`（0 告警）。
 2. **拉片定调**：`openedit reference --detector pyscenedetect` 读 `editing_rhythm`（`ASL`、`pacing_quarters_cpm`、`dominant_palette_hex`），结合 [产品宣传片](../references/product-promo.md) / [企业宣传片](../references/corporate-promo.md) / [短剧](../references/short-drama.md) / [剧本](../references/screenwriting-craft.md) / [分镜](../references/storyboard-blocking-camera.md)（案例见 [商业案例](../references/cases/commercial-cases.md)）定调。
 3. **先定音再定画**：优先 `openedit music-gen`（MIT `ACE-Step 1.5`）+ `music-gen score` 贴 `emotion_curve` 定 BPM 与留白，辅以 `stock` 拟音与 `music-structure`。
 
@@ -22,7 +22,7 @@
 #### 通用 `ego` 网页 AI 接管协议（即梦 / 可灵 / 海螺 / Vidu / Runway / Flow / 自定义站点）
 
 1. **入口发现顺序**：① 对话已说明登录某站点的先查 `ego-browser tab list` 附着；② 否则读 `config.env` 中 `OPENEDIT_EGO_AI_SITE`；③ 均未指定走默认 Flow / `LibTV`。
-2. **实时 `snapshot` + 先抽词纯净再填表**：严禁写死易失效 DOM 脚本；填表前先过 `LibTV` 0 积分抽词 + 本地纯净 + `openedit prompt-craft lint --is-video --strict-camera --strict-richness` 零告警再提交；登录/扫码/付费交 `handOff()` 由用户点完。
+2. **实时 `snapshot` + 原生主稿融合清洗后再填表**：严禁写死易失效 DOM 脚本；填表前先按目标站模型家族**自研原生主稿**，已接 `LibTV` 时默认走一遍 0 积分 Skill 融合微控细节并本地清洗，过 `openedit prompt-craft lint --model <目标模型> --is-video --strict-camera --strict-richness` 零告警再提交；登录/扫码/付费交 `handOff()` 由用户点完。
 3. **回流统一进轨**：下载片统一经 `openedit normalize-media` 转为 30fps `yuv420p` CFR 并核关键帧再编排。
 
 0. **先路由范式再出图**：调 [AIGC 工作流](../references/aigc-production-workflows.md) 与 `openedit prompt-craft route --genre <片型>`：

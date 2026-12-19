@@ -40,6 +40,7 @@ let userToggledJobLog = false;
 let cancellingJob = false;
 let lastDoneMarkers = 0;
 let pollTimer: number | null = null;
+let authWatchTimer: number | null = null;
 
 function syncInitialTab() {
   if (!userPickedTab && state && !state.core?.ready) {
@@ -96,11 +97,55 @@ function applyContextTheme(ctx: ReturnType<typeof app.getHostContext>) {
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 }
 
+function stopAuthWatch() {
+  if (authWatchTimer !== null) {
+    window.clearTimeout(authWatchTimer);
+    authWatchTimer = null;
+  }
+}
+
 function stopPoll() {
   if (pollTimer !== null) {
     window.clearTimeout(pollTimer);
     pollTimer = null;
   }
+  stopAuthWatch();
+}
+
+function startAuthWatch(provider: LoginProvider) {
+  stopAuthWatch();
+  const watchStart = Date.now() / 1000 - 2;
+  let attempts = 0;
+  const tick = async () => {
+    attempts += 1;
+    if (attempts > 48) {
+      stopAuthWatch();
+      return;
+    }
+    try {
+      await refreshState({ force: true });
+      const auth = state?.auth_login;
+      if (auth && auth.provider === provider && (auth.started_at || 0) >= watchStart) {
+        if (auth.state === 'succeeded') {
+          stopAuthWatch();
+          notice = auth.message || `${provider === 'colab' ? 'Google Colab' : 'LibTV MCP'} 授权成功，正在同步最新状态...`;
+          draw();
+          void refreshAccounts(provider === 'colab' ? 'colab' : 'libtv');
+          return;
+        }
+        if (auth.state === 'failed') {
+          stopAuthWatch();
+          notice = auth.message || `授权失败：${auth.error || '未知错误'}`;
+          draw();
+          return;
+        }
+      }
+    } catch {
+      // retry next tick
+    }
+    authWatchTimer = window.setTimeout(() => void tick(), 2500);
+  };
+  authWatchTimer = window.setTimeout(() => void tick(), 2500);
 }
 
 function combineJobLogs(stderr: string, stdout: string, fallback = ''): string {
@@ -746,21 +791,60 @@ function openExternal(url: string) {
 }
 
 async function openInEgo(url: string) {
-  openExternal(url);
-  notice = `已尝试打开 ${url}；请在 ego lite 中打开并登录，登录完告诉 Agent“已登录，接管即可”。`;
+  notice = '';
   draw();
+  try {
+    const res = await app.callServerTool({ name: 'wb_open_ego', arguments: { url } });
+    const data = parseResultPayload(res);
+    if (typeof data?.message === 'string' && data.message.trim()) {
+      notice = data.message.trim();
+      draw();
+    }
+    if (!data || data.status === 'failed' || data.status === 'rejected') {
+      openExternal(url);
+    }
+  } catch {
+    openExternal(url);
+    notice = `已尝试打开 ${url}；请在 ego lite 中打开并登录，登录完告诉 Agent“已登录，接管即可”。`;
+    draw();
+  }
 }
 
 async function launchLogin(provider: LoginProvider, fallbackUrl: string) {
-  const hints: Record<LoginProvider, string> = {
-    colab: '已在浏览器打开 Google Colab，完成登录后可点击「刷新余额」（本机 CLI 首次授权可在终端运行 colab usage）。',
-    gflow: '已尝试打开 Google Flow（推荐在 ego lite 浏览器打开 https://flow.google.com/ 并登录，或运行 ego-browser import --browser chrome 一键导入 Chrome 登录态）。',
-    'gflow-cli': '如需绑定本机 gflow CLI 查多账号积分，请在终端运行 gflow auth login --browser chrome，完成后点击「刷新积分」。',
-    libtv: '已在浏览器打开 LibTV 官网，请登录账号（如未完成 Antigravity MCP OAuth 授权，在对话触发一次 LibTV 工具即可弹出授权）。',
-  };
-  openExternal(fallbackUrl);
-  notice = hints[provider] || '';
+  notice = '';
   draw();
+  try {
+    const res = await app.callServerTool({ name: 'wb_login', arguments: { provider } });
+    const data = parseResultPayload(res);
+    if (typeof data?.message === 'string' && data.message.trim()) {
+      notice = data.message.trim();
+      draw();
+    }
+    const method = typeof data?.method === 'string' ? data.method : '';
+    const status = typeof data?.status === 'string' ? data.status : '';
+    if ((method === 'oauth_browser' || method === 'mcp_oauth') && status === 'launched') {
+      startAuthWatch(provider);
+      return;
+    }
+    if (status === 'needs_install' || method === 'mcp_oauth' || method === 'oauth_browser') {
+      return;
+    }
+    if (!data || status === 'failed' || status === 'rejected') {
+      openExternal(fallbackUrl);
+    }
+  } catch {
+    const hints: Record<LoginProvider, string> = {
+      colab: '未检测到后台授权接口，请重开面板或先更新工作台后点击「登录」。',
+      gflow: '已尝试打开 Google Flow 登录页（推荐在 ego lite 中登录 flow.google.com）。',
+      'gflow-cli': '如需绑定本机 gflow CLI 查多账号积分，请在终端运行 gflow auth login --browser chrome。',
+      libtv: '未检测到后台 MCP 授权接口，请重开面板后点击「登录」以弹出 LibTV MCP OAuth 页面。',
+    };
+    if (provider === 'gflow') {
+      openExternal(fallbackUrl);
+    }
+    notice = hints[provider] || '';
+    draw();
+  }
 }
 
 const bridge: WorkbenchHostBridge = {

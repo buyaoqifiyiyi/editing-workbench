@@ -69,6 +69,7 @@ let userToggledJobLog = false;
 let cancellingJob = false;
 let lastDoneMarkers = 0;
 let pollTimer: number | null = null;
+let authWatchTimer: number | null = null;
 
 function syncInitialTab() {
   if (!userPickedTab && state && !state.core?.ready) {
@@ -78,11 +79,55 @@ function syncInitialTab() {
 
 syncInitialTab();
 
+function stopAuthWatch() {
+  if (authWatchTimer !== null) {
+    window.clearTimeout(authWatchTimer);
+    authWatchTimer = null;
+  }
+}
+
 function stopPoll() {
   if (pollTimer !== null) {
     window.clearTimeout(pollTimer);
     pollTimer = null;
   }
+  stopAuthWatch();
+}
+
+function startAuthWatch(provider: LoginProvider) {
+  stopAuthWatch();
+  const watchStart = Date.now() / 1000 - 2;
+  let attempts = 0;
+  const tick = async () => {
+    attempts += 1;
+    if (attempts > 48) {
+      stopAuthWatch();
+      return;
+    }
+    try {
+      await refreshState({ force: true });
+      const auth = state?.auth_login;
+      if (auth && auth.provider === provider && (auth.started_at || 0) >= watchStart) {
+        if (auth.state === 'succeeded') {
+          stopAuthWatch();
+          notice = auth.message || `${provider === 'colab' ? 'Google Colab' : 'LibTV MCP'} 授权成功，正在同步最新状态...`;
+          draw();
+          void refreshAccounts(provider === 'colab' ? 'colab' : 'libtv');
+          return;
+        }
+        if (auth.state === 'failed') {
+          stopAuthWatch();
+          notice = auth.message || `授权失败：${auth.error || '未知错误'}`;
+          draw();
+          return;
+        }
+      }
+    } catch {
+      // retry next tick
+    }
+    authWatchTimer = window.setTimeout(() => void tick(), 2500);
+  };
+  authWatchTimer = window.setTimeout(() => void tick(), 2500);
 }
 
 function combineJobLogs(stderr: string, stdout: string, fallback = ''): string {
@@ -743,11 +788,25 @@ async function launchLogin(provider: LoginProvider, fallbackUrl: string) {
       notice = data.message.trim();
       draw();
     }
-    if (data?.status === 'failed' || data?.status === 'rejected') {
+    const method = typeof data?.method === 'string' ? data.method : '';
+    const status = typeof data?.status === 'string' ? data.status : '';
+    if ((method === 'oauth_browser' || method === 'mcp_oauth') && status === 'launched') {
+      startAuthWatch(provider);
+      return;
+    }
+    if (status === 'needs_install' || method === 'mcp_oauth' || method === 'oauth_browser') {
+      return;
+    }
+    if (status === 'failed' || status === 'rejected') {
       openExternal(fallbackUrl);
     }
   } catch {
-    openExternal(fallbackUrl);
+    if (provider === 'gflow') {
+      openExternal(fallbackUrl);
+    } else {
+      notice = '拉起授权页失败，请确认后台 Sidecar 正常后重试。';
+      draw();
+    }
   }
 }
 

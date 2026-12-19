@@ -345,7 +345,7 @@ app.api('/api/auth/login', async (data) => {
     return { status: 'rejected', error: 'Invalid login provider' };
   }
   try {
-    return await runExtensionsCli(['login', '--provider', provider], 15000);
+    return await runExtensionsCli(['login', '--provider', provider], 20000);
   } catch (err) {
     return { status: 'failed', error: err instanceof Error ? err.message : String(err) };
   }
