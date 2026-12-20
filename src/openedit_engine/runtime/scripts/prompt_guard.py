@@ -3,6 +3,8 @@
 import re
 
 WORKFLOW_MODES = ('motion_first', 'hybrid_precision', 'continuity_first', 'performance_driven')
+REFERENCE_STRATEGIES = ('asset_modular', 'keyframe_anchored', 'pure_t2v')
+ASSET_REF_ROLES = ('character_view', 'environment_plate', 'prop_ref', 'keyframe', 'style_ref')
 GENRE_TO_WORKFLOW_MODE = {
     'beauty_cosmetics': 'motion_first',
     'food_beverage': 'motion_first',
@@ -186,13 +188,54 @@ _ANY_CAMERA_ANCHOR_RE = re.compile(
 VIDEO_MODEL_IDS = frozenset({
     'veo', 'veo-lite', 'veo3', 'veo31',
     'omni', 'omni-1.2', 'omni-1.2-flash', 'omni_1_2_flash',
-    'seedance', 'seedance-2.6', 'seedance26',
+    'seedance', 'seedance-2.5', 'seedance25', 'seedance-2.6', 'seedance26',
     'sora',
     'kling', 'kling-o3', 'kling-v3-omni', 'kling-v4', 'kling-v4-5', 'kling-motion', 'kling-v3-motion-control',
     'wan', 'runway', 'hailuo',
     'happywan', 'happywan-prime',
     'vidu', 'luma', 'pixverse', 'omnihuman',
 })
+
+_CAMERA_GEAR_NOUN_RE = re.compile(
+    r'(三脚架|滑轨|稳定器|摇臂架|摄影机架|\btripod\b|\bgimbal\b|\bslider\s+rail\b|\bcamera\s+rig\b|\bdolly\s+track\b)',
+    re.IGNORECASE,
+)
+_BTS_CONTEXT_RE = re.compile(
+    r'(片场|幕后|拍摄花絮|摄影棚花絮|道具.*三脚架|behind[\s-]?the[\s-]?scenes|\bcamera\s+crew\b|\bfilm\s+set\b)',
+    re.IGNORECASE,
+)
+_TURNAROUND_SHEET_RE = re.compile(
+    r'(turnaround|char_?sheet|model_?sheet|contact_?sheet|signoff_|multi_?view|three_?view|三视图|九宫格|拼版|拼图)',
+    re.IGNORECASE,
+)
+_STORYBOARD_GRID_ONLY_RE = re.compile(
+    r'(九宫格|四宫格|六宫格|十二宫格|contact_?sheet|storyboard_?grid|grid_?board)',
+    re.IGNORECASE,
+)
+_MULTIVIEW_SHEET_CAPABLE_PREFIXES = ('seedance', 'happywan', 'magi', 'star-video')
+_KEYFRAME_REF_RE = re.compile(
+    r'(?:^|[/\\])(?:look_|keyframe|kf_|storyboard_|scene_char|still_)',
+    re.IGNORECASE,
+)
+_CHAR_PORTRAIT_REF_RE = re.compile(
+    r'(?:^|[/\\])(?:ref_(?!env|empty|scene|bg|loc|plate|prop|item|obj|dv|cam|bottle|product|pack)|cast_|char_(?!sheet)|portrait_|headshot_)',
+    re.IGNORECASE,
+)
+_STUDIO_FLAT_REF_RE = re.compile(
+    r'(?:studio_?ref|ref_[^/\\]*(?:front|side|3q|back|turnaround))',
+    re.IGNORECASE,
+)
+_DRAMATIC_LIGHT_CUE_RE = re.compile(
+    r'(逆光|背光|backlight|rim[\s-]?light|blue[\s-]?hour|蓝调|low[\s-]?key|暗调|chiaroscuro|'
+    r'neon|霓虹|破晓|暮色|kodak[\s_]?2383|cinestill|vision3[\s_]?500t|side[\s-]?backlight|侧逆)',
+    re.IGNORECASE,
+)
+_ENV_LIGHT_INHERIT_RE = re.compile(
+    r'(受环境|环境光照明|环境主光|自然融入环境|舍弃[^，。；,.]{0,8}(?:平光|棚拍)|丢弃[^，。；,.]{0,8}(?:平光|棚拍)|'
+    r'inherit[^.,;\n]{0,24}environment|environmental\s+(?:light|illuminat)|discard[^.,;\n]{0,18}(?:studio|flat)|'
+    r'drop[^.,;\n]{0,18}(?:studio|flat)|lit\s+by\s+the\s+(?:scene|environment))',
+    re.IGNORECASE,
+)
 _RICH_CAMERA_RE = re.compile(
     r'(' + _ANY_CAMERA_ANCHOR_RE.pattern + r'|\b(?:1[4-9]|[2-9]\d|1\d\d|200)mm\b|'
     r'景别|机位|近景|中景|中近景|全景|大全景|特写|大特写|俯角|仰角|平视|'
@@ -246,7 +289,26 @@ _2D_MEDIUM_HINT_RE = re.compile(
 )
 _2D_OPTICAL_LEAK_RE = re.compile(
     r'(\b(?:1[4-9]|[2-9]\d|1\d\d|200)mm\b|shallow depth of field|\bbokeh\b|film grain|\bsteadicam\b|'
-    r'\bgimbal\b|\banamorphic\b|subsurface scattering|浅景深|胶片颗粒|稳定器|摇臂|轨道车|次表面散射)',
+    r'\bgimbal\b|\banamorphic\b|subsurface scattering|white\s*mist|(?:black\s*)?pro-?mist|glimmerglass|'
+    r'veiling\s*glare|diffusion\s*filter|浅景深|胶片颗粒|稳定器|摇臂|轨道车|次表面散射|白柔|黑柔|柔光镜)',
+    re.IGNORECASE,
+)
+_FLAT_STUDIO_LIGHT_RE = re.compile(
+    r'(plain seamless(?: matte)? light-?gray(?: plaster)? wall|even flat lighting|flat daylight|studio softbox|'
+    r'low-contrast.*even daylight|影棚平光|均匀平光|浅灰素墙)',
+    re.IGNORECASE,
+)
+_DRAMATIC_CINEMA_LIGHT_RE = re.compile(
+    r'(\bchiaroscuro\b|4:1\s*(?:cinema\s*)?contrast|\bsilhouette\b|35mm\s+cinema|strong\s+(?:side-?)?backlight|'
+    r'强明暗对照|剪影|强逆光)',
+    re.IGNORECASE,
+)
+_HEAVY_WESTERN_CONTRAST_RE = re.compile(
+    r'(crushed black shadows?|heavy teal[- ]and[- ]orange|pitch[- ]black crushed|死黑泥潭|重橘青)',
+    re.IGNORECASE,
+)
+_AIRY_JP_ETERNA_RE = re.compile(
+    r'(fujifilm\s+eterna|eterna\s+250d|white\s*mist|pro\s*400h|日系清透|空气感.*白柔|白柔.*空气感)',
     re.IGNORECASE,
 )
 _3D_MEDIUM_HINT_RE = re.compile(
@@ -378,8 +440,789 @@ def lint_vague_buzzwords(prompt):
     return []
 
 
+def lint_camera_gear_leakage(prompt, *, is_video=False, model=None):
+    """Warn when physical camera-rig nouns appear in video prompts (generators literally draw tripods/rigs)."""
+    text = str(prompt or '').strip()
+    norm_model = str(model or '').strip().lower()
+    if not text or not (is_video or norm_model in VIDEO_MODEL_IDS):
+        return []
+    if _CAMERA_GEAR_NOUN_RE.search(text) and not _BTS_CONTEXT_RE.search(text):
+        return [(
+            'Camera-gear noun leakage warning: avoid physical rig nouns (三脚架/tripod/gimbal/滑轨) in video prompts '
+            'because models literally render tripods/rigs inside the frame; describe optical camera behavior instead '
+            '(固定机位/平稳前推/locked-off static frame).'
+        )]
+    return []
+
+
+_POV_RECORDING_RE = re.compile(
+    r'(自拍视角|自拍近景|DV\s*自拍|摄影机视角|摄像机视角|主观镜头|主观手持|取景器视角|第一人称拍摄|'
+    r'\bselfie\s+pov\b|\bcamcorder\s+pov\b|\bfirst[- ]person\s+pov\b)',
+    re.IGNORECASE,
+)
+_CAMCORDER_IN_FRAME_RE = re.compile(
+    r'(手持[^\n，。]{0,12}(?:MiniDV|DV|摄影机|摄像机)|'
+    r'桌上[^\n，。]{0,12}(?:MiniDV|DV|摄影机|摄像机)|'
+    r'手握[^\n，。]{0,12}(?:MiniDV|DV|摄影机|摄像机)|'
+    r'(?:MiniDV|DV|摄影机|摄像机)[^\n，。]{0,14}(?:摆在|放在|桌上|机身质感|对准自己|朝向自己)|'
+    r'\bholding\b[^,\n.]{0,16}\bcamcorder\b|\bcamcorder\s+on\s+(?:the\s+)?desk\b)',
+    re.IGNORECASE,
+)
+_MIRROR_REFLECTION_RE = re.compile(r'(镜中|镜子|倒影|反光|\bmirror\b|\breflection\b)', re.IGNORECASE)
+
+_DRAMATIC_EVENT_RE = re.compile(
+    r'(争吵|冲突|崩溃|跪|退婚|嫁衣|战甲|车祸|急诊|病床|诊断|吞药|吃药|药瓶|遗物|遗书|'
+    r'血|泪|哭|死亡|去世|葬礼|灵堂|告别|透明|消失|破碎|碎裂|拦截|危机|逃|追|发现|震惊|'
+    r'倒计时|未接来电|对峙|反目|逼迫|质问|证物袋|求救|刺|斩|摔碎|撕毁|'
+    r'\bcollapse\b|\bcrisis\b|\bhospital\b|\bfuneral\b|\bblood\b|\bbetrayal\b|\bconflict\b|'
+    r'\baccident\b|\bcrash\b|\bcountdown\b|\bdisappear\b|\bvanish\b|\bthreat\b|\bconfront\b|'
+    r'\bultimatum\b|\bverdict\b|\bgrief\b|\btear\b|\btears\b)',
+    re.IGNORECASE,
+)
+_AMBIENT_MOOD_RE = re.compile(
+    r'(空景|空镜|风景|海面|飘落|斜影|静止|余晖|晚风|微风|霓虹空镜|静物|'
+    r'\bambient\b|\bempty\b|\bscenery\b|\blandscape\b)',
+    re.IGNORECASE,
+)
+_INTERPERSONAL_ACTION_RE = re.compile(
+    r'(递|抢|推|拉|抱|扶|按|撕|打|跑|摔|挡|躲|吻|刺|斩|拨打|冲|握住|攥紧|举起|放下|掀|'
+    r'\bhandoff\b|\bgrab\b|\bpush\b|\bembrace\b|\btear\b|\bsmash\b|\brun\b|\bslap\b|\bblock\b)',
+    re.IGNORECASE,
+)
+_PROP_OPEN_DESTROY_RE = re.compile(
+    r'(撕开塑封|拆封|拆开|打碎|摔碎|撕碎|烧毁|折断|扯断|剪断|'
+    r'\btear(?:s|ing)?\b[^,\n.]{0,16}\bcellophane\b|\bunwrapped\b|\bshattered\b|\bburned\b|\bbroken\b)',
+    re.IGNORECASE,
+)
+_PROP_INTACT_SEALED_RE = re.compile(
+    r'(未拆封|裹[^\n，。]{0,8}塑封|密封塑封|完好无损|完整未开|'
+    r'\bsealed\s+in\s+cellophane\b|\bunopened\b|\bintact\b)',
+    re.IGNORECASE,
+)
+_PROP_NOUN_RE = re.compile(r'(塑封|磁带|盒|信|玉|杯|瓶|手机|\btape\b|\bletter\b|\bjade\b|\bphone\b)', re.IGNORECASE)
+_COLD_TONE_RE = re.compile(r'(冷|蓝|青|暗|夜|雨|雪|灰|\bcold\b|\bblue\b|\bdark\b|\bnight\b|\brain\b|\bsnow\b)', re.IGNORECASE)
+_WARM_TONE_RE = re.compile(r'(暖|金|琥珀|黄昏|阳光|烛|红|樱|\bwarm\b|\bgold\b|\bamber\b|\bsunset\b|\bsunlit\b|\bcandle\b|\bcrimson\b)', re.IGNORECASE)
+_DIALOGUE_CUE_RE = re.compile(
+    r'(\{[^}\n]{1,120}\}|「[^」\n]{1,120}」|“[^”\n]{1,120}”|'
+    r'台词|旁白|对白|轻声|低声|说出|哽咽|唤道|问道|\bdialogue\b|\bvo\b)',
+    re.IGNORECASE,
+)
+
+# Data-backed viral discipline regexes (calibrated from 22 LibTV canvases / 896 video prompts)
+_VIRAL_NO_BGM_RE = re.compile(
+    r'(无背景音乐|无\s*bgm|不要背景音乐|禁止背景音乐|纯现场环境音|纯环境音|同期声|'
+    r'no\s+background\s+music|no\s+bgm|\bdiegetic\b)',
+    re.IGNORECASE,
+)
+_VIRAL_MV_INTENT_RE = re.compile(r'(\bmv\b|音乐视频|歌曲|唱歌|演唱|music\s+video)', re.IGNORECASE)
+_VIRAL_NO_SUBTITLE_RE = re.compile(
+    r'(无字幕|洁净无字|无文字|无水印|不要字幕|clean\s+frame|no\s+subtitles?|\btextless\b)',
+    re.IGNORECASE,
+)
+_VIRAL_ANTI_GLOSS_RE = re.compile(
+    r'(手持|微晃|呼吸感|纪实|实拍|前景遮挡|自然光|非对称|高感|胶片|ARRI|Alexa|35mm|50mm|'
+    r'\bPOV\b|第一视角|handheld|naturalistic|documentary|foreground\s+framing|raw\s+live[- ]?action)',
+    re.IGNORECASE,
+)
+_OPENING_BLACK_CARD_RE = re.compile(
+    r'(黑屏|黑场|全黑|淡入|片名卡|字幕卡|black\s+screen|black\s+card|fade\s+from\s+black|title\s+card)',
+    re.IGNORECASE,
+)
+_TITLE_OVER_MOTION_RE = re.compile(r'(片名叠在动态|压在画面|片名浮在|叠在动态画面)', re.IGNORECASE)
+_MID_BLACK_RESET_RE = re.compile(r'(黑场|黑屏转场|淡出黑屏|black\s+card|fade\s+to\s+black)', re.IGNORECASE)
+_CONCRETE_NUM_ANCHOR_RE = re.compile(
+    r'(\d+\s*(?:天|日|宿|夜|小时|时辰|分钟|秒|个月|月|年|岁|载|万|千|百|公斤|克|斤|块|元|文|两|只|条|张|盒|卷|次|%)|'
+    r'[一二三四五六七八九十百千万]+[天日宿夜月年岁载块元两文克斤只张盒卷])',
+)
+_CONCRETE_PROP_ANCHOR_RE = re.compile(
+    r'(死亡证明|红章|血指印|典契|退婚书|遗书|账本|倒计时|地契|粮票|病历|诊断书|契书|证物袋|录音笔|合同|通缉令|官印)',
+)
+
+
+def lint_viral_video_discipline(prompt, *, is_video=False, model=None, medium=None, on_screen_text=None):
+    """Enforce empirical 22-canvas LibTV prompt hygiene: clean audio (no BGM), textless frame, and live anti-AI-gloss texture."""
+    text = str(prompt or '').strip()
+    norm_model = str(model or '').strip().lower()
+    if not text or not (is_video or norm_model in VIDEO_MODEL_IDS):
+        return []
+    warnings = []
+    if not _VIRAL_NO_BGM_RE.search(text) and not _VIRAL_MV_INTENT_RE.search(text):
+        warnings.append(
+            'Viral clean-audio discipline: lock diegetic sound only so BGM stays decoupled for post-mix '
+            '(add affirmative phrasing such as "纯现场环境音（无背景音乐）").'
+        )
+    if not str(on_screen_text or '').strip() and not _VIRAL_NO_SUBTITLE_RE.search(text):
+        warnings.append(
+            'Viral clean-frame discipline: prevent burned-in subtitles/watermarks with affirmative wording '
+            '(add "洁净无字无字幕画面").'
+        )
+    norm_med = str(medium or '').strip().lower()
+    if norm_med in ('', 'live_action') and not _VIRAL_ANTI_GLOSS_RE.search(text):
+        warnings.append(
+            'Viral anti-AI-gloss discipline: add organic live-action camera/texture cues '
+            '(e.g. "轻微手持呼吸感、前景遮挡、自然光实拍质感、35mm/50mm") to avoid glossy staged AI framing.'
+        )
+    return warnings
+
+
+def lint_pov_camera_paradox(prompt, *, is_video=False, model=None):
+    """Warn when a first-person recording/selfie POV shot places the recording camcorder visible inside the frame."""
+    text = str(prompt or '').strip()
+    norm_model = str(model or '').strip().lower()
+    if not text or not (is_video or norm_model in VIDEO_MODEL_IDS):
+        return []
+    if _POV_RECORDING_RE.search(text) and _CAMCORDER_IN_FRAME_RE.search(text) and not _MIRROR_REFLECTION_RE.search(text):
+        return [(
+            'POV camera paradox: shot declares first-person recording/selfie POV while also placing the recording '
+            'camcorder visible inside the frame (without mirror framing); keep the camera off-screen or switch to '
+            'third-person framing.'
+        )]
+    return []
+
+
+_VIDEO_GRAIN_BAKE_RE = re.compile(
+    r'(胶片颗粒|银盐颗粒|细密颗粒|电影颗粒|\bfilm\s+grain\b|\bheavy\s+grain\b|\bsilver[- ]halide\s+grain\b)',
+    re.IGNORECASE,
+)
+_GRAIN_NEGATION_RE = re.compile(
+    r'(?:无|不要|不加|零|去掉|不含|去除|避免|禁)\s*(?:任何)?\s*(?:胶片颗粒|银盐颗粒|细密颗粒|电影颗粒|\bgrain\b)|'
+    r'\b(?:no|zero|without|avoid)\s+(?:film\s+|heavy\s+)?grain\b',
+    re.IGNORECASE,
+)
+_VINTAGE_ANALOG_RE = re.compile(r'(MiniDV|3CCD|Ilford|HP5|VHS|Super\s*8|16mm\s+vintage|home[- ]video)', re.IGNORECASE)
+
+
+def lint_video_grain_bake(prompt, *, is_video=False, model=None):
+    """Warn when a video prompt asks the generator to bake film grain into compressed 720p/1080p video."""
+    text = str(prompt or '').strip()
+    norm_model = str(model or '').strip().lower()
+    if not text or not (is_video or norm_model in VIDEO_MODEL_IDS):
+        return []
+    if _VIDEO_GRAIN_BAKE_RE.search(text) and not _GRAIN_NEGATION_RE.search(text) and not _VINTAGE_ANALOG_RE.search(text):
+        return [(
+            'Video grain bake warning: avoid baking film grain inside 720p/1080p AI video generation (causes muddy '
+            'compression softness); request sharp clean texture ("画面锐利清晰、无胶片颗粒") and add optical grain '
+            '+ denoise/upscale in post.'
+        )]
+    return []
+
+
+def audit_storyboard_narrative(shots, *, genre=None, max_hook_window_sec=20.0, strict_contrast=False, viral_gate=False):
+    """Advisory storyboard self-check for opening clarity, passive-scenery density, prop monotonicity, tonal variety, and viral retention gates."""
+    warnings = []
+    shot_list = [s for s in (shots or []) if isinstance(s, dict)]
+    if not shot_list:
+        return {'status': 'passed', 'warnings': [], 'metrics': {'total_shots': 0}}
+
+    def _is_flashback(shot):
+        return bool(shot.get('flashback')) or str(shot.get('timeline') or '').strip().lower() in ('past', 'flashback', 'memory')
+
+    def _has_dialogue(shot, blob):
+        return (
+            bool(str(shot.get('dialogue') or '').strip())
+            or bool(str(shot.get('vo') or '').strip())
+            or bool(_DIALOGUE_CUE_RE.search(blob))
+        )
+
+    # 1. Opening clarity (action, dialogue, or conflict cue — no mandatory spoiler)
+    hook_shots = []
+    acc_sec = 0.0
+    has_durs = any(isinstance(s.get('duration'), (int, float)) and not isinstance(s.get('duration'), bool) and s['duration'] > 0 for s in shot_list)
+    if has_durs:
+        for s in shot_list:
+            d = float(s.get('duration') or 0.0)
+            hook_shots.append(s)
+            acc_sec += d
+            if acc_sec >= float(max_hook_window_sec):
+                break
+    else:
+        hook_shots = shot_list[:2]
+
+    has_opening_hook = False
+    for s in hook_shots:
+        blob = f"{s.get('act', '')} {s.get('narrative_beat', '')} {s.get('prompt', '')}"
+        if (
+            bool(str(s.get('dramatic_event') or '').strip())
+            or bool(_DRAMATIC_EVENT_RE.search(blob))
+            or bool(_INTERPERSONAL_ACTION_RE.search(blob))
+            or _has_dialogue(s, blob)
+        ):
+            has_opening_hook = True
+            break
+    if len(shot_list) >= 3 and not has_opening_hook:
+        warnings.append(
+            f'Opening clarity note: first {max_hook_window_sec:g}s reads as purely passive scenery without action, '
+            'dialogue, or conflict cue; consider anchoring character intent or dramatic context earlier (advisory only).'
+        )
+
+    # 2. Passive-scenery density (dialogue/VO/action all count as active storytelling)
+    ambient_ids = []
+    for i, s in enumerate(shot_list):
+        blob = f"{s.get('act', '')} {s.get('narrative_beat', '')} {s.get('prompt', '')}"
+        has_event = bool(str(s.get('dramatic_event') or '').strip()) or bool(_DRAMATIC_EVENT_RE.search(blob))
+        has_action = bool(_INTERPERSONAL_ACTION_RE.search(blob)) or _has_dialogue(s, blob)
+        if _AMBIENT_MOOD_RE.search(blob) and not has_event and not has_action:
+            ambient_ids.append(str(s.get('id') or f'shot[{i}]'))
+    ambient_ratio = len(ambient_ids) / len(shot_list)
+    if len(shot_list) >= 4 and ambient_ratio >= 0.50:
+        pct = int(round(ambient_ratio * 100))
+        warnings.append(
+            f'Passive-scenery density note: {len(ambient_ids)}/{len(shot_list)} shots ({pct}%) read as passive '
+            f'scenery without visible action, dialogue, or conflict cue ({", ".join(ambient_ids[:5])}); verify each '
+            'empty shot earns its pacing or carries audio-visual intent (advisory only).'
+        )
+
+    # 3. Prop state monotonicity across chronological non-flashback shots
+    opened_events = []
+    prop_violations = []
+    for i, s in enumerate(shot_list):
+        if _is_flashback(s):
+            continue
+        sid = str(s.get('id') or f'shot[{i}]')
+        blob = str(s.get('prompt') or '')
+        p_ids = {str(p).strip().lower() for p in (s.get('prop_ids') or []) if str(p).strip()}
+        nouns = {m.group(0).lower() for m in _PROP_NOUN_RE.finditer(blob)}
+        if _PROP_INTACT_SEALED_RE.search(blob):
+            for prev_sid, prev_pids, prev_nouns in opened_events:
+                if (p_ids and prev_pids and (p_ids & prev_pids)) or (nouns and prev_nouns and (nouns & prev_nouns)):
+                    shared = sorted((p_ids & prev_pids) or (nouns & prev_nouns))
+                    warnings.append(
+                        f'Prop state monotonicity warning: {sid} depicts an intact/sealed state ({", ".join(shared)}) '
+                        f'after {prev_sid} already opened or destroyed it; mark flashback=true or keep prop state consistent.'
+                    )
+                    prop_violations.append((prev_sid, sid, shared))
+                    break
+        if _PROP_OPEN_DESTROY_RE.search(blob):
+            opened_events.append((sid, p_ids, nouns))
+
+    # 4. Tonal variety (allows gradual lighting progression without forced cold/warm ping-pong)
+    contrast_genres = {'short_drama', 'micro_film', 'brand_film', 'narrative', 'ai_comic_drama', 'explainer_mv_trailer'}
+    norm_genre = str(genre or '').strip().lower()
+    has_cold = False
+    has_warm = False
+    distinct_lightings = set()
+    has_tonal_arc = False
+    for s in shot_list:
+        lt = str(s.get('lighting') or '').strip().lower()
+        if lt:
+            distinct_lightings.add(lt)
+        if str(s.get('tonal_arc') or '').strip():
+            has_tonal_arc = True
+        blob = f"{s.get('lighting', '')} {s.get('prompt', '')}"
+        if _COLD_TONE_RE.search(blob):
+            has_cold = True
+        if _WARM_TONE_RE.search(blob):
+            has_warm = True
+    has_tonal_progression = (has_cold and has_warm) or (
+        not strict_contrast and (len(distinct_lightings) >= 2 or has_tonal_arc)
+    )
+    if len(shot_list) >= 5 and (not norm_genre or norm_genre in contrast_genres) and not has_tonal_progression:
+        warnings.append(
+            'Tonal variety note: storyboard stays on a single lighting pole across >=5 shots with no lighting '
+            'preset progression; confirm the flat palette is an intentional mood choice rather than accidental '
+            'monotony (advisory only).'
+        )
+
+    # 5. Empirical viral retention metrics (always computed; warnings gated behind viral_gate=True)
+    def _shot_blob(s):
+        return f"{s.get('act', '')} {s.get('narrative_beat', '')} {s.get('title', '')} {s.get('prompt', '')}"
+
+    def _shot_is_hook(s, blob):
+        return (
+            bool(str(s.get('dramatic_event') or '').strip())
+            or bool(_DRAMATIC_EVENT_RE.search(blob))
+            or bool(_INTERPERSONAL_ACTION_RE.search(blob))
+            or _has_dialogue(s, blob)
+        )
+
+    s0 = shot_list[0]
+    s0_blob = _shot_blob(s0)
+    starts_black_card_risk = bool(_OPENING_BLACK_CARD_RE.search(s0_blob) and not _TITLE_OVER_MOTION_RE.search(s0_blob))
+    mid_black_card_shots = []
+    for i, s in enumerate(shot_list):
+        if 0 < i < len(shot_list) - 1 and _MID_BLACK_RESET_RE.search(_shot_blob(s)):
+            mid_black_card_shots.append(str(s.get('id') or f'shot[{i}]'))
+
+    timed_durs = [
+        float(s['duration'])
+        for s in shot_list
+        if isinstance(s.get('duration'), (int, float)) and not isinstance(s.get('duration'), bool) and float(s['duration']) > 0
+    ]
+    shot_duration_asl = None
+    shot_duration_cv = None
+    if timed_durs:
+        mean_d = sum(timed_durs) / len(timed_durs)
+        var_d = sum((d - mean_d) ** 2 for d in timed_durs) / len(timed_durs)
+        shot_duration_asl = round(mean_d, 3)
+        shot_duration_cv = round((var_d ** 0.5) / mean_d, 3) if mean_d > 1e-6 else 0.0
+
+    first_dialogue_sec = None
+    acc_t = 0.0
+    for s in shot_list:
+        if _has_dialogue(s, _shot_blob(s)):
+            first_dialogue_sec = round(acc_t, 2)
+            break
+        d = s.get('duration')
+        if isinstance(d, (int, float)) and not isinstance(d, bool) and float(d) > 0:
+            acc_t += float(d)
+
+    anchor_matches = set()
+    for s in shot_list:
+        b = f"{_shot_blob(s)} {s.get('dialogue', '')} {s.get('vo', '')}"
+        for m in _CONCRETE_NUM_ANCHOR_RE.findall(b):
+            anchor_matches.add(m)
+        for m in _CONCRETE_PROP_ANCHOR_RE.findall(b):
+            anchor_matches.add(m)
+    concrete_anchor_count = len(anchor_matches)
+
+    if viral_gate:
+        if starts_black_card_risk:
+            warnings.append(
+                'Viral opening black-card warning: shot 0 opens on a black/fade-in/title card (0.0% of LibTV 30w+ hits open black); '
+                'start directly on live dramatic motion and float the title over action.'
+            )
+        if mid_black_card_shots:
+            warnings.append(
+                f'Viral mid-film black-reset warning: internal black-card transitions detected in {", ".join(mid_black_card_shots[:5])}; '
+                'cut directly on action/sound bridges instead of resetting emotional tension to black.'
+            )
+        s0_dur = float(s0.get('duration') or 0.0) if isinstance(s0.get('duration'), (int, float)) and not isinstance(s0.get('duration'), bool) else 0.0
+        if s0_dur > 4.0 and not _MULTI_SHOT_MARKER_RE.search(s0_blob) and not s0.get('pov_continuous'):
+            warnings.append(
+                f'Viral opening hook pacing warning: shot 0 lasts {s0_dur:g}s (>4.0s) without internal multi-shot timestamps '
+                'or pov_continuous=true; tighten opening cut <=4.0s.'
+            )
+        early_hook = False
+        early_t = 0.0
+        for s in shot_list:
+            if _shot_is_hook(s, _shot_blob(s)):
+                early_hook = True
+                break
+            d = float(s.get('duration') or 0.0) if isinstance(s.get('duration'), (int, float)) and not isinstance(s.get('duration'), bool) else 0.0
+            early_t += d
+            if early_t >= 5.0:
+                break
+        if not early_hook:
+            warnings.append(
+                'Viral opening hook pacing warning: no conflict, dialogue, or physical action hook appears within the first 5.0s.'
+            )
+        if (first_dialogue_sec is None or first_dialogue_sec > 5.0) and not s0.get('visual_cold_open'):
+            warnings.append(
+                f'Viral opening hook pacing warning: first dialogue/VO arrives at {first_dialogue_sec}s (>5.0s) without visual_cold_open=true; '
+                'front-load an opening line within 0–5s (LibTV 30w+ median: 0.19s).'
+            )
+        if len(timed_durs) >= 4 and shot_duration_cv is not None:
+            multi_cnt = sum(1 for s in shot_list if _MULTI_SHOT_MARKER_RE.search(_shot_blob(s)))
+            if shot_duration_cv < 0.35 or (shot_duration_asl is not None and shot_duration_asl > 6.0 and multi_cnt < (len(shot_list) / 2.0)):
+                warnings.append(
+                    f'Viral rhythm monotony warning: storyboard ASL={shot_duration_asl}s, CV={shot_duration_cv} '
+                    '(aim for varied durations CV>=0.35 in board / >=0.72 in final cut and ASL<=6.0s unless multi-shot timestamps split each clip).'
+                )
+        if len(shot_list) >= 4 and concrete_anchor_count == 0:
+            warnings.append(
+                'Viral concrete-anchor warning: zero specific numeric, deadline, or documentary prop anchors found across >=4 shots; '
+                'ground abstract emotion in concrete stakes (e.g. "四个月阳寿", "三百二十块", "血指印典契").'
+            )
+
+    return {
+        'status': 'attention' if warnings else 'passed',
+        'warnings': warnings,
+        'metrics': {
+            'total_shots': len(shot_list),
+            'hook_window_sec': round(acc_sec, 2) if has_durs else None,
+            'has_opening_hook': has_opening_hook,
+            'ambient_shots': len(ambient_ids),
+            'ambient_ratio': round(ambient_ratio, 3),
+            'prop_violations': len(prop_violations),
+            'has_cold_tone': has_cold,
+            'has_warm_tone': has_warm,
+            'distinct_lightings': len(distinct_lightings),
+            'has_tonal_progression': has_tonal_progression,
+            'starts_black_card_risk': starts_black_card_risk,
+            'mid_black_card_shots': mid_black_card_shots,
+            'shot_duration_asl': shot_duration_asl,
+            'shot_duration_cv': shot_duration_cv,
+            'first_dialogue_sec': first_dialogue_sec,
+            'concrete_anchor_count': concrete_anchor_count,
+        },
+    }
+
+
+# --- Three-brain pre-production triad gate (Screenwriter x Director x Editor paper-edit) ---
+_SCALE_ALIAS_MAP = {
+    'ecu': 'ecu', 'extreme_closeup': 'ecu', 'extreme_close_up': 'ecu',
+    'cu': 'cu', 'closeup': 'cu', 'close_up': 'cu',
+    'mcu': 'mcu', 'medium_closeup': 'mcu', 'medium_close_up': 'mcu',
+    'ms': 'ms', 'medium': 'ms', 'medium_shot': 'ms',
+    'mls': 'mls', 'medium_long': 'mls', 'medium_long_shot': 'mls',
+    'ws': 'ws', 'wide': 'ws', 'wide_shot': 'ws', 'ls': 'ws', 'long': 'ws', 'long_shot': 'ws',
+    'ews': 'ews', 'extreme_wide': 'ews', 'extreme_wide_shot': 'ews',
+}
+_SCALE_INFER_PATTERNS = (
+    ('ecu', re.compile(r'(大特写|极端特写|\bextreme\s+close[- ]?up\b|\becu\b)', re.I)),
+    ('cu', re.compile(r'(特写|\bclose[- ]?up\b|\bcu\b)', re.I)),
+    ('mcu', re.compile(r'(中近景|近景|\bmedium\s+close[- ]?up\b|\bmcu\b)', re.I)),
+    ('ms', re.compile(r'(中景|\bmedium\s+shot\b|\bms\b)', re.I)),
+    ('mls', re.compile(r'(中远景|中全景|\bmedium\s+long\b|\bmls\b)', re.I)),
+    ('ews', re.compile(r'(大远景|大全景|\bextreme\s+wide\b|\bews\b)', re.I)),
+    ('ws', re.compile(r'(全景|远景|\bwide\s+shot\b|\blong\s+shot\b)', re.I)),
+)
+_BRIDGE_CUE_RE = re.compile(
+    r'(J-?cut|L-?cut|声音先入|声桥|动作匹配|图形匹配|匹配切|遮挡转场|硬切转场|音桥|无缝衔接|match\s+cut|sound\s+bridge)',
+    re.I,
+)
+_DELIBERATE_CUT_RE = re.compile(r'(match_?cut|jump_?cut|montage|匹配切|跳切|蒙太奇)', re.I)
+_BREATH_SILENCE_RE = re.compile(r'(静默|留白|停顿|真空|呼吸|silence|valley|breathe|hold)', re.I)
+_AUDIO_BRIDGE_TEXT_RE = re.compile(r'(J-?cut|L-?cut|声音先入|声桥|音桥|跨切)', re.I)
+
+
+def _extract_shot_scale(shot):
+    raw_scale = str(shot.get('scale') or '').strip().lower()
+    if raw_scale:
+        if raw_scale in _SCALE_ALIAS_MAP:
+            return _SCALE_ALIAS_MAP[raw_scale]
+        return raw_scale
+    blob = f"{shot.get('shot_size', '')} {shot.get('prompt', '')}"
+    for code, rx in _SCALE_INFER_PATTERNS:
+        if rx.search(blob):
+            return code
+    return None
+
+
+def _is_valid_pos_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and float(v) > 0
+
+
+def audit_triad_storyboard(shots, *, genre=None, workflow_mode=None, viral_gate=False):
+    """Run pre-shoot Screenwriter + Director + Editor (paper-edit) triad audit on storyboard shots."""
+    shot_list = [s for s in (shots or []) if isinstance(s, dict)]
+    if not shot_list:
+        empty_sec = {'status': 'passed', 'warnings': []}
+        return {
+            'status': 'passed',
+            'warnings': [],
+            'screenwriter': empty_sec,
+            'director': empty_sec,
+            'editor_paper_edit': empty_sec,
+            'metrics': {
+                'total_shots': 0,
+                'total_planned_sec': 0.0,
+                'paper_asl': None,
+                'paper_cv': None,
+                'cuts_first_10s': 0,
+                'state_change_ratio': 0.0,
+                'distinct_scales': 0,
+                'connected_cuts': 0,
+                'total_cuts': 0,
+            },
+        }
+
+    # --- 1. Screenwriter Brain ---
+    narr = audit_storyboard_narrative(shot_list, genre=genre, viral_gate=viral_gate)
+    sw_warnings = [f'[Screenwriter] {w}' for w in narr['warnings']]
+
+    change_count = 0
+    emotion_vals = []
+    dialogue_shot_count = 0
+    for i, s in enumerate(shot_list):
+        sid = str(s.get('id') or f'shot[{i}]')
+        dlg = f"{s.get('dialogue', '')} {s.get('vo', '')}".strip()
+        blob = f"{s.get('act', '')} {s.get('narrative_beat', '')} {s.get('prompt', '')}"
+        has_dlg = bool(dlg) or bool(_DIALOGUE_CUE_RE.search(blob))
+        if has_dlg:
+            dialogue_shot_count += 1
+        has_explicit_change = any(
+            bool(str(s.get(k) or '').strip())
+            for k in ('beat_change', 'state_after', 'delete_loss', 'dramatic_event', 'narrative_beat')
+        )
+        has_action_change = bool(_INTERPERSONAL_ACTION_RE.search(blob)) or bool(_DRAMATIC_EVENT_RE.search(blob))
+        if has_explicit_change or has_action_change or has_dlg:
+            change_count += 1
+
+        ev = s.get('emotion_level')
+        if isinstance(ev, (int, float)) and not isinstance(ev, bool):
+            emotion_vals.append(float(ev))
+
+        dur = float(s['duration']) if _is_valid_pos_num(s.get('duration')) else 0.0
+        if dlg and 0.0 < dur <= 30.0:
+            cjk = len(re.findall(r'[\u4e00-\u9fff]', dlg))
+            en_words = len(re.findall(r'[A-Za-z]+', dlg))
+            est_sec = cjk / 4.2 + en_words / 2.6
+            if est_sec > dur * 1.15 and est_sec >= 2.0:
+                sw_warnings.append(
+                    f'[Screenwriter] Dialogue-budget overflow warning ({sid}): estimated speech {est_sec:.1f}s '
+                    f'exceeds shot duration {dur:g}s (>115%); trim lines or extend duration.'
+                )
+
+    state_change_ratio = round(change_count / len(shot_list), 3)
+    if len(shot_list) >= 4 and state_change_ratio < 0.50:
+        sw_warnings.append(
+            f'[Screenwriter] Flat narrative-ledger warning: only {change_count}/{len(shot_list)} shots '
+            f'({int(round(state_change_ratio * 100))}%) declare beat_change/state_after/delete_loss or visible action/dialogue.'
+        )
+    if len(emotion_vals) >= 4:
+        max_ev = max(emotion_vals)
+        span_ev = max_ev - min(emotion_vals)
+        if (max_ev > 1.0 and span_ev < 2.0) or (max_ev <= 1.0 and span_ev < 0.2):
+            sw_warnings.append(
+                f'[Screenwriter] Flat emotion-curve warning: emotion_level span is only {span_ev:.2f} '
+                f'across {len(emotion_vals)} shots; add tension/valley contrast before shooting.'
+            )
+
+    # --- 2. Director Brain ---
+    dir_warnings = []
+    scales = [_extract_shot_scale(s) for s in shot_list]
+    run_scale = None
+    run_ids = []
+
+    def _flush_run():
+        if run_scale is not None and len(run_ids) >= 3:
+            dir_warnings.append(
+                f'[Director] Shot-scale monotony warning ({", ".join(run_ids)}): >=3 consecutive shots '
+                f'locked on "{run_scale}"; vary shot size (CU/MS/WS/OTS) to avoid static talking-head monotony.'
+            )
+
+    for i, s in enumerate(shot_list):
+        sid = str(s.get('id') or f'shot[{i}]')
+        if s.get('montage') or s.get('pov_continuous'):
+            _flush_run()
+            run_scale = None
+            run_ids = []
+            continue
+        sc = scales[i]
+        if sc is not None and sc == run_scale:
+            run_ids.append(sid)
+        else:
+            _flush_run()
+            run_scale = sc
+            run_ids = [sid] if sc is not None else []
+    _flush_run()
+
+    for i in range(1, len(shot_list)):
+        prev_s, cur_s = shot_list[i - 1], shot_list[i]
+        prev_scene = str(prev_s.get('scene_id') or '').strip()
+        cur_scene = str(cur_s.get('scene_id') or '').strip()
+        if not prev_scene or prev_scene != cur_scene:
+            continue
+        if scales[i - 1] is None or scales[i - 1] != scales[i]:
+            continue
+        prev_ang = str(prev_s.get('camera_angle') or prev_s.get('camera_axis') or '').strip().lower()
+        cur_ang = str(cur_s.get('camera_angle') or cur_s.get('camera_axis') or '').strip().lower()
+        prev_mov = str(prev_s.get('camera_move') or '').strip().lower()
+        cur_mov = str(cur_s.get('camera_move') or '').strip().lower()
+        intent_blob = (
+            f"{cur_s.get('cut_motivation', '')} {cur_s.get('entry_bridge', '')} "
+            f"{prev_s.get('cut_motivation', '')} {prev_s.get('entry_bridge', '')}"
+        )
+        if prev_ang == cur_ang and prev_mov == cur_mov and not _DELIBERATE_CUT_RE.search(intent_blob):
+            prev_id = str(prev_s.get('id') or f'shot[{i - 1}]')
+            cur_id = str(cur_s.get('id') or f'shot[{i}]')
+            dir_warnings.append(
+                f'[Director] 30-degree jump-cut warning ({prev_id} -> {cur_id}): adjacent same-scene shots share '
+                f'scale "{scales[i]}" without angle/axis/move change or deliberate match/jump motivation.'
+            )
+
+    non_none_scales = [sc for sc in scales if sc is not None]
+    distinct_scales = len(set(non_none_scales))
+    if len(shot_list) >= 5 and len(non_none_scales) >= 4 and distinct_scales <= 1:
+        dir_warnings.append(
+            f'[Director] Visual-variety warning: all {len(non_none_scales)} labeled shots stay on one scale '
+            f'("{non_none_scales[0]}"); diversify framing before generating video.'
+        )
+
+    # --- 3. Editor Paper-Edit Brain ---
+    ed_warnings = []
+    timed_durs = [float(s['duration']) for s in shot_list if _is_valid_pos_num(s.get('duration'))]
+    total_planned_sec = round(sum(timed_durs), 2) if timed_durs else 0.0
+    paper_asl = None
+    paper_cv = None
+    if timed_durs:
+        mean_d = sum(timed_durs) / len(timed_durs)
+        var_d = sum((d - mean_d) ** 2 for d in timed_durs) / len(timed_durs)
+        paper_asl = round(mean_d, 3)
+        paper_cv = round((var_d ** 0.5) / mean_d, 3) if mean_d > 1e-6 else 0.0
+
+    cuts_first_10s = 0
+    acc_t = 0.0
+    for i in range(len(shot_list) - 1):
+        d = float(shot_list[i]['duration']) if _is_valid_pos_num(shot_list[i].get('duration')) else 0.0
+        acc_t += d
+        if 0.0 < acc_t < 10.0:
+            cuts_first_10s += 1
+
+    multi_cnt = sum(1 for s in shot_list if _MULTI_SHOT_MARKER_RE.search(str(s.get('prompt') or '')))
+    if len(timed_durs) >= 4 and paper_cv is not None and paper_cv < 0.25 and multi_cnt < (len(shot_list) / 2.0):
+        ed_warnings.append(
+            f'[Editor] Paper-edit rhythm monotony warning: planned ASL={paper_asl}s, CV={paper_cv} (<0.25); '
+            'mix quick impact cuts with sustained holds before generating video.'
+        )
+
+    total_cuts = max(0, len(shot_list) - 1)
+    connected_cuts = 0
+    for i in range(1, len(shot_list)):
+        prev_s, cur_s = shot_list[i - 1], shot_list[i]
+        has_link = any(
+            bool(str(cur_s.get(k) or '').strip())
+            for k in ('cut_motivation', 'entry_bridge', 'audio_bridge', 'transition_in')
+        ) or any(
+            bool(str(prev_s.get(k) or '').strip())
+            for k in ('transition_out', 'exit_trigger')
+        ) or bool(_BRIDGE_CUE_RE.search(f"{prev_s.get('prompt', '')} {cur_s.get('prompt', '')}"))
+        if has_link:
+            connected_cuts += 1
+
+    if len(shot_list) >= 4 and connected_cuts == 0:
+        ed_warnings.append(
+            f'[Editor] Missing cut-motivation design warning: 0/{total_cuts} transitions declare '
+            'cut_motivation / entry_bridge / audio_bridge (or action/match/J-L bridge cues); design cuts before shooting.'
+        )
+
+    has_good_handles = False
+    has_audio_bridge = False
+    for i, s in enumerate(shot_list):
+        sid = str(s.get('id') or f'shot[{i}]')
+        hs = s.get('handles_sec')
+        if isinstance(hs, (int, float)) and not isinstance(hs, bool):
+            if 0.0 <= float(hs) < 0.5:
+                ed_warnings.append(
+                    f'[Editor] Insufficient trim handles warning ({sid}): handles_sec={float(hs):g}s (<0.5s); '
+                    'leave >=0.5–1.0s extra AI head/tail margin for clean trims and J/L-cut overlaps.'
+                )
+            elif float(hs) >= 0.5:
+                has_good_handles = True
+        if str(s.get('audio_bridge') or '').strip() or _AUDIO_BRIDGE_TEXT_RE.search(str(s.get('prompt') or '')):
+            has_audio_bridge = True
+
+    if len(shot_list) >= 4 and dialogue_shot_count >= 2 and not has_audio_bridge and not has_good_handles:
+        ed_warnings.append(
+            '[Editor] J/L-cut & handles advisory: dialogue storyboard has 0 shots declaring '
+            'audio_bridge (j_cut/l_cut) or handles_sec (>=0.5s); reserve trim margin for overlapping speech bridges.'
+        )
+
+    if (
+        len(timed_durs) >= 6
+        and total_planned_sec >= 25.0
+        and all(d < 2.5 for d in timed_durs)
+        and not any(_BREATH_SILENCE_RE.search(f"{s.get('beat_change', '')} {s.get('prompt', '')}") for s in shot_list)
+    ):
+        ed_warnings.append(
+            f'[Editor] Missing breathing beat warning: all {len(timed_durs)} shots across {total_planned_sec:g}s '
+            'are <2.5s with no silence/hold beat reserved; plant at least one emotional valley or pause.'
+        )
+
+    all_warnings = sw_warnings + dir_warnings + ed_warnings
+    return {
+        'status': 'attention' if all_warnings else 'passed',
+        'warnings': all_warnings,
+        'screenwriter': {'status': 'attention' if sw_warnings else 'passed', 'warnings': sw_warnings},
+        'director': {'status': 'attention' if dir_warnings else 'passed', 'warnings': dir_warnings},
+        'editor_paper_edit': {'status': 'attention' if ed_warnings else 'passed', 'warnings': ed_warnings},
+        'metrics': {
+            'total_shots': len(shot_list),
+            'total_planned_sec': total_planned_sec,
+            'paper_asl': paper_asl,
+            'paper_cv': paper_cv,
+            'cuts_first_10s': cuts_first_10s,
+            'state_change_ratio': state_change_ratio,
+            'distinct_scales': distinct_scales,
+            'connected_cuts': connected_cuts,
+            'total_cuts': total_cuts,
+        },
+    }
+
+
+def _parse_ref_entry(ref):
+    if isinstance(ref, dict):
+        return str(ref.get('path') or ref.get('file') or '').strip(), str(ref.get('role') or '').strip().lower()
+    return str(ref or '').strip(), ''
+    if isinstance(ref, dict):
+        return str(ref.get('path') or ref.get('file') or '').strip(), str(ref.get('role') or '').strip().lower()
+    return str(ref or '').strip(), ''
+
+
+def lint_reference_assets(
+    prompt,
+    refs=None,
+    *,
+    ref_strategy=None,
+    has_initial_frame=False,
+    is_video=False,
+    model=None,
+    back_to_front_reveal=False,
+):
+    """Enforce clean reference-asset routing: no composite turnarounds, no keyframe+portrait collisions, no studio-light bleed."""
+    text = str(prompt or '').strip()
+    norm_model = str(model or '').strip().lower()
+    video_mode = bool(is_video or norm_model in VIDEO_MODEL_IDS)
+    ref_list = list(refs or [])
+    if not video_mode or (not ref_list and not has_initial_frame):
+        return []
+
+    warnings = []
+    parsed = [_parse_ref_entry(r) for r in ref_list]
+    parsed = [(p, role) for p, role in parsed if p or role]
+
+    # Gate A: composite turnaround / contact sheets fed straight into video generation
+    # Model-tiered per 2026-12 340-canvas empirical study:
+    #   - Storyboard grids (九宫格/四宫格/contact_sheet) always warn (must split or isolate).
+    #   - Character multi-view sheets are accepted on Seedance/HappyWan/MAGI mixed2video ONLY with non-inheritance guard.
+    #   - Veo/Omni/Kling/I2V (keyframe_anchored or has_initial_frame) always warn and require sliced single views.
+    composite_hits = [p for p, _ in parsed if p and _TURNAROUND_SHEET_RE.search(p)]
+    if composite_hits:
+        grid_hits = [p for p in composite_hits if _STORYBOARD_GRID_ONLY_RE.search(p)]
+        char_sheet_hits = [p for p in composite_hits if not _STORYBOARD_GRID_ONLY_RE.search(p)]
+        sheet_capable = (
+            norm_model.startswith(_MULTIVIEW_SHEET_CAPABLE_PREFIXES)
+            and not has_initial_frame
+            and str(ref_strategy or '').strip().lower() != 'keyframe_anchored'
+        )
+        if grid_hits or (char_sheet_hits and not sheet_capable):
+            bad_hits = (grid_hits or char_sheet_hits)[:2]
+            warnings.append(
+                f'Composite turnaround-sheet warning ({", ".join(bad_hits)}): never feed multi-angle grids/sheets '
+                'straight into this model/mode (Veo/Omni/Kling/I2V or storyboard grids cause cloned twins or split outfits); '
+                'slice into clean single-view files (e.g. ref_char_front.png, ref_char_3q.png).'
+            )
+        elif char_sheet_hits and not _BOARD_NO_LEAK_GUARD_RE.search(text):
+            warnings.append(
+                f'Composite turnaround-sheet warning ({", ".join(char_sheet_hits[:2])}): Seedance/HappyWan mixed-reference '
+                'accepts character multi-view sheets (prefer headless full-body + HQ face layout), but you must explicitly '
+                'state that split borders, gray studio backdrop, and flat lighting are not inherited.'
+            )
+
+    # Gate B: dirty mix of character-bearing keyframe + same-character portrait ref
+    has_keyframe = bool(has_initial_frame) or any(
+        role == 'keyframe' or (not role and p and _KEYFRAME_REF_RE.search(p))
+        for p, role in parsed
+    )
+    has_char_portrait = any(
+        role == 'character_view' or (not role and p and _CHAR_PORTRAIT_REF_RE.search(p) and not _TURNAROUND_SHEET_RE.search(p))
+        for p, role in parsed
+    )
+    if has_keyframe and has_char_portrait and not back_to_front_reveal:
+        warnings.append(
+            'Reference role collision warning (keyframe + character portrait): mixing a character-bearing keyframe '
+            'with a portrait ref causes conflicting watches/outfits/poses. Choose one route: '
+            '(A) asset_modular (sliced single-view character + empty env_* plate + prop_* plate) or '
+            '(B) keyframe_anchored (single composited keyframe only; set back_to_front_reveal=true solely for back-to-front turns).'
+        )
+
+    # Gate C: neutral studio turnaround ref dropped into backlit/low-key scene without lighting-decouple instruction
+    has_studio_ref = any(
+        p and _STUDIO_FLAT_REF_RE.search(p) and 'cinema' not in p.lower()
+        for p, _ in parsed
+    )
+    if has_studio_ref and text and _DRAMATIC_LIGHT_CUE_RE.search(text) and not _ENV_LIGHT_INHERIT_RE.search(text):
+        warnings.append(
+            'Studio-flat turnaround lighting bleed warning: neutral studio ref paired with dramatic/backlit scene '
+            'without lighting handoff; explicitly instruct the model that subjects inherit environmental illumination '
+            'and shadows from the scene plate and discard flat studio reference lighting.'
+        )
+    return warnings
+
+
 def lint_camera_motion_prompt(prompt, *, model=None, is_video=False, strict_camera=False):
-    """Check multi-axis camera conflicts, high-risk AI camera tricks, and missing camera anchors."""
+    """Check multi-axis camera conflicts, high-risk AI camera tricks, rig-noun leaks, and missing camera anchors."""
     text = str(prompt or '').strip()
     if not text:
         return []
@@ -400,10 +1243,13 @@ def lint_camera_motion_prompt(prompt, *, model=None, is_video=False, strict_came
             'transitions frequently fail in pure AI generation; generate clean plates/subjects and composite via '
             'OpenEdit (matting + EffectCraft portal_mirror_composite/whip_transition, shader-fx, camera_motion, or blender/colab-3d).'
         )
+    warnings.extend(lint_camera_gear_leakage(text, is_video=video_mode, model=model))
+    warnings.extend(lint_pov_camera_paradox(text, is_video=video_mode, model=model))
+    warnings.extend(lint_video_grain_bake(text, is_video=video_mode, model=model))
     if strict_camera and video_mode and not _ANY_CAMERA_ANCHOR_RE.search(text):
         warnings.append(
             'Missing camera anchor warning: declare an explicit camera movement or fixed/static lock '
-            '(e.g. slow dolly in / static tripod hold) so the generator does not invent random drift.'
+            '(e.g. slow dolly in / locked-off static frame) so the generator does not invent random drift.'
         )
     return warnings
 
@@ -430,6 +1276,131 @@ def lint_medium_leakage(prompt, *, medium=None):
                 'to prevent stylized 3D characters from drifting into live-action skin pores.'
             )
     return warnings
+
+
+def lint_lighting_consistency(prompt, *, medium=None):
+    """Warn on live-action lighting/filter contradictions (flat studio vs dramatic cinema, heavy crushed dark vs airy Eterna)."""
+    text = str(prompt or '').strip()
+    if not text:
+        return []
+    norm_med = str(medium or '').strip().lower()
+    if norm_med and norm_med != 'live_action':
+        return []
+    warnings = []
+    if _FLAT_STUDIO_LIGHT_RE.search(text) and _DRAMATIC_CINEMA_LIGHT_RE.search(text):
+        warnings.append(
+            'Lighting contradiction warning: flat studio/gray-wall cues conflict with dramatic cinema '
+            'backlight/silhouette cues; remove flat-fill terms or keep studio turnaround refs separate from look frames.'
+        )
+    if _HEAVY_WESTERN_CONTRAST_RE.search(text) and _AIRY_JP_ETERNA_RE.search(text):
+        warnings.append(
+            'Lighting contrast contradiction warning: heavy crushed blacks / teal-orange conflict with airy '
+            'Fujifilm Eterna / White Mist lifted-shadow aesthetics; choose one coherent film stock & shadow curve.'
+        )
+    return warnings
+
+
+# --- Empirical LibTV 340-canvas / 413-reroll-diff hygiene rules (2026-12-20) ---
+_DANGLING_REF_PHRASE_RE = re.compile(
+    r'(?:(?:环境|角色|服装|动作|风格|造型|道具)?(?:严格)?参考[ \t]+(?:[，,。；;\n]|中(?:的|之))|'
+    r'(?:^|[，。；;\n]\s*)用于[^，。；;\n]{1,14}的外貌(?:[，,。；;\n]|$)|\{\{\s*\}\})',
+)
+_SLOT_INDEX_RE = re.compile(
+    r'(?:\{\{(?:Mixed|Image|Portrait|Element)\s+(\d+)\}\}|'
+    r'@(?:Image|图片|图)\s*(\d+)|'
+    r'(?<![\u4e00-\u9fffA-Za-z0-9_])(?:图片|参考图)\s*(\d+))',
+    re.IGNORECASE,
+)
+_NO_BGM_BAN_RE = re.compile(
+    r'(?:无\s*BGM|不要\s*BGM|禁\s*BGM|无背景音乐|不要背景音乐|禁止背景音乐|'
+    r'无配乐|不要配乐|纯现场音|纯同期声|no\s+bgm|no\s+background\s+music|no\s+music\b)',
+    re.IGNORECASE,
+)
+_AFFIRMATIVE_MUSIC_CUE_RE = re.compile(
+    r'(鼓点|管弦乐|弦乐渐强|民谣感|背景音乐渐强|配乐渐强|BGM\s*渐强|BGM\s*响起|配乐响起|'
+    r'music\s+swells|upbeat\s+music|orchestral\s+score|drum\s+beat\s+stops)',
+    re.IGNORECASE,
+)
+_MUSIC_NEG_PREFIX_RE = re.compile(r'(?:无|没有|不要|禁|禁止|去除|剥离|取消|非|no\s+|without\s+)\s*$', re.IGNORECASE)
+_REF_BOARD_HINT_RE = re.compile(
+    r'(九宫格|四宫格|六宫格|十二宫格|三栏|分镜网格|剪影比例|身高剪影|红线箭头|标注箭头|'
+    r'storyboard[_\-\s]*grid|grid[_\-\s]*board|height[_\-\s]*sheet|silhouette[_\-\s]*sheet|annotated)',
+    re.IGNORECASE,
+)
+_BOARD_NO_LEAK_GUARD_RE = re.compile(
+    r'(?:不继承|不出现|不保留|不要出现|严禁出现|去掉|去除|仅作参考|仅参考|只参考|reference\s+only|'
+    r'no\s+grid|no\s+border|no\s+borders|no\s+gray\s+background|no\s+split\s+screen)',
+    re.IGNORECASE,
+)
+
+
+def lint_dangling_ref_slots(prompt, refs=None):
+    """Warn on orphaned reference phrases left after deleting inputs or out-of-bounds {{Mixed N}}/@ImageN indices."""
+    text = str(prompt or '').strip()
+    if not text:
+        return []
+    warnings = []
+    dangling = _DANGLING_REF_PHRASE_RE.findall(text)
+    if dangling:
+        sample = dangling[0].strip()[:24]
+        warnings.append(
+            f'Dangling reference phrase warning ({sample!r}): prompt retains orphaned wording left after '
+            'removing or reordering attached inputs; remove dead reference clauses or reconnect the asset.'
+        )
+    ref_count = len([r for r in (refs or []) if str(r or '').strip()])
+    if ref_count > 0:
+        bad_indices = []
+        for m in _SLOT_INDEX_RE.finditer(text):
+            idx_val = int(m.group(1) or m.group(2) or m.group(3))
+            if idx_val > ref_count:
+                bad_indices.append(f'{m.group(0)}>{ref_count}')
+        if bad_indices:
+            warnings.append(
+                f'Reference slot out-of-bounds warning ({", ".join(sorted(set(bad_indices))[:4])}): '
+                f'only {ref_count} ref(s) attached; reindex placeholders to match actual input slots.'
+            )
+    return warnings
+
+
+def lint_audio_bgm_conflict(prompt, *, is_video=False, model=None):
+    """Warn when a video prompt forbids BGM/music while also requesting drum beats, score swells, or upbeat music."""
+    text = str(prompt or '').strip()
+    norm_model = str(model or '').strip().lower()
+    if not text or not (is_video or norm_model in VIDEO_MODEL_IDS):
+        return []
+    if not _NO_BGM_BAN_RE.search(text):
+        return []
+    conflicts = []
+    for m in _AFFIRMATIVE_MUSIC_CUE_RE.finditer(text):
+        prefix = text[max(0, m.start() - 10):m.start()]
+        if _MUSIC_NEG_PREFIX_RE.search(prefix):
+            continue
+        conflicts.append(m.group(0))
+    if conflicts:
+        return [(
+            f'BGM directive conflict warning ({", ".join(dict.fromkeys(conflicts[:3]))}): '
+            'prompt bans BGM/music while also calling for musical cues; replace musical terms with pure '
+            'diegetic Foley (e.g. "风声骤停" instead of "鼓点骤停") or remove the no-BGM ban.'
+        )]
+    return []
+
+
+def lint_reference_board_leak(prompt, refs=None, *, is_video=False, model=None):
+    """Warn when a multi-panel grid/silhouette/annotated ref lacks explicit non-inheritance guard wording."""
+    text = str(prompt or '').strip()
+    norm_model = str(model or '').strip().lower()
+    if not text or not (is_video or norm_model in VIDEO_MODEL_IDS):
+        return []
+    ref_blob = ' '.join(str(r or '') for r in (refs or []))
+    if not _REF_BOARD_HINT_RE.search(text + ' ' + ref_blob):
+        return []
+    if _BOARD_NO_LEAK_GUARD_RE.search(text):
+        return []
+    return [(
+        'Reference-board leak warning: multi-panel grid, silhouette height chart, or annotated arrow '
+        'reference detected without a non-inheritance guard; split single views first or state explicitly '
+        'that borders, gray backdrops, grid lines, and annotation marks are excluded from the final shot.'
+    )]
 
 
 def lint_physics_and_model_rules(
@@ -640,17 +1611,34 @@ def lint_prompt(
     submodel=None,
     strict_camera=False,
     strict_richness=False,
+    viral_discipline=False,
+    on_screen_text=None,
+    ref_strategy=None,
+    back_to_front_reveal=False,
 ):
     """Run all prompt-hygiene linters in deterministic order."""
     warnings = []
     warnings.extend(lint_costume_period(prompt, refs))
     warnings.extend(lint_pink_elephant(prompt))
     warnings.extend(lint_skill_template_residue(prompt))
+    warnings.extend(lint_dangling_ref_slots(prompt, refs=refs))
     warnings.extend(lint_attribute_bleeding(prompt, refs))
+    warnings.extend(lint_reference_board_leak(prompt, refs=refs, is_video=is_video, model=model))
+    warnings.extend(lint_audio_bgm_conflict(prompt, is_video=is_video, model=model))
+    warnings.extend(lint_reference_assets(
+        prompt,
+        refs=refs,
+        ref_strategy=ref_strategy,
+        has_initial_frame=has_initial_frame,
+        is_video=is_video,
+        model=model,
+        back_to_front_reveal=back_to_front_reveal,
+    ))
     warnings.extend(lint_crowd_and_motion(prompt, refs))
     warnings.extend(lint_vague_buzzwords(prompt))
     warnings.extend(lint_camera_motion_prompt(prompt, model=model, is_video=is_video, strict_camera=strict_camera))
     warnings.extend(lint_medium_leakage(prompt, medium=medium))
+    warnings.extend(lint_lighting_consistency(prompt, medium=medium))
     warnings.extend(lint_physics_and_model_rules(
         prompt,
         model=model,
@@ -664,6 +1652,10 @@ def lint_prompt(
     ))
     if strict_richness:
         warnings.extend(lint_video_prompt_richness(prompt, is_video=is_video, model=model, medium=medium))
+    if viral_discipline:
+        warnings.extend(lint_viral_video_discipline(
+            prompt, is_video=is_video, model=model, medium=medium, on_screen_text=on_screen_text,
+        ))
     return warnings
 
 
@@ -692,7 +1684,7 @@ def _resolve_workflow_mode(bible, *, workflow_mode=None, genre=None):
     return 'continuity_first'
 
 
-def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None, workflow_mode=None, genre=None, strict_richness=False):
+def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None, workflow_mode=None, genre=None, strict_richness=False, viral_discipline=False):
     """Validate episodic cast reference coverage, workflow-aware keyframe policy, and spatial blocking."""
     errors = []
     warnings = []
@@ -700,6 +1692,8 @@ def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None, wo
     shot_list = list(shots or [])
     effective_mode = _resolve_workflow_mode(bible, workflow_mode=workflow_mode, genre=genre)
     chars = {c.get('id'): c for c in (bible.get('characters') or []) if isinstance(c, dict) and c.get('id')}
+    envs = {e.get('id'): e for e in (bible.get('environments') or []) if isinstance(e, dict) and e.get('id')}
+    props = {p.get('id'): p for p in (bible.get('props') or []) if isinstance(p, dict) and p.get('id')}
     is_period = bool(_PERIOD_ERA_RE.search(str(bible.get('era') or '')))
     allowed_moves = frozenset(valid_camera_moves) if valid_camera_moves is not None else CAMERA_MOVE_IDS
 
@@ -726,12 +1720,31 @@ def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None, wo
                     f'{sid}: unknown camera_move "{cmove_norm}"; choose from {", ".join(sorted(allowed_moves))}'
                 )
 
-        # 0b. Track keyframe lock usage for commercial/motion-first anti-stiffness checks
+        # 0b. Track keyframe lock usage & derive effective reference strategy
         uses_i2v = bool(
             shot.get('initial_frame')
             or shot.get('start_frame_from')
             or str(shot.get('generation_mode') or '').strip().lower() == 'i2v'
         )
+        gen_mode = str(shot.get('generation_mode') or '').strip().lower()
+        explicit_ref_strategy = str(shot.get('reference_strategy') or '').strip().lower()
+        if explicit_ref_strategy:
+            if explicit_ref_strategy not in REFERENCE_STRATEGIES:
+                errors.append(
+                    f'{sid}: unknown reference_strategy "{explicit_ref_strategy}"; '
+                    f'choose from {", ".join(REFERENCE_STRATEGIES)}'
+                )
+            ref_strategy = explicit_ref_strategy
+        elif uses_i2v:
+            ref_strategy = 'keyframe_anchored'
+        elif gen_mode == 't2v':
+            ref_strategy = 'pure_t2v'
+        elif gen_mode in ('r2v', 'multi_shot') or shot.get('environment_id'):
+            ref_strategy = 'asset_modular'
+        else:
+            ref_strategy = None
+        back_to_front = bool(shot.get('back_to_front_reveal'))
+
         role = str(shot.get('shot_role') or '').strip().lower()
         if effective_mode in ('motion_first', 'hybrid_precision') and uses_i2v:
             i2v_count += 1
@@ -743,21 +1756,63 @@ def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None, wo
             if role not in _HERO_LOCK_ROLES:
                 non_hero_i2v += 1
 
-        # 1. Cast & crowd reference coverage
+        # 1. Cast, environment empty-plate, and prop reference coverage
+        #    Avoid blindly injecting character portraits into keyframe_anchored I2V shots unless back_to_front_reveal=True.
+        existing_paths = {_parse_ref_entry(r)[0] for r in shot_refs}
         for cid in (shot.get('cast') or []):
             if cid not in chars:
                 errors.append(f'{sid}: cast member "{cid}" is missing from cast_bible.characters')
                 continue
             char = chars[cid]
             char_role = str(char.get('role') or 'supporting').lower()
-            ref_path = str(char.get('ref_path') or '').strip()
-            if char_role in ('lead', 'supporting', 'crowd') and not ref_path:
+            ref_views = char.get('ref_views')
+            view_paths = []
+            if isinstance(ref_views, dict):
+                view_paths = [str(v).strip() for v in ref_views.values() if str(v).strip()]
+            elif isinstance(ref_views, list):
+                view_paths = [str(v).strip() for v in ref_views if str(v).strip()]
+            primary_ref = str(char.get('ref_path') or '').strip() or (view_paths[0] if view_paths else '')
+            if char_role in ('lead', 'supporting', 'crowd') and not primary_ref:
                 errors.append(
-                    f'{sid}: missing dedicated ref image (ref_path) for {char_role} "{cid}"; '
+                    f'{sid}: missing dedicated ref image (ref_path or ref_views) for {char_role} "{cid}"; '
                     'never rely on text prompts alone for supporting or crowd appearance.'
                 )
-            elif ref_path and ref_path not in shot_refs:
-                shot_refs.append(ref_path)
+            elif primary_ref and (ref_strategy != 'keyframe_anchored' or back_to_front):
+                if primary_ref not in existing_paths:
+                    shot_refs.append({'path': primary_ref, 'role': 'character_view'})
+                    existing_paths.add(primary_ref)
+
+        env_id = str(shot.get('environment_id') or '').strip()
+        if env_id:
+            if env_id not in envs:
+                errors.append(f'{sid}: environment "{env_id}" is missing from cast_bible.environments')
+            else:
+                env_entry = envs[env_id]
+                env_path = str(env_entry.get('empty_plate_path') or env_entry.get('ref_path') or '').strip()
+                if not env_path:
+                    warnings.append(
+                        f'{sid}: environment "{env_id}" lacks empty_plate_path; generate a clean unpeopled '
+                        'environment plate (env_*.png) for modular R2V consistency.'
+                    )
+                elif ref_strategy == 'asset_modular' and _KEYFRAME_REF_RE.search(env_path):
+                    warnings.append(
+                        f'{sid}: environment "{env_id}" points to "{env_path}" which looks like a character-bearing '
+                        'keyframe (look_/keyframe_*); use a clean unpeopled empty plate (env_*.png) in asset_modular mode.'
+                    )
+                elif env_path not in existing_paths and ref_strategy == 'asset_modular':
+                    shot_refs.append({'path': env_path, 'role': 'environment_plate'})
+                    existing_paths.add(env_path)
+
+        for pid in (shot.get('prop_ids') or []):
+            if pid not in props:
+                errors.append(f'{sid}: prop "{pid}" is missing from cast_bible.props')
+                continue
+            prop_path = str(props[pid].get('ref_path') or '').strip()
+            if not prop_path:
+                warnings.append(f'{sid}: prop "{pid}" lacks ref_path in cast_bible.props.')
+            elif prop_path not in existing_paths and ref_strategy == 'asset_modular':
+                shot_refs.append({'path': prop_path, 'role': 'prop_ref'})
+                existing_paths.add(prop_path)
 
         # 2. Same-scene continuity, lighting & 180-degree axis check
         if idx > 0 and isinstance(shot_list[idx - 1], dict):
@@ -814,6 +1869,10 @@ def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None, wo
                 has_end_frame=bool(shot.get('end_frame') or shot.get('end_frame_from')),
                 submodel=shot.get('submodel'),
                 strict_richness=strict_richness,
+                viral_discipline=viral_discipline,
+                on_screen_text=shot.get('on_screen_text'),
+                ref_strategy=ref_strategy,
+                back_to_front_reveal=back_to_front,
             ):
                 warnings.append(f'{sid}: {w}')
 

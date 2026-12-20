@@ -19,6 +19,7 @@ LUT_PRESETS = (
     'none', 'steel_violet', 'cinema_warm', 'teal_orange',
     'agx_base', 'agx_punchy', 'aces_cinema', 'aces_filmic_warm',
     'opendrt_filmic', 'match_reference',
+    'fuji_eterna_air', 'kodak_2383_d65', 'hk_wong_green_amber', 'minidv_2004_ccd', 'oriental_ink_gotham',
 )
 OCIO_LUT_PRESETS = {'agx_base', 'agx_punchy', 'aces_cinema', 'aces_filmic_warm'}
 _VIDEO_EXT = {'.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v', '.mxf', '.ts'}
@@ -524,6 +525,80 @@ def generate_cube_lut(preset, out_path, *, size=33, match_reference=None, match_
         lab[:, 2] *= 1.06
         rgb = np.clip(_linear_to_srgb(_oklab_to_linear_rgb(lab)), 0.0, 1.0)
         engine = 'oklab_opendrt_numpy'
+    elif preset == 'fuji_eterna_air':
+        # MIT-original Fujifilm Eterna-inspired cinema print curve: airy lifted cyan-slate toe, subdued mids, protected skin, creamy roll-off.
+        lin = _srgb_to_linear(np.column_stack((r, g, b)))
+        toned = _opendrt_shoulder_tonemap(lin, shoulder=1.12, toe=0.022, hi_desat=0.34)
+        lab = _linear_rgb_to_oklab(toned)
+        L = np.clip(lab[:, 0], 0.0, 1.0)
+        sh_w = np.exp(-((L - 0.18) / 0.24) ** 2)
+        hi_w = np.exp(-((L - 0.85) / 0.22) ** 2)
+        # Gentle lifted cinema floor without milky washout
+        lab[:, 0] = np.clip(0.038 + 0.942 * L - 0.012 * np.sin(math.pi * L), 0.0, 1.0)
+        # Subtractive film saturation control (preserve warm skin hue band)
+        skin_w = np.exp(-((lab[:, 1] - 0.065) / 0.075) ** 2) * np.exp(-((lab[:, 2] - 0.055) / 0.075) ** 2)
+        sat_scale = 0.86 + 0.08 * skin_w - 0.06 * hi_w
+        lab[:, 1] = lab[:, 1] * sat_scale - 0.012 * sh_w + 0.002 * hi_w
+        lab[:, 2] = lab[:, 2] * sat_scale - 0.015 * sh_w + 0.005 * hi_w
+        rgb = np.clip(_linear_to_srgb(np.clip(_oklab_to_linear_rgb(lab), 0.0, 1.0)), 0.0, 1.0)
+        engine = 'oklab_eterna_print_numpy'
+    elif preset == 'kodak_2383_d65':
+        # MIT-original Kodak 2383 D65 theatrical print curve: crisp S-contrast, cool teal shadow density, warm golden highlights.
+        lin = _srgb_to_linear(np.column_stack((r, g, b)))
+        toned = _opendrt_shoulder_tonemap(lin, shoulder=1.24, toe=0.008, hi_desat=0.22)
+        lab = _linear_rgb_to_oklab(toned)
+        L = np.clip(lab[:, 0], 0.0, 1.0)
+        sh_w = np.exp(-((L - 0.20) / 0.22) ** 2)
+        hi_w = np.exp(-((L - 0.82) / 0.22) ** 2)
+        lab[:, 0] = np.clip(0.010 + 0.978 * L - 0.032 * np.sin(2.0 * math.pi * L), 0.0, 1.0)
+        lab[:, 1] = lab[:, 1] * (1.03 - 0.06 * hi_w) - 0.014 * sh_w + 0.006 * hi_w
+        lab[:, 2] = lab[:, 2] * (1.03 - 0.06 * hi_w) - 0.020 * sh_w + 0.018 * hi_w
+        rgb = np.clip(_linear_to_srgb(np.clip(_oklab_to_linear_rgb(lab), 0.0, 1.0)), 0.0, 1.0)
+        engine = 'oklab_2383_print_numpy'
+    elif preset == 'hk_wong_green_amber':
+        # MIT-original emerald-cyan fluorescent shadows paired with warm amber tungsten mid-highlights.
+        lin = _srgb_to_linear(np.column_stack((r, g, b)))
+        toned = _opendrt_shoulder_tonemap(lin, shoulder=1.22, toe=0.010, hi_desat=0.18)
+        lab = _linear_rgb_to_oklab(toned)
+        L = np.clip(lab[:, 0], 0.0, 1.0)
+        sh_w = np.exp(-((L - 0.24) / 0.24) ** 2)
+        mid_hi_w = np.exp(-((L - 0.72) / 0.26) ** 2)
+        lab[:, 0] = np.clip(0.014 + 0.972 * L - 0.028 * np.sin(2.0 * math.pi * L), 0.0, 1.0)
+        lab[:, 1] = lab[:, 1] * 0.96 - 0.030 * sh_w + 0.016 * mid_hi_w
+        lab[:, 2] = lab[:, 2] * 0.96 + 0.010 * sh_w + 0.026 * mid_hi_w
+        rgb = np.clip(_linear_to_srgb(np.clip(_oklab_to_linear_rgb(lab), 0.0, 1.0)), 0.0, 1.0)
+        engine = 'oklab_hk_print_numpy'
+    elif preset == 'minidv_2004_ccd':
+        # MIT-original early-2000s consumer 3CCD MiniDV print curve: lifted cyan-warm shadow floor, creamy compressed highlights.
+        lin = _srgb_to_linear(np.column_stack((r, g, b)))
+        toned = _opendrt_shoulder_tonemap(lin, shoulder=1.08, toe=0.028, hi_desat=0.28)
+        lab = _linear_rgb_to_oklab(toned)
+        L = np.clip(lab[:, 0], 0.0, 1.0)
+        sh_w = np.exp(-((L - 0.22) / 0.26) ** 2)
+        hi_w = np.exp(-((L - 0.86) / 0.22) ** 2)
+        lab[:, 0] = np.clip(0.048 + 0.922 * L, 0.0, 1.0)
+        lab[:, 1] = lab[:, 1] * 0.90 - 0.014 * sh_w + 0.004 * hi_w
+        lab[:, 2] = lab[:, 2] * 0.90 - 0.006 * sh_w + 0.014 * hi_w
+        rgb = np.clip(_linear_to_srgb(np.clip(_oklab_to_linear_rgb(lab), 0.0, 1.0)), 0.0, 1.0)
+        engine = 'oklab_minidv_ccd_numpy'
+    elif preset == 'oriental_ink_gotham':
+        # MIT-original limited-palette ink-slate grade: low overall chroma with cool ink shadows while preserving restrained cinnabar & warm skin life.
+        lin = _srgb_to_linear(np.column_stack((r, g, b)))
+        toned = _opendrt_shoulder_tonemap(lin, shoulder=1.18, toe=0.010, hi_desat=0.38)
+        lab = _linear_rgb_to_oklab(toned)
+        L = np.clip(lab[:, 0], 0.0, 1.0)
+        sh_w = np.exp(-((L - 0.22) / 0.26) ** 2)
+        hi_w = np.exp(-((L - 0.84) / 0.22) ** 2)
+        # Paper-soft restrained ink S-curve
+        lab[:, 0] = np.clip(0.012 + 0.962 * L - 0.026 * np.sin(2.0 * math.pi * L), 0.0, 1.0)
+        # Selectively preserve faint crimson (high +a) & natural warm skin while pulling general chroma toward ink-grey
+        cinnabar_w = np.clip((lab[:, 1] - 0.045) / 0.14, 0.0, 1.0)
+        skin_w = np.exp(-((lab[:, 1] - 0.055) / 0.070) ** 2) * np.exp(-((lab[:, 2] - 0.045) / 0.070) ** 2)
+        chroma_scale = np.clip(0.62 + 0.28 * cinnabar_w + 0.14 * skin_w - 0.10 * hi_w, 0.45, 0.98)
+        lab[:, 1] = lab[:, 1] * chroma_scale - 0.008 * sh_w
+        lab[:, 2] = lab[:, 2] * chroma_scale - 0.014 * sh_w + 0.004 * hi_w
+        rgb = np.clip(_linear_to_srgb(np.clip(_oklab_to_linear_rgb(lab), 0.0, 1.0)), 0.0, 1.0)
+        engine = 'oklab_oriental_ink_gotham_numpy'
     elif preset == 'match_reference':
         if not match_reference or not str(match_reference).strip():
             raise ValueError('--match-reference <image_or_video> is required when --make-lut match_reference')
@@ -603,6 +678,159 @@ def generate_cube_lut(preset, out_path, *, size=33, match_reference=None, match_
     return info_dict
 
 
+def _load_cube_lut(lut_path):
+    """Parse an Adobe 3D .cube LUT into shape (N, N, N, 3) indexed [B, G, R, C]."""
+    p = Path(lut_path).resolve()
+    if not p.is_file():
+        raise ValueError(f'LUT file not found: {lut_path}')
+    size = None
+    rows = []
+    for raw_line in p.read_text(encoding='utf-8').splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        upper = line.upper()
+        if upper.startswith('LUT_3D_SIZE'):
+            size = int(line.split()[1])
+            continue
+        if upper.startswith(('TITLE', 'DOMAIN_MIN', 'DOMAIN_MAX', 'LUT_1D_SIZE')):
+            continue
+        parts = line.split()
+        if len(parts) == 3:
+            rows.append((float(parts[0]), float(parts[1]), float(parts[2])))
+    if size is None or not 9 <= size <= 65:
+        raise ValueError(f'Invalid LUT_3D_SIZE in {lut_path}: {size}')
+    if len(rows) != size ** 3:
+        raise ValueError(f'LUT entry count mismatch in {lut_path}: expected {size ** 3}, got {len(rows)}')
+    arr = np.asarray(rows, dtype=np.float32).reshape(size, size, size, 3)
+    return arr, size
+
+
+def _lookup_cube_rgb(lut, n, rgb_arr):
+    """Evaluate an (..., 3) float32 RGB array in [0, 1] against a parsed 3D .cube LUT via trilinear lookup."""
+    orig = np.asarray(rgb_arr, dtype=np.float32)
+    scale = float(n - 1)
+    r = np.clip(orig[..., 0], 0.0, 1.0) * scale
+    g = np.clip(orig[..., 1], 0.0, 1.0) * scale
+    b = np.clip(orig[..., 2], 0.0, 1.0) * scale
+
+    r0 = np.floor(r).astype(np.int32)
+    g0 = np.floor(g).astype(np.int32)
+    b0 = np.floor(b).astype(np.int32)
+    r1 = np.minimum(r0 + 1, n - 1)
+    g1 = np.minimum(g0 + 1, n - 1)
+    b1 = np.minimum(b0 + 1, n - 1)
+
+    fr = (r - r0)[..., None]
+    fg = (g - g0)[..., None]
+    fb = (b - b0)[..., None]
+
+    # .cube order: B slowest (axis 0), G middle (axis 1), R fastest (axis 2)
+    c00 = lut[b0, g0, r0] * (1.0 - fr) + lut[b0, g0, r1] * fr
+    c01 = lut[b0, g1, r0] * (1.0 - fr) + lut[b0, g1, r1] * fr
+    c10 = lut[b1, g0, r0] * (1.0 - fr) + lut[b1, g0, r1] * fr
+    c11 = lut[b1, g1, r0] * (1.0 - fr) + lut[b1, g1, r1] * fr
+    c0 = c00 * (1.0 - fg) + c01 * fg
+    c1 = c10 * (1.0 - fg) + c11 * fg
+    return np.clip(c0 * (1.0 - fb) + c1 * fb, 0.0, 1.0)
+
+
+def _mean_hsv_sat(rgb_arr):
+    cmax = np.max(rgb_arr, axis=-1)
+    cmin = np.min(rgb_arr, axis=-1)
+    sat = np.where(cmax > 1e-6, (cmax - cmin) / np.maximum(cmax, 1e-6), 0.0)
+    return float(np.mean(sat))
+
+
+def audit_cube_lut(lut_path):
+    """Audit a 3D .cube LUT on calibrated human skin & lip patches to catch zombie/selective-red/orange blowouts."""
+    p = Path(lut_path).resolve()
+    lut, n = _load_cube_lut(p)
+    header_text = ''
+    for raw_line in p.read_text(encoding='utf-8').splitlines()[:20]:
+        if raw_line.strip().upper().startswith('TITLE'):
+            header_text = raw_line.lower()
+            break
+    declared_mono = any(k in header_text for k in ('bw', 'b&w', 'monochrome', 'grayscale', 'greyscale', 'noir', 'ink'))
+
+    skin_in = np.asarray([
+        (0.76, 0.58, 0.50),
+        (0.68, 0.50, 0.42),
+        (0.84, 0.68, 0.60),
+        (0.60, 0.44, 0.37),
+        (0.72, 0.55, 0.48),
+        (0.54, 0.40, 0.34),
+    ], dtype=np.float32)
+    lip_in = np.asarray([
+        (0.66, 0.34, 0.34),
+        (0.58, 0.28, 0.29),
+        (0.72, 0.38, 0.36),
+        (0.62, 0.31, 0.30),
+    ], dtype=np.float32)
+
+    skin_out = _lookup_cube_rgb(lut, n, skin_in)
+    lip_out = _lookup_cube_rgb(lut, n, lip_in)
+
+    s_in_skin = _mean_hsv_sat(skin_in)
+    s_out_skin = _mean_hsv_sat(skin_out)
+    s_in_lip = _mean_hsv_sat(lip_in)
+    s_out_lip = _mean_hsv_sat(lip_out)
+    skin_sat_ratio = s_out_skin / max(s_in_skin, 1e-6)
+    lip_sat_ratio = s_out_lip / max(s_in_lip, 1e-6)
+    skin_rb_delta = float(np.mean((skin_out[:, 0] - skin_out[:, 2]) - (skin_in[:, 0] - skin_in[:, 2])))
+
+    warnings = []
+    if skin_sat_ratio < 0.60 and lip_sat_ratio >= 0.90 and (lip_sat_ratio - skin_sat_ratio) >= 0.30:
+        warnings.append(
+            f'zombie_lip_split: skin sat ratio {skin_sat_ratio:.2f} vs lip sat ratio {lip_sat_ratio:.2f} '
+            '(selective-red desat causes corpse-grey faces and blood-red lips).'
+        )
+    if skin_sat_ratio < 0.45 and not declared_mono:
+        warnings.append(
+            f'corpse_desat_skin: skin sat ratio {skin_sat_ratio:.2f} < 0.45 on non-monochrome LUT.'
+        )
+    if skin_sat_ratio > 1.42 or skin_rb_delta > 0.16:
+        warnings.append(
+            f'fried_orange_skin: skin sat ratio {skin_sat_ratio:.2f}, R-B warmth delta {skin_rb_delta:+.3f}.'
+        )
+    return {
+        'lut': str(p),
+        'skin_sat_ratio': round(skin_sat_ratio, 3),
+        'lip_sat_ratio': round(lip_sat_ratio, 3),
+        'skin_rb_delta': round(skin_rb_delta, 3),
+        'declared_monochrome': declared_mono,
+        'warnings': warnings,
+        'pass_qc': len(warnings) == 0,
+    }
+
+
+def apply_cube_lut_to_image(image_path, lut_path, out_path, strength=1.0):
+    """Apply a standard Adobe 3D .cube LUT to a still image using pure-NumPy trilinear interpolation."""
+    src = Path(image_path).resolve()
+    if not src.is_file():
+        raise ValueError(f'Still image not found: {image_path}')
+    k = float(np.clip(float(strength), 0.0, 1.0))
+    lut, n = _load_cube_lut(lut_path)
+    with Image.open(src) as img:
+        orig = np.asarray(img.convert('RGB'), dtype=np.float32) / 255.0
+    mapped = _lookup_cube_rgb(lut, n, orig)
+
+    blended = np.clip(orig + k * (mapped - orig), 0.0, 1.0)
+    out_file = Path(out_path).resolve()
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(np.rint(blended * 255.0).astype(np.uint8), mode='RGB').save(out_file)
+    return {
+        'input': str(src),
+        'lut': str(Path(lut_path).resolve()),
+        'output': str(out_file),
+        'strength': round(k, 3),
+        'width': int(blended.shape[1]),
+        'height': int(blended.shape[0]),
+        'sha256': file_hash.sha256(out_file),
+        'lut_skin_qc': audit_cube_lut(lut_path),
+    }
+
+
 def run_motion_analyze(args):
     raw_input = getattr(args, 'input', None)
     has_input = bool(raw_input and str(raw_input).strip())
@@ -661,6 +889,7 @@ def run_motion_analyze(args):
 
     out_dir = core.new_directory(out_cand)
     lut_info = None
+    graded_still_info = None
     if args.make_lut != 'none':
         lut_info = generate_cube_lut(
             args.make_lut,
@@ -670,6 +899,15 @@ def run_motion_analyze(args):
             match_strength=match_strength,
             source_media=videos[0] if videos else None,
         )
+        apply_still = getattr(args, 'apply_still', None)
+        if apply_still and str(apply_still).strip():
+            lut_strength = core.number(getattr(args, 'lut_strength', 1.0), 'lut_strength', 0.0, 1.0)
+            graded_still_info = apply_cube_lut_to_image(
+                apply_still,
+                lut_info['path'],
+                out_dir / 'graded_still.png',
+                strength=lut_strength,
+            )
 
     report = {
         'status': 'passed',
@@ -682,6 +920,7 @@ def run_motion_analyze(args):
         'clip_count': len(clips_analysis),
         'clips': clips_analysis,
         'lut': lut_info,
+        'graded_still': graded_still_info,
     }
     core.write_json(out_dir / 'motion-report.json', report)
     return report
@@ -701,6 +940,8 @@ def main(argv=None):
     parser.add_argument('--make-lut', choices=LUT_PRESETS, default='none', help='Optional procedural 3D cinema LUT preset to export')
     parser.add_argument('--match-reference', default=None, help='Local reference image/video for Oklab MKL color transfer (--make-lut match_reference)')
     parser.add_argument('--match-strength', type=float, default=0.85, help='Color transfer strength in [0, 1] (default 0.85)')
+    parser.add_argument('--apply-still', default=None, help='Optional still image to grade directly with the exported .cube LUT -> graded_still.png')
+    parser.add_argument('--lut-strength', type=float, default=1.0, help='Blend strength in [0, 1] for --apply-still (default 1.0)')
     parser.add_argument('--lut-size', type=int, default=33, help='3D LUT grid size per axis in [9, 65] (default 33)')
     args = parser.parse_args(argv)
     try:

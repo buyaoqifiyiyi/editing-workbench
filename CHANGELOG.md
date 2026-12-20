@@ -1,5 +1,17 @@
 # 更新日志
 
+## 1.6.0（2026-12-21）
+
+- **轻量内置多项目 API「制片画布」与可插拔第三方媒体 API（`media-api` / `canvas`）**：
+  - 新增多项目彻底隔离的画布后端 `canvas_store.py` 与极简零表单审片前端（`ui/workbench-canvas-lite` 打包为 46 KB 轻量页，`canvas_ui` HTTP 侧栏与 `workbench_canvas` MCP 双端复用）：支持多项目新建/切换/移除（不误删外部素材目录）、原生 `HTTP 206` 本地视频分段流播、贝塞尔连线、多版本切换、一键采用与 `edit-plan.json` 导出。
+  - 新增可自由增删且 Key 脱敏的 `API 渠道` 抽屉（经 stdin 传密不泄露命令行，修复 Windows 中文环境 GBK/UTF-8 乱码），以及 `media_providers.py`（Wuwu / Orbis AI / OpenAI 兼容生图与异步任务 / 自定义渠道、目录同步、连通性探测、自动 CFR 标准化与 `media-api.md` 手册）。
+- **Antigravity 左侧栏全面切换原生 HTTP 侧栏并彻底去重（左侧与右侧一样秒开）**：
+  - `extensions.py` 为「视频工作台」与「制片画布」的 `sidecar.json` 同时声明 `SIDECAR_UI_ENTRYPOINT_AUX_PANE` 与 `SIDECAR_UI_ENTRYPOINT_SIDEBAR`，`mcp_server.py` 移除 `workbench_panel` 与 `workbench_canvas` 的慢速 `com.google.antigravity/ui` 入口声明（保留 `ui.resourceUri` 兼容其他宿主），彻底解决左侧栏打开慢及右侧菜单重复项问题。
+- **编剧 × 导演 × 剪辑三脑前置门禁（`--triad-gate`）与 LibTV 340 画布大样本工作流蓝图**：
+  - `prompt_guard.py`、`prompt_craft.py` 与 `api.py` 新增 `audit_triad_storyboard` 三脑联动审查、`scaffold_paper_edit`（`--paper-edit-out` 导出 `openedit.paper_edit.v1` 时间轴骨架）、7 套工业级画布拓扑蓝图（`CANVAS_WORKFLOW_BLUEPRINTS`）、按模型分流的多视图/单关键帧策略与 3 条高精度防重抽门禁（`lint_dangling_ref_slots` / `lint_audio_bgm_conflict` / `lint_reference_board_leak`），同步新增 `libtv-canvas-workflows.md` 实战手册。
+- **电影光影/物理光学滤镜三层协同与成片防黑闪/人像 LUT 质检防线**：
+  - 新增 `cinematography-lighting-filters.md` 指南，扩充 `prompt_craft.py` 布光/胶片/光学滤镜编译、`motion_flow.py` 风格 3D LUT 生成与 `audit_cube_lut` 人像肤色防僵尸化质检、`shader_fx.py` 物理光学扩散滤镜链（White Mist / Black Pro-Mist / Halation / MiniDV）、`filmcraft_backend.py` 调色预设与 `audit_project.py` `visual_qc.lut_skin_qc` 及中段纯黑闪帧（`mid_black_flashes`）自动扫描拦截。
+
 ## 1.5.8（2026-12-19）
 
 - **三云端模块（Google Colab / Google Flow / LibTV）统一升级为直接弹出真实授权登录页，并新增 LibTV 令牌自动续期**：

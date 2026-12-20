@@ -28,8 +28,9 @@ OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时�
 | **数学 / 公式 / 算法科普** | [讲解与解说](../references/styles/explainer.md) | [Manim 科普动画](../references/manim.md) | — |
 | **本机 3D 渲染 / Blender 技能** | [产品宣传片实战](../references/product-promo.md) | [本机 Blender 指南](../references/blender.md) | — |
 | **剧本开发 / 全类型策划** | [全片型剧本写作](../references/screenwriting-craft.md) | [全类型片呈现](../references/genre-playbooks.md) | — |
-| **分镜调度 / 2D绘制 / 提示词编译** | [分镜与场面调度](../references/storyboard-blocking-camera.md) | [提示词编译与生图](../references/prompt-compilation-craft.md) | — |
-| **3D 白模动作母版 / 白盒预演** | [白模与白盒预演](../references/whitebox-mannequin.md) | [Google Flow 指南](../references/gflow.md) | — |
+| **分镜 / 2D / 编译** | [分镜调度](../references/storyboard-blocking-camera.md) | [提示词编译](../references/prompt-compilation-craft.md) | — |
+| **光影 / 滤镜 / 调色** | [光影与滤镜](../references/cinematography-lighting-filters.md) | [编译](../references/prompt-compilation-craft.md) | — |
+| **白模 / 白盒预演** | [白模与白盒](../references/whitebox-mannequin.md) | [Flow 指南](../references/gflow.md) | — |
 
 ## 分流（唯一维护位置）
 
@@ -47,7 +48,7 @@ OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时�
 
 ## 每版同时设计剧情与剪辑
 
-每个制作版本同时落实两条思路：**剧情思路**决定观众获知什么与关系/情绪如何变化；**剪辑思路**决定镜头、切点、节奏、构图与声画关系如何让变化发生。第一版即需同时体现，不能只拼故事不作剪辑表达。
+每个制作版本同时落实两条思路：**剧情思路**决定观众获知什么与关系/情绪如何变化；**剪辑思路**决定镜头、切点、节奏、构图与声画关系如何让变化发生。第一版即需同时体现，不能只拼故事不作剪辑表达。从零制片生镜前须先过 `prompt-craft lint --shots <分镜.json> --triad-gate`（[三脑前置门禁](../references/screenwriting-craft.md#七编剧-导演-剪辑三脑前置门禁triad-gate)）。
 
 **剪辑前先看同款作品。** 新建或整体重剪时主动搜索同题材可观看作品，拆看叙事推进、景别连接、节奏起伏、构图层次与声音参与；本地参考配合 `openedit reference --detector pyscenedetect` 读取切点、ASL 与四分位 `pacing_quarters_cpm`（仅作候选，不能代替观看运动与特效；标题/封面只标线索，复用已有近期参考，不授权外发用户素材）。
 
@@ -112,7 +113,7 @@ OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时�
 
 ### 6. 用短段结果回看决定
 
-**新增人物动画或陌生动态先出 1 镜 3–5 秒单镜头小样并在目标帧率核查连贯动作（禁把 diff>0 或 audit 全绿当自然），验真后批处理。** 成片先 `build --draft` 或 `--preview-times` 看图，再全分辨率导出并跑 `openedit audit --plan <计划> --build-dir <build目录> --export <成片> [--beats <structure>] --contact-sheet --visual-qc --motion-review --out <audit>` 查源重叠、严格解码、响度/削波、`caption_qc`（碰撞/句末句号/语速）、`ai_residue_qc`、`motion_qc` 冻屏（默认 `12fps`）、**`review_sheets/sec_NNN.jpg`（默认 `1s/12帧`、1s 一张 4×3）**与 `cut_strips.jpg` / `qc_contact_sheet.jpg`。不确定处用 [practice-compare](../references/creative-knowledge-workflows.md#参考片分析与实操对照) 与 [短段比较](../references/creative-review.md#短段比较与反馈积累) 单变量对比；授权外发 `music-edit review` 必核画音版本哈希与时段一致，见 [成片全模态审片](../references/music-edit.md#成片全模态审片)。
+**新角色/陌生动态先出 3–5s 小样验连贯动作再批处理。** 终片先 `--preview-times` 看图，再跑 `openedit audit --contact-sheet --visual-qc --motion-review`（禁只看 4 帧拼图交付）；Colab 就绪必跑 `blooper-qc`+`vlm-review` 并逐秒复检 `review_gate.flagged_review_sheets` 对应 `1s/12帧` `review_sheets`。单变量对比见 [短段比较](../references/creative-review.md#短段比较与反馈积累)；`music-edit review` 必核版本哈希，见 [全模态审片](../references/music-edit.md#成片全模态审片)。
 
 完成条件：问题已回溯修正，交付区分已验证层级与未验边界。
 

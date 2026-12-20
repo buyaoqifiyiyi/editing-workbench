@@ -259,6 +259,150 @@ GENRE_WORKFLOW_MATRIX = {
     },
 }
 
+# Empirically distilled from LibTV 创作精选 (6,011 works / 340 public canvases / 276 authors, 2026-12-20)
+CANVAS_WORKFLOW_BLUEPRINTS = {
+    'voice_anchored_drama': {
+        'title_zh': '短剧 / 漫剧音色锚定闭环',
+        'best_genres': ['short_drama', 'ai_comic_drama'],
+        'prevalence_note': '短剧漫剧 73.5%、王者无界 70.6%、全网爆款 61.4% 画布采用独立音色/音频跨场回灌。',
+        'node_pipeline': [
+            '1. 按 C/P/S/A 编号建立角色资产、环境空景与核心道具库',
+            '2. 先出近景单人干声节点（SeedAudio 1.5 / 截取首段人声），声明无BGM/环境声/混响',
+            '3. 将同一角色音色节点连线复用至多场 video_generate，正文写死「角色X图 ↔ 角色X音色」',
+            '4. 重要歌唱或对口型正片前先跑 6s 单镜对口型测试节点',
+        ],
+        'recommended_models': ['star-video2.5', 'seed-audio-1.5', 'doubao-seedream-5-5', 'happywan-prime'],
+        'duration_sweet_spot': '单场 7-15s 或 20-30s 连续多镜；开场 0-3s 进冲突/台词',
+        'guardrails': [
+            '音频节点出边跨场共享，不每场重抽新声线',
+            '视频 prompt 禁用 BGM/烧录字幕，BGM 交后期混音（低对白 18-22dB + ducking -6~-8dB）',
+        ],
+        'openedit_equivalent': 'openedit separate / audio-master --sidechain + cast-bible.json',
+    },
+    'commercial_grid_tvc': {
+        'title_zh': '商业 TVC 宫格预演 + 净品白底多视图',
+        'best_genres': ['beauty_cosmetics', 'food_beverage', 'hardware_3c', 'automotive_brand', 'fashion_luxury'],
+        'prevalence_note': '商业广告分区 42.9% 使用宫格故事板预演、38.1% 挂载视频超分、23.8% 含脚本节点。',
+        'node_pipeline': [
+            '1. 多参照图 → 白底多角度净品视图（单一高频 Hub 节点）',
+            '2. 黑棚/纯白定稿图显式锁铭文、屏显参数与息屏态',
+            '3. 用生图模型出 9/16 宫格分镜预演定景别，拆单帧时明写去角标文字',
+            '4. mixed2video 仅保留拟音音效 + 禁 BGM，核心镜送 Topaz/Volcano 超分',
+            '5. 单独按秒轴配乐（mureka-8 / ACE-Step），并单设「备用空境」与「定稿/问题」组',
+        ],
+        'recommended_models': ['doubao-seedream-5-5', 'kling-v3-omni', 'star-video2', 'topaz-video-upscaler', 'mureka-8'],
+        'duration_sweet_spot': '单镜 3-5s 精控节奏，成片 40-61s，配 1-2 个 15s 拆解/奇观长镜',
+        'guardrails': [
+            '宫格拆单帧必写去左上角序号字，且禁止边框/灰底泄漏进正片',
+            '商业 Hero 密字特写先 2K 母版 1:1 核字，动态镜走 R2V/T2V 防死板',
+        ],
+        'openedit_equivalent': 'openedit prompt-craft route --genre beauty_cosmetics + sam2 + colab-sr',
+    },
+    'draft_to_upscale_funnel': {
+        'title_zh': '草稿筛戏 → 转正/超分预算漏斗',
+        'best_genres': ['short_drama', 'ai_comic_drama', 'corporate_promo', 'fashion_luxury', 'explainer_mv_trailer'],
+        'prevalence_note': '王者无界 58.8%、X小时黑客松 57.1%、海南电影节 34.8% 启用 draft 模型，全样本超分率 22.9%。',
+        'node_pipeline': [
+            '1. 90%+ 试拍与高频重拍放在 Draft/Flash/Fast 档（验证构图、走位与对白）',
+            '2. 仅将过审镜头切至旗舰模型（star-video2.5 / kling-v4-5 / wanx3.0-prime）精出',
+            '3. 核心高光镜送 topaz-video-upscaler / volcano-video-upscaler（或 Colab SeedVR2）',
+            '4. 若模型意外烧录硬字幕，补挂 volcano-subtitle-eraser 收口',
+        ],
+        'recommended_models': ['star-video2.5-draft', 'star-video2.5-flash', 'star-video2.5', 'topaz-video-upscaler'],
+        'duration_sweet_spot': '试样 5s / 转正 8-25s；长片保留 >=15-25% 重抽机动额',
+        'guardrails': [
+            '重抽考古显示第一大修复是删减多余参考图（159 > 123）而非堆图',
+            '动作迁移参考视频须整秒时长 + 固定 24fps + 1080P',
+        ],
+        'openedit_equivalent': 'openedit cloud batch (colab-sr / blooper-qc / vlm-review)',
+    },
+    'non_ai_asset_sheet_stitch': {
+        'title_zh': '程序化无损拼图资产板（禁 AI 重融）',
+        'best_genres': ['short_drama', 'ai_comic_drama', 'fashion_luxury', 'corporate_promo'],
+        'prevalence_note': '340 画布中 3 栏设定图 1,606 张，先拆图/编辑再喂视频占比 59.5%（719 vs 490），高复刻模板均强调无损拼版。',
+        'node_pipeline': [
+            '1. 分别独立生成高清正脸特写、正面全身、背面全身（必要时去头防抢脸算力）',
+            '2. 用普通图像软件横向拼版（禁喂 AI 二次重融合，防特征互染与撞脸）',
+            '3. 跨龄或群像另建纯剪影身高比例表（仅锚高度差，不继承灰底与基准线）',
+            '4. 换装另开分支局部编辑，严禁覆盖主角色高清原脸',
+        ],
+        'recommended_models': ['doubao-seedream-5-5', 'lib-image-2.6-s', 'mj-v8.2'],
+        'duration_sweet_spot': '资产定妆阶段一次性冻结，全片 Hub 节点复用（P75=4 次，最高 20-45 次）',
+        'guardrails': [
+            '中性灰/白无缝棚拍底 + 正文显式声明「不继承背景/棚拍平光/边框/基准线」',
+            '进入逆光/暗调戏份时重新声明场景主光覆盖参考图平光',
+        ],
+        'openedit_equivalent': 'openedit prompt-craft compile --reference-strategy asset_modular',
+    },
+    'kling45_packed_multishot': {
+        'title_zh': 'Kling 4.5 高密度多镜切段 + 纯现场音',
+        'best_genres': ['ai_comic_drama', 'automotive_brand', 'explainer_mv_trailer', 'beauty_cosmetics'],
+        'prevalence_note': '2026-12-15 上线 5 天内跃居第 3 视频模型（185 次），中位时长 30.0s（P75=45.0s）、中位提示词 2,784 字。',
+        'node_pipeline': [
+            '1. 双路线二选一：8-13s 高密度 4-5 机位硬切，或 25-45s 按帧合同分配镜头单元',
+            '2. 声明 fps/总帧数/镜头单元数，并明确闪切/负片/转场计入总时长不外延',
+            '3. 采用 [Global Lock]+[Visual DNA] 前置，仅写纯现场拟音（禁鼓点等音乐冲突词）',
+            '4. 成片关键镜过 topaz/volcano 超分至 4K',
+        ],
+        'recommended_models': ['kling-v4-5', 'doubao-seedream-5-5', 'topaz-video-upscaler', 'volcano-video-upscaler'],
+        'duration_sweet_spot': '8-13s 动作密剪 或 25-45s 概念/打斗长段（100% 可灵动漫赛中位 30s）',
+        'guardrails': [
+            '参考板停帧切入须明写 HARD CUT 并禁止边框/纸边重现',
+            '同时禁 BGM 时严禁残留「鼓点骤停」，改写为「风声骤停」等纯物理音',
+        ],
+        'openedit_equivalent': 'openedit prompt-craft compile --model kling-v4-5',
+    },
+    'table_driven_30s_vlog': {
+        'title_zh': '表格驱动 30s Vlog / 探店连拍工厂',
+        'best_genres': ['ecommerce_ugc', 'explainer_mv_trailer', 'food_beverage'],
+        'prevalence_note': '代表案《SansanYe-AiVlog》单模板被复制 774 次，单条 30s 拆 10-20 镜（1.5-2s/镜）。',
+        'node_pipeline': [
+            '1. 建 1×4 白底电商人设表 + 复刻实拍场景参考图',
+            '2. 用 Markdown 表格锁定：镜号｜时长｜景别｜动作｜参考图ID（1.5-2s/镜）',
+            '3. 绑定 2-3 个高频生活锚点（如美甲/手机/耳机）贯穿转场',
+            '4. 单条 30s mixed2video（控在 7-12 张精简高清参考内防过载）一次生成',
+        ],
+        'recommended_models': ['star-video2.5', 'doubao-seedream-5-0-pro', 'doubao-seedream-5-5'],
+        'duration_sweet_spot': '单条 20-30s（拆 10-20 个快节奏镜），适合电商/探店/Vlog',
+        'guardrails': [
+            '避免超量堆塞无关参考图（全样本 >=7 图占 18.4%，但重抽最常删图）',
+            '删除任一入边图片后立即清理正文残留占位符/人名指代',
+        ],
+        'openedit_equivalent': 'openedit normalize-media + rough-cut + audit --viral-pacing',
+    },
+    'minimal_high_remix_flow': {
+        'title_zh': '极简高复刻爆款 / 移动端轻量化流',
+        'best_genres': ['ecommerce_ugc', 'short_drama', 'explainer_mv_trailer'],
+        'prevalence_note': '全站复制最高 3 份画布均极精简：《过来人》67 节点/复 16,558，《长安》167/复 6,450，《挺好的》65/复 4,800；手机黑客松 95.8% App 创作。',
+        'node_pipeline': [
+            '1. 冻结 1-3 件高复用核心锚点（如共用麦克风/床位/2-3 张 seedream-5-5 底图）',
+            '2. 省去冗余分组，复用统一院线母版质量前缀 + 空间轴线锁',
+            '3. 直接跑 16-30s mixed2video 长段（9-24 条节点即可撑完 3-15 分钟短片）',
+            '4. 设独立「视频截帧」节点做因果特写桥接与尾帧续镜',
+        ],
+        'recommended_models': ['doubao-seedream-5-5', 'star-video2.5', 'star-video2.5-draft'],
+        'duration_sweet_spot': '单段 16-30s，适合快速验证脚本创意与团队模板复用',
+        'guardrails': [
+            '群戏必须显式写明左右座次、隔板无走道与异步反应防全员齐动',
+            '避免在单段同时写过长静态镜头，仍守住 0-3s 视觉/台词强钩子',
+        ],
+        'openedit_equivalent': 'openedit prompt-craft lint --viral-gate --viral-discipline',
+    },
+}
+
+GENRE_TO_BLUEPRINTS = {
+    'beauty_cosmetics': ['commercial_grid_tvc', 'kling45_packed_multishot'],
+    'food_beverage': ['commercial_grid_tvc', 'table_driven_30s_vlog'],
+    'hardware_3c': ['commercial_grid_tvc'],
+    'fashion_luxury': ['commercial_grid_tvc', 'non_ai_asset_sheet_stitch', 'draft_to_upscale_funnel'],
+    'automotive_brand': ['commercial_grid_tvc', 'kling45_packed_multishot'],
+    'short_drama': ['voice_anchored_drama', 'non_ai_asset_sheet_stitch', 'draft_to_upscale_funnel', 'minimal_high_remix_flow'],
+    'ai_comic_drama': ['voice_anchored_drama', 'kling45_packed_multishot', 'non_ai_asset_sheet_stitch', 'draft_to_upscale_funnel'],
+    'ecommerce_ugc': ['table_driven_30s_vlog', 'minimal_high_remix_flow'],
+    'corporate_promo': ['commercial_grid_tvc', 'draft_to_upscale_funnel', 'non_ai_asset_sheet_stitch'],
+    'explainer_mv_trailer': ['minimal_high_remix_flow', 'kling45_packed_multishot', 'table_driven_30s_vlog', 'draft_to_upscale_funnel'],
+}
+
 MODEL_PROFILES = {
     'veo': {
         'kind': 'video', 'status': 'active', 'local_channel': 'Google Flow (veo-lite / veo-3.1)',
@@ -397,7 +541,7 @@ MODEL_PROFILES = {
 CINEMATIC_CAMERA_MOVES = {
     'static_hold': {
         'category': 'static',
-        'en': 'locked-off static tripod camera holding completely steady',
+        'en': 'locked-off static camera holding completely steady with zero drift',
         'zh': '固定机位保持完全静止',
         'anime_2d_en': 'static cel layout frame holding completely steady',
         'anime_2d_zh': '固定版面静帧保持完全稳定',
@@ -743,6 +887,42 @@ LIGHTING_PRESETS = {
         'anime_2d_en': 'clean flat cel color blocks with crisp 1-step shadow edge and clear silhouette readability',
         'anime_2d_zh': '干净平涂赛璐璐一阶硬阴影，色指定明快且剪影清晰可读',
     },
+    'japanese_backlight_air': {
+        'en': 'directional rear-side natural backlight skimming hair edges and atmospheric haze, shadows falling toward camera with lifted airy cyan-slate detail',
+        'zh': '日系清透强侧逆自然背光（今村圭佑式），光缘勾勒发丝与空气雾感，阴影朝镜头倾落且暗部微提冷青蓝层次通透',
+        'anime_2d_en': 'luminous rear-side backlight rim along hair and shoulders with lifted cool cyan-slate cel shadow blocks',
+        'anime_2d_zh': '通透侧逆背光勾勒发丝与肩线，暗部采用微提冷青蓝清透赛璐璐阴影块',
+    },
+    'deakins_motivated_single': {
+        'en': 'single motivated window or practical light source carving spatial depth with clean negative fill and zero artificial front fill',
+        'zh': '罗杰·迪金斯式单一动机光源（窗光/实景灯），自然负补光切出干净空间纵深与克制明暗层',
+        'anime_2d_en': 'single directional motivated window light carving cel shadow planes with deep clean background separation',
+        'anime_2d_zh': '单一动机窗光或实景灯切出干净赛璐璐明暗面与前后空间分离',
+    },
+    'blue_hour_melancholy': {
+        'en': 'cool cobalt-slate blue-hour twilight ambient skylight balanced by subtle distant warm tungsten practicals',
+        'zh': '蓝调时刻冷钴青天光漫射，远景辅以克制暖钨丝实用光点缀冷暖呼吸',
+        'anime_2d_en': 'cool slate-blue twilight color script accented by tiny distant warm tungsten practical glows',
+        'anime_2d_zh': '冷青蓝暮色色指定，远景以微弱暖黄灯火建立情绪冷暖对比',
+    },
+    'overcast_translucent': {
+        'en': 'airy diffused overcast skylight shaped by overhead architectural or foliage negative fill for soft translucent dimensionality',
+        'zh': '明亮阴天柔散天光结合屋檐/树荫顶部负补光，呈现通透柔和肤质与立体感而非平光',
+        'anime_2d_en': 'bright translucent overcast cel palette with gentle overhead shadow gradient preserving volume',
+        'anime_2d_zh': '明亮阴天通透色指定，配合顶部轻柔阴影渐变保留人物立体感',
+    },
+    'hk_fluorescent_neon': {
+        'en': 'emerald-cyan practical fluorescent shadow ambiance contrasted with restrained warm red-amber neon specular reflections',
+        'zh': '港风冷翠绿青荧光暗部氛围，局部对撞克制暖红琥珀霓虹高光反射',
+        'anime_2d_en': 'emerald-cyan fluorescent shadow palette contrasted with warm red-amber neon cel edge highlights',
+        'anime_2d_zh': '冷翠青荧光阴影色指定对撞暖红琥珀霓虹边缘高光',
+    },
+    'chinese_ink_limited_palette': {
+        'en': 'cool overcast skylight, diffused top bounce, directional side-rear rim, silk-screen translucency, and restrained tiny warm practical accents with subtle volumetric mist and damp reflections; zero harsh flat modern high-key',
+        'zh': '东方水墨写实有限色谱布光（张艺谋《影》/《缘》式）：冷天光、顶漫射光、侧逆光、纱幕后透光与极弱暖色点光源为主，配轻体积雾、薄雾水汽与潮湿反射，舍弃现代高饱和平光与大面积硬光',
+        'anime_2d_en': 'muted ink-wash cool skylight cel script with delicate directional side-rear rim, translucent mist layers, and restrained tiny warm accents',
+        'anime_2d_zh': '克制东方水墨冷天光色指定，配侧逆轮廓光、轻薄雾气与极弱暖点光',
+    },
 }
 
 FILM_STOCK_PRESETS = {
@@ -786,12 +966,140 @@ FILM_STOCK_PRESETS = {
         'anime_2d_en': 'crisp 2D hand-drawn anime cel aesthetic with consistent line weight and curated color script',
         'anime_2d_zh': '精致 2D 手绘赛璐璐动画画风，统一线宽与严谨色指定',
     },
+    'fuji_eterna_250d': {
+        'en': 'Fujifilm Eterna 250D cinema palette with muted memory-like saturation, lifted cyan-slate shadows, creamy pastel highlight roll-off, and transparent natural skin',
+        'zh': 'Fujifilm Eterna 250D 日系电影胶片质感（低饱和记忆色、暗部微提冷青蓝不死黑、奶油般高光滚降与清透肤色）',
+        '3d_safe_en': 'stylized 3D animated cinema look with muted Eterna-inspired saturation, lifted cyan-slate shadows, and creamy highlight roll-off',
+        '3d_safe_zh': '风格化 3D 动画电影质感，低饱和微提冷青暗部与奶油般高光滚降',
+        'anime_2d_en': 'muted theatrical 2D anime color script with airy lifted cyan-slate shadows and gentle pastel highlights',
+        'anime_2d_zh': '低饱和剧场版 2D 动画色指定，微提冷青暗部搭配清透粉彩高光',
+    },
+    'fuji_pro400h': {
+        'en': 'Fujifilm Pro 400H daylight palette with airy cyan-green shadow undertone and clean luminous pastel highlights',
+        'zh': 'Fujifilm Pro 400H 日光清透胶片质感（青绿微冷暗部底色与通透粉彩高光）',
+        '3d_safe_en': 'stylized 3D animated daylight look with airy cyan-green shadow undertone and luminous soft highlights',
+        '3d_safe_zh': '风格化 3D 动画日光质感，青绿微冷阴影与通透柔亮高光',
+        'anime_2d_en': 'bright pastel 2D anime daylight color script with cool cyan-green shadow accents',
+        'anime_2d_zh': '明亮粉彩 2D 动画日光色指定，淡青绿阴影层次',
+    },
+    'kodak_2383_print': {
+        'en': 'Kodak 2383 theatrical print curve with rich sculpted contrast, cool clean teal shadow density, and warm golden highlight roll-off',
+        'zh': 'Kodak 2383 院线拷贝印片质感（扎实 S 曲线反差、干净冷青暗部与暖金高光滚降）',
+        '3d_safe_en': 'stylized 3D theatrical animated film look with rich contrast, clean teal shadow density, and warm golden highlights',
+        '3d_safe_zh': '风格化 3D 院线动画质感，扎实反差配冷青暗部与暖金高光',
+        'anime_2d_en': 'theatrical 2D anime film print color script with crisp contrast, cool teal shadows, and warm golden highlights',
+        'anime_2d_zh': '剧场版 2D 动画印片色指定，明快反差配冷青暗部与暖金高光',
+    },
+    'minidv_2004_ccd': {
+        'en': 'early-2000s consumer 3CCD MiniDV candid video look with creamy overexposed highlight bloom, soft nostalgic cyan-warm palette, and clean frameless raw frame',
+        'zh': '千禧年初 3CCD 手持复古 MiniDV 质感（奶油高光溢出、青暖怀旧色彩、柔和模拟纹理且画面无叠字无水印）',
+        '3d_safe_en': 'nostalgic stylized 3D home-video look with soft highlight bloom and warm-cyan retro palette',
+        '3d_safe_zh': '怀旧风格化 3D 家庭录像质感，柔和高光溢出与青暖复古色',
+        'anime_2d_en': 'nostalgic early-2000s 2D anime home-video palette with soft bloom highlights and gentle warm-cyan tint',
+        'anime_2d_zh': '千禧年怀旧 2D 动画录像带色指定，柔和辉光高光配青暖色调',
+    },
+    'ilford_hp5_bw': {
+        'en': 'classic Ilford HP5 monochrome silver-halide film aesthetic with expressive midtone gradation and organic grain',
+        'zh': 'Ilford HP5 黑白银盐胶片质感（丰富中间调灰阶过渡与有机银盐颗粒）',
+        '3d_safe_en': 'stylized monochrome 3D animated film look with sculpted midtone grayscale depth',
+        '3d_safe_zh': '风格化黑白 3D 动画质感，层次丰富的灰阶雕塑光影',
+        'anime_2d_en': 'monochrome ink-and-wash 2D anime tonal script with expressive grayscale midtones',
+        'anime_2d_zh': '黑白水墨感 2D 动画灰阶色指定，突出明暗节奏与线条',
+    },
+    'red_helium_oriental_ink': {
+        'en': 'RED Weapon Helium 8K digital cinema optics with ARRI/Zeiss Master Prime 32/40/50mm T2.0-T2.8 glass, limited ink-slate color palette with low saturation, crisp ink tonal gradation, paper-soft highlights, restrained natural skin/wood/crimson life, razor-sharp clean detail and zero baked AI film grain',
+        'zh': 'RED Weapon Helium 8K + ARRI/Zeiss Master Prime（32/40/50mm T2.0-T2.8）东方水墨写实有限色谱：整体低饱和墨灰冷调、纸感亮部与深厚灰阶，保留极弱肤色/暖木/朱红生命感，画面锐利清晰、无胶片颗粒（颗粒留后期）',
+        '3d_safe_en': 'stylized 3D theatrical Oriental ink-wash cinema look with restrained low-saturation slate palette, crisp tonal gradation, subtle crimson/wood warmth, razor-sharp clean detail',
+        '3d_safe_zh': '风格化 3D 东方水墨电影质感，克制冷灰低饱和色调配极弱朱红/暖木点缀，锐利干净',
+        'anime_2d_en': 'restrained Oriental ink-wash theatrical 2D color script with low-saturation slate tones, paper-soft highlights, and subtle crimson/warm-wood accents',
+        'anime_2d_zh': '克制东方水墨剧场版 2D 色指定，低饱和墨灰调配纸感亮部与微弱朱红点缀',
+    },
+}
+
+OPTICAL_FILTER_PRESETS = {
+    'white_mist_1_4': {
+        'en': '1/4 White Mist optical diffusion creating delicate veiling glare that blooms highlights and gently lifts nearby shadows into airy film softness',
+        'zh': '1/4 白柔镜（White Mist）光学扩散，亮部形成细微散射雾光并轻轻托起邻近暗部，呈现日系空气感柔化',
+        '3d_safe_en': 'gentle airy highlight diffusion with delicate atmospheric haze lifting adjacent dark areas',
+        '3d_safe_zh': '轻柔空气感高光散射与薄雾柔化，轻托邻近暗部',
+        'anime_2d_en': 'soft airy atmospheric backlight wash gently lifting cel shadow contrast',
+        'anime_2d_zh': '轻柔空气感背光雾化洗色，柔和托起赛璐璐暗部反差',
+    },
+    'black_pro_mist_1_4': {
+        'en': '1/4 Black Pro-Mist optical diffusion blooming specular highlights smoothly while preserving crisp dark shadow contrast',
+        'zh': '1/4 黑柔镜（Black Pro-Mist）光学扩散，高光柔和起晕同时保住干净深沉暗部对比',
+        '3d_safe_en': 'clean specular highlight bloom preserving crisp deep shadow contrast',
+        '3d_safe_zh': '干净的高光柔和起晕并保持扎实暗部对比',
+        'anime_2d_en': 'restrained bright-edge cel glow keeping clean deep shadow shapes intact',
+        'anime_2d_zh': '克制的高光边缘柔辉光，保留清晰沉稳的赛璐璐阴影块',
+    },
+    'black_pro_mist_1_8': {
+        'en': 'subtle 1/8 Black Pro-Mist diffusion taking the harsh digital edge off highlights while keeping crisp fine texture',
+        'zh': '1/8 轻度黑柔镜扩散，微去数码锐利感并完整保留细节锐度与干净暗部',
+        '3d_safe_en': 'subtle soft specular roll-off preserving crisp sculpted surface texture',
+        '3d_safe_zh': '极其克制的高光柔化滚降，完整保留精致表面肌理',
+        'anime_2d_en': 'very light luminous accent around bright painted areas preserving crisp line art',
+        'anime_2d_zh': '极轻的高光提亮柔晕，保留利落手绘线条',
+    },
+    'glimmerglass_1_4': {
+        'en': '1/4 Glimmerglass optical filter adding pearlescent restrained highlight glow with clean crisp skin and shadow fidelity',
+        'zh': '1/4 Glimmerglass 珍珠柔光镜，高光呈通透珠光微晕，肤质与暗部锐度扎实干净',
+        '3d_safe_en': 'pearlescent restrained specular glow retaining crisp sculpted material clarity',
+        '3d_safe_zh': '通透珠光感克制高光晕，保留清晰材质锐度',
+        'anime_2d_en': 'clean pearlescent specular bloom accent around bright highlights while keeping crisp linework',
+        'anime_2d_zh': '高光区清透珠光微晕，维持干净利落的赛璐璐线稿',
+    },
+    'vintage_anamorphic_flare': {
+        'en': 'vintage anamorphic optical coating yielding restrained low-contrast veiling flare and delicate horizontal specular streak',
+        'zh': '复古变形宽银幕镜头低反差镀膜眩光与克制横向拉丝高光',
+        '3d_safe_en': 'subtle horizontal warm-cool light streak across intense specular sources',
+        '3d_safe_zh': '强高光源处克制的横向光学拉丝辉光',
+        'anime_2d_en': 'stylized delicate horizontal flare streak across bright key light accents',
+        'anime_2d_zh': '强光源处细腻的风格化横向拉丝光带',
+    },
+    'clean_prime': {
+        'en': 'clean modern cinema prime glass delivering crisp micro-contrast and pure un-bloomed highlights',
+        'zh': '干净现代电影定焦镜片，微反差利落且高光无额外雾晕',
+        '3d_safe_en': 'crisp clean rendering with high micro-contrast and pure specular edges',
+        '3d_safe_zh': '干净利落渲染，高微反差与纯净高光边缘',
+        'anime_2d_en': 'crisp clean un-bloomed cel painting with razor-sharp edge contrast',
+        'anime_2d_zh': '无雾晕干净赛璐璐平涂，边缘对比明快利落',
+    },
 }
 
 _SPEED_LABELS = {
     'slow': {'en': 'slow, measured', 'zh': '缓慢平稳地'},
     'medium': {'en': 'smooth, steady', 'zh': '稳健顺滑地'},
     'fast': {'en': 'brisk, decisive', 'zh': '凌厉果断地'},
+}
+
+
+REFERENCE_ROUTE_SPECS = {
+    'asset_modular': {
+        'title_zh': '路线 A：纯资产模块化全能参考（R2V 主力）',
+        'inputs': ['角色多视图设定板（仅 Seedance 2.5/2.6 / HappyWan / MAGI-2 且必带不继承声明）或独立拆分的单视角图 (character_view)', '纯净无人环境空景图 (env_*)', '独立道具/产品净图 (prop_*)'],
+        'best_for': '同场景多机位切换、12–30s 连续多镜、需要最大动作自由度的叙事与商业镜（新一代多参主力占 ~77%–82%）',
+        'rules': [
+            '按模型分流：Seedance 2.5/2.6 / HappyWan / MAGI-2 可直喂角色多视图板（优选无头全身+高清脸无损横拼）且必写「不继承分栏边框/浅灰底/棚拍平光」；Veo/Flow Omni/Kling O3·4.5/I2V 与九宫格分镜板仍须拆成单视角图',
+            '严禁同镜混喂带人物的关键帧（look_*/keyframe_*）与同角度角色定妆照（防双表/服饰冲突）',
+            '棚拍平光定妆图进入逆光/暗调空景时，提示词须声明“受环境空景主光照明，舍弃参考图棚拍平光”',
+        ],
+    },
+    'keyframe_anchored': {
+        'title_zh': '路线 B：单关键帧强控驱动（I2V / 单图精控）',
+        'inputs': ['前期由资产合成的 1 张高精电影关键帧 (keyframe)'],
+        'best_for': '强光影名场面、精确构图情绪特写、密字定版与片尾 Hero 镜头',
+        'rules': [
+            '视频阶段只喂该单张关键帧，不再额外塞入同角度角色定妆照',
+            '仅当关键帧为背影/远景且镜头中段需转身露正脸时，显式标 back_to_front_reveal=true 补 1 张正面脸部参考',
+        ],
+    },
+    'pure_t2v': {
+        'title_zh': '路线 C：纯文生动态（T2V）',
+        'inputs': ['无参考图（纯物理法则与运镜描述）'],
+        'best_for': '感官流体、氛围空镜与无需锁定具体脸/产品像素的转场',
+        'rules': ['严禁混入物理摄影器材名词（三脚架/tripod/滑轨/稳定器），避免器材被画进画面'],
+    },
 }
 
 
@@ -805,6 +1113,8 @@ def list_catalog(category='all'):
         'lens': LENS_PROFILES,
         'lighting': LIGHTING_PRESETS,
         'film_stock': FILM_STOCK_PRESETS,
+        'optical_filter': OPTICAL_FILTER_PRESETS,
+        'reference_strategies': REFERENCE_ROUTE_SPECS,
         'models': {
             'video': list(VIDEO_MODELS),
             'image': list(IMAGE_MODELS),
@@ -815,6 +1125,7 @@ def list_catalog(category='all'):
         'workflows': AIGC_WORKFLOW_MODES,
         'genres': GENRE_WORKFLOW_MATRIX,
         'model_profiles': MODEL_PROFILES,
+        'blueprints': CANVAS_WORKFLOW_BLUEPRINTS,
     }
     if cat == 'all':
         return {'status': 'passed', 'category': 'all', **full}
@@ -854,8 +1165,20 @@ def recommend_workflow(genre, shot_role=None):
         'recommended_video_models': entry['recommended_video_models'],
         'recommended_image_models': entry['recommended_image_models'],
         'keyframe_policy': entry['keyframe_policy'],
+        'asset_pack_checklist': {
+            'character_views': '按模型分流：① Seedance 2.5/2.6、HappyWan、MAGI-2（mixed2video）支持直喂角色多视图设定板（优选「上部高清正脸 + 下部无头/弱脸全身正背」程序化无损横拼），正文必写「仅取外貌与服装，不继承分栏边框/浅灰底/棚拍平光」；② Veo/Flow Omni/Kling O3·4.5/I2V 须拆分为独立单视角（ref_<name>_front/3q/back.png）。',
+            'environment_plates': '为每个核心场景独立准备纯净无人环境空景图（env_<scene>.png），锁定透视、色温与空间结构。',
+            'prop_plates': '独立道具/产品净图（prop_<item>.png），与角色图分离绑定。',
+            'keyframe_only_when': '仅在强光影名场面、精确构图特写、同场尾帧接力、密字定版或吃首尾帧的模型（如 Kling 4.5 / Veo Frames）时才先合关键帧并走 keyframe_anchored。',
+        },
+        'reference_routes': REFERENCE_ROUTE_SPECS,
         'anti_stiffness_rules': entry['anti_stiffness_rules'],
         'post_rescue_tools': entry['post_rescue_tools'],
+        'recommended_canvas_blueprints': [
+            {'id': bp_id, **CANVAS_WORKFLOW_BLUEPRINTS[bp_id]}
+            for bp_id in GENRE_TO_BLUEPRINTS.get(g, ())
+            if bp_id in CANVAS_WORKFLOW_BLUEPRINTS
+        ],
         'shot_role': role_norm,
         'shot_role_advice': role_advice,
     }
@@ -950,6 +1273,18 @@ def _compose_style_clause(spec, *, lang, medium):
         items.append(_pick_text(FILM_STOCK_PRESETS[spec['film_stock']], lang=lang, medium=medium))
     if spec.get('lighting'):
         items.append(_pick_text(LIGHTING_PRESETS[spec['lighting']], lang=lang, medium=medium))
+    if spec.get('optical_filter'):
+        items.append(_pick_text(OPTICAL_FILTER_PRESETS[spec['optical_filter']], lang=lang, medium=medium))
+    if (
+        spec.get('reference_strategy') == 'asset_modular'
+        and medium == 'live_action'
+        and spec.get('lighting') not in (None, 'soft_natural', 'cel_flat')
+    ):
+        items.append(
+            'subjects inherit environmental illumination and shadows from the empty plate, discarding flat studio reference lighting'
+            if lang == 'en'
+            else '人物完全受环境空景主光与漫反射照明，舍弃参考图棚拍平光'
+        )
     notes = str(spec.get('style_notes') or '').strip()
     if notes:
         items.append(notes)
@@ -1443,6 +1778,25 @@ def _normalize_shot_spec(raw):
     else:
         film_stock = None
 
+    optical_filter = raw.get('optical_filter')
+    if optical_filter is not None and str(optical_filter).strip():
+        optical_filter = str(optical_filter).strip().lower()
+        if optical_filter not in OPTICAL_FILTER_PRESETS:
+            raise ValueError(f'Unknown optical_filter {optical_filter!r}; choose from {", ".join(OPTICAL_FILTER_PRESETS)}')
+    else:
+        optical_filter = None
+
+    reference_strategy = raw.get('reference_strategy')
+    if reference_strategy is not None and str(reference_strategy).strip():
+        reference_strategy = str(reference_strategy).strip().lower()
+        if reference_strategy not in prompt_guard.REFERENCE_STRATEGIES:
+            raise ValueError(
+                f'Unknown reference_strategy {reference_strategy!r}; '
+                f'choose from {", ".join(prompt_guard.REFERENCE_STRATEGIES)}'
+            )
+    else:
+        reference_strategy = None
+
     return {
         **raw,
         'model': model,
@@ -1456,6 +1810,9 @@ def _normalize_shot_spec(raw):
         'lens': lens,
         'lighting': lighting,
         'film_stock': film_stock,
+        'optical_filter': optical_filter,
+        'reference_strategy': reference_strategy,
+        'back_to_front_reveal': bool(raw.get('back_to_front_reveal')),
     }
 
 
@@ -1491,6 +1848,8 @@ def compile_shot_prompt(spec):
         has_end_frame=bool(norm.get('has_end_frame') or norm.get('end_frame') or norm.get('end_frame_from')),
         submodel=norm.get('submodel'),
         strict_camera=not (is_delta_edit or is_video_mirror_motion),
+        ref_strategy=norm.get('reference_strategy'),
+        back_to_front_reveal=norm.get('back_to_front_reveal'),
     )
     errors = []
 
@@ -1501,6 +1860,7 @@ def compile_shot_prompt(spec):
         'medium': medium,
         'lang': lang,
         'is_video': is_video,
+        'reference_strategy': norm.get('reference_strategy'),
         'prompt': prompt_text,
         'negative_prompt': negative_prompt,
         'camera_spec': {
@@ -1594,11 +1954,13 @@ def cmd_compile(args):
         k: getattr(args, k)
         for k in ('model', 'submodel', 'medium', 'lang', 'scale', 'lens', 'camera_move', 'speed', 'phase',
                   'trigger', 'end_state', 'subject', 'action', 'environment', 'lighting',
-                  'film_stock', 'dialogue', 'sfx', 'ambient', 'duration', 'aspect',
+                  'film_stock', 'optical_filter', 'reference_strategy', 'dialogue', 'sfx', 'ambient', 'duration', 'aspect',
                   'camera_side', 'flow_direction', 'style_notes', 'edit_instruction',
                   'on_screen_text', 'character_orientation')
         if getattr(args, k, None) is not None
     }
+    if getattr(args, 'back_to_front_reveal', False):
+        defaults['back_to_front_reveal'] = True
     if getattr(args, 'has_initial_frame', False):
         defaults['has_initial_frame'] = True
     if getattr(args, 'has_end_frame', False):
@@ -1622,10 +1984,66 @@ def cmd_compile(args):
     return result
 
 
+def scaffold_paper_edit(shots, *, genre=None, workflow_mode=None, title=None, viral_gate=False):
+    """Build an openedit.paper_edit.v1 pre-shoot timeline skeleton with handles and triad audit."""
+    shot_list = [s for s in (shots or []) if isinstance(s, dict)]
+    triad = prompt_guard.audit_triad_storyboard(
+        shot_list, genre=genre, workflow_mode=workflow_mode, viral_gate=viral_gate,
+    )
+    timeline_beats = []
+    cursor = 0.0
+    for idx, s in enumerate(shot_list):
+        sid = str(s.get('id') or f'shot[{idx}]')
+        dur_raw = s.get('duration')
+        dur = float(dur_raw) if isinstance(dur_raw, (int, float)) and not isinstance(dur_raw, bool) and float(dur_raw) > 0 else None
+        hs_raw = s.get('handles_sec')
+        handles = float(hs_raw) if isinstance(hs_raw, (int, float)) and not isinstance(hs_raw, bool) and float(hs_raw) >= 0 else 1.0
+        start_sec = round(cursor, 2)
+        end_sec = round(cursor + dur, 2) if dur is not None else None
+        rec_gen = round(dur + handles * 2.0, 2) if dur is not None else None
+        if dur is not None:
+            cursor += dur
+        timeline_beats.append({
+            'id': sid,
+            'start_sec': start_sec,
+            'end_sec': end_sec,
+            'duration_sec': dur,
+            'handles_sec': handles,
+            'recommended_gen_duration_sec': rec_gen,
+            'scale': prompt_guard._extract_shot_scale(s),
+            'camera_move': s.get('camera_move'),
+            'beat_change': s.get('beat_change') or s.get('narrative_beat'),
+            'emotion_level': s.get('emotion_level'),
+            'entry_bridge': s.get('entry_bridge'),
+            'cut_motivation': s.get('cut_motivation'),
+            'audio_bridge': s.get('audio_bridge'),
+            'exit_residue_sec': s.get('exit_residue_sec', 0.5),
+        })
+    return {
+        'schema': 'openedit.paper_edit.v1',
+        'title': title or '',
+        'genre': genre,
+        'workflow_mode': workflow_mode,
+        'summary': {
+            'total_shots': triad['metrics']['total_shots'],
+            'total_planned_sec': triad['metrics']['total_planned_sec'],
+            'paper_asl': triad['metrics']['paper_asl'],
+            'paper_cv': triad['metrics']['paper_cv'],
+            'triad_status': triad['status'],
+        },
+        'timeline_beats': timeline_beats,
+        'triad_audit': triad,
+    }
+
+
 def cmd_lint(args):
     refs = list(getattr(args, 'ref', None) or [])
     prompt_text = getattr(args, 'prompt', None)
     strict_richness = bool(getattr(args, 'strict_richness', False))
+    viral_discipline = bool(getattr(args, 'viral_discipline', False))
+    viral_gate = bool(getattr(args, 'viral_gate', False))
+    triad_gate = bool(getattr(args, 'triad_gate', False))
+    paper_edit_out = getattr(args, 'paper_edit_out', None)
     is_video = bool(getattr(args, 'is_video', False))
     model_name = getattr(args, 'model', None)
     medium_name = getattr(args, 'medium', None)
@@ -1643,26 +2061,57 @@ def cmd_lint(args):
             submodel=getattr(args, 'submodel', None),
             strict_camera=bool(getattr(args, 'strict_camera', False)),
             strict_richness=strict_richness,
+            viral_discipline=viral_discipline,
+            ref_strategy=getattr(args, 'reference_strategy', None),
+            back_to_front_reveal=bool(getattr(args, 'back_to_front_reveal', False)),
         )
         if prompt_text
         else []
     )
     board_res = None
+    narr_res = None
+    triad_res = None
+    shots_list = []
+    wf_mode = getattr(args, 'workflow_mode', None)
+    genre = getattr(args, 'genre', None)
+    shots_title = None
     if getattr(args, 'cast_bible', None) or getattr(args, 'shots', None):
         bible = editor.read_json(args.cast_bible) if getattr(args, 'cast_bible', None) else {}
         shots_payload = editor.read_json(args.shots) if getattr(args, 'shots', None) else []
         shots_list = shots_payload.get('shots', shots_payload) if isinstance(shots_payload, dict) else shots_payload
-        wf_mode = getattr(args, 'workflow_mode', None) or (shots_payload.get('workflow_mode') if isinstance(shots_payload, dict) else None)
-        genre = getattr(args, 'genre', None) or (shots_payload.get('genre') if isinstance(shots_payload, dict) else None)
+        wf_mode = wf_mode or (shots_payload.get('workflow_mode') if isinstance(shots_payload, dict) else None)
+        genre = genre or (shots_payload.get('genre') if isinstance(shots_payload, dict) else None)
+        shots_title = shots_payload.get('title') if isinstance(shots_payload, dict) else None
         board_res = prompt_guard.validate_cast_and_blocking(
             bible, shots_list, valid_camera_moves=CINEMATIC_CAMERA_MOVES, workflow_mode=wf_mode, genre=genre,
-            strict_richness=strict_richness,
+            strict_richness=strict_richness, viral_discipline=viral_discipline,
+        )
+    if getattr(args, 'audit_narrative', False) or viral_gate:
+        if not getattr(args, 'shots', None):
+            flag_name = '--viral-gate' if viral_gate and not getattr(args, 'audit_narrative', False) else '--audit-narrative'
+            raise ValueError(f'{flag_name} requires --shots <storyboard.json>')
+        narr_res = prompt_guard.audit_storyboard_narrative(shots_list, genre=genre, viral_gate=viral_gate)
+    if triad_gate or paper_edit_out:
+        if not getattr(args, 'shots', None):
+            flag_name = '--paper-edit-out' if paper_edit_out and not triad_gate else '--triad-gate'
+            raise ValueError(f'{flag_name} requires --shots <storyboard.json>')
+        triad_res = prompt_guard.audit_triad_storyboard(
+            shots_list, genre=genre, workflow_mode=wf_mode, viral_gate=viral_gate,
         )
     if not prompt_text and board_res is None:
         raise ValueError('Provide --prompt or --shots/--cast-bible to lint')
     status = board_res['status'] if board_res is not None else 'passed'
     errors = list(board_res['errors']) if board_res is not None else []
-    warnings = prompt_warnings + (list(board_res['warnings']) if board_res is not None else [])
+    merged_tail = []
+    if triad_res is not None:
+        merged_tail.extend(triad_res['warnings'])
+    elif narr_res is not None:
+        merged_tail.extend(narr_res['warnings'])
+    warnings = list(dict.fromkeys(
+        prompt_warnings
+        + (list(board_res['warnings']) if board_res is not None else [])
+        + merged_tail
+    ))
     res = {
         'status': status,
         'errors': errors,
@@ -1670,6 +2119,15 @@ def cmd_lint(args):
         'prompt_warnings': prompt_warnings,
         'cast_blocking': board_res,
     }
+    if narr_res is not None:
+        res['narrative_audit'] = narr_res
+    if triad_res is not None:
+        res['triad_audit'] = triad_res
+    if paper_edit_out:
+        pe = scaffold_paper_edit(
+            shots_list, genre=genre, workflow_mode=wf_mode, title=shots_title, viral_gate=viral_gate,
+        )
+        res['paper_edit_output'] = _write_new_json(paper_edit_out, pe)
     if prompt_text and (is_video or (model_name in VIDEO_MODELS)):
         res['richness'] = prompt_guard.score_video_prompt_richness(prompt_text, medium=medium_name)
     return res
@@ -1686,7 +2144,7 @@ def main():
     p_list = sub.add_parser('list', help='List camera moves, phases, scales, lenses, lighting, film stocks, models, workflows, and genres')
     p_list.add_argument(
         '--category',
-        choices=('all', 'camera', 'phase', 'scale', 'lens', 'lighting', 'film_stock', 'models', 'workflows', 'genres', 'model_profiles'),
+        choices=('all', 'camera', 'phase', 'scale', 'lens', 'lighting', 'film_stock', 'optical_filter', 'reference_strategies', 'models', 'workflows', 'genres', 'model_profiles', 'blueprints'),
         default='all',
     )
 
@@ -1711,6 +2169,9 @@ def main():
     p_cmp.add_argument('--environment')
     p_cmp.add_argument('--lighting', choices=tuple(LIGHTING_PRESETS))
     p_cmp.add_argument('--film-stock', choices=tuple(FILM_STOCK_PRESETS))
+    p_cmp.add_argument('--optical-filter', choices=tuple(OPTICAL_FILTER_PRESETS))
+    p_cmp.add_argument('--reference-strategy', choices=prompt_guard.REFERENCE_STRATEGIES, help='Reference routing strategy: asset_modular, keyframe_anchored, or pure_t2v')
+    p_cmp.add_argument('--back-to-front-reveal', action='store_true', help='Allow pairing a back-view keyframe with a front portrait ref for turn-around reveals')
     p_cmp.add_argument('--dialogue')
     p_cmp.add_argument('--sfx')
     p_cmp.add_argument('--ambient')
@@ -1743,9 +2204,16 @@ def main():
     p_lint.add_argument('--is-video', action='store_true')
     p_lint.add_argument('--strict-camera', action='store_true')
     p_lint.add_argument('--strict-richness', action='store_true', help='Warn when a video prompt lacks 6-dimension director detail')
+    p_lint.add_argument('--viral-discipline', action='store_true', help='Warn when a video prompt lacks empirical LibTV viral hygiene (no-BGM ambient, textless frame, anti-AI-gloss cues)')
     p_lint.add_argument('--ref', action='append', default=[])
+    p_lint.add_argument('--reference-strategy', choices=prompt_guard.REFERENCE_STRATEGIES)
+    p_lint.add_argument('--back-to-front-reveal', action='store_true')
     p_lint.add_argument('--cast-bible')
     p_lint.add_argument('--shots')
+    p_lint.add_argument('--audit-narrative', action='store_true', help='Run mute-pantomime hook, ambient-density, prop monotonicity, and cold/warm contrast checks on --shots')
+    p_lint.add_argument('--viral-gate', action='store_true', help='Enforce data-backed LibTV viral retention gates (no black open/mid-resets, <=4s opening cut, <=5s hook line, varied CV, concrete anchors) on --shots')
+    p_lint.add_argument('--triad-gate', action='store_true', help='Run pre-shoot Screenwriter + Director + Editor paper-edit triad audit on --shots')
+    p_lint.add_argument('--paper-edit-out', help='Write openedit.paper_edit.v1 pre-shoot timeline skeleton JSON from --shots')
     p_lint.add_argument('--workflow-mode', choices=prompt_guard.WORKFLOW_MODES)
     p_lint.add_argument('--genre', choices=tuple(GENRE_WORKFLOW_MATRIX))
 

@@ -453,6 +453,12 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             ('科幻 冰山法则 武侠 探针镜头 高速升格 双倍速对口型 MV', 'reference/genre-playbooks'),
             ('视觉故事 对比亲和 三角形机位 Short-siding BBC五镜头 Ekonte 一拍二', 'reference/storyboard-blocking-camera'),
             ('Veo 3.1 对白字数预算 FLUX 无负向词 Midjourney oref 伦勃朗光 CineStill 800T', 'reference/prompt-compilation-craft'),
+            ('静音哑剧测试 过度文艺 冷暖对撞 audit_narrative 道具单调性', 'reference/screenwriting-craft'),
+            ('blooper-qc vlm-review 1s/12帧 review_sheets 穿帮审查', 'editing'),
+            ('blooper-qc vlm-review 1s/12帧 云端审片 flagged_review_sheets', 'production'),
+            ('全网爆款 viral_gate 黑场开场 节奏方差', 'reference/screenwriting-craft'),
+            ('去AI光滑 无背景音乐 viral_discipline', 'reference/aigc-production-workflows'),
+            ('LibTV 42部 22份画布 爆款中位数', 'reference/cases/creative-cases'),
         ):
             with self.subTest(query=query):
                 hits = api.search_knowledge(query, 5)['results']
@@ -468,10 +474,31 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             'Vidu Q4 Luma Ray 3 PixVerse V7 OmniHuman',
             'Wan VACE Aleph 产品替换 重打光 动势优先',
             'Sora 2 停服 Qwen Image 3.0 Seedream 5.5',
+            '角色多视图 无人空景 asset_modular keyframe_anchored 三脚架',
         ):
             with self.subTest(query=query):
                 hits = api.search_knowledge(query, 5)['results']
                 self.assertIn('reference/aigc-production-workflows', {r['guide'] for r in hits}, (query, hits))
+
+    def test_libtv_canvas_workflows_guide_is_registered_lean_and_searchable(self):
+        self.assertIn('reference/libtv-canvas-workflows', api.paths()['guides'])
+        txt = api.read_guide('reference/libtv-canvas-workflows')
+        self.assertTrue(txt.strip())
+        self.assertLess(len(txt.encode('utf-8')), 18000)
+        for q, expected in (
+            ('LibTV 创作精选 画布工作流 九宫格拆帧 音色锚定', 'reference/libtv-canvas-workflows'),
+            ('断链引用 BGM冲突 辅助板泄漏', 'reference/libtv-canvas-workflows'),
+            ('LibTV 6011部 340份画布', 'reference/cases/creative-cases'),
+        ):
+            with self.subTest(query=q):
+                hits = api.search_knowledge(q, 5)['results']
+                self.assertIn(expected, {r['guide'] for r in hits}, (q, hits))
+
+    def test_triad_preproduction_gate_guide_is_searchable(self):
+        hits = api.search_knowledge('三脑门禁 纸面粗剪 triad-gate 编剧 导演 剪辑', 5)['results']
+        self.assertIn('reference/screenwriting-craft', {r['guide'] for r in hits}, hits)
+        hints = [h['anchor'] for r in hits for h in r.get('capability_hints', [])]
+        self.assertIn('prompt-craft', hints, hits)
 
 
 class KnowledgeMcpTests(unittest.IsolatedAsyncioTestCase):

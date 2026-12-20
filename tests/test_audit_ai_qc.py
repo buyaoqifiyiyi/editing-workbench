@@ -3,8 +3,10 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import wave
@@ -210,6 +212,7 @@ class PromotedExperienceGuardTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix='openedit-promoted-guards-')
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.ffmpeg = audit_project.core.tool('ffmpeg')
 
     def test_caption_qc_detects_frame_collision_trailing_period_and_pace_outlier(self):
         plan = {
@@ -404,6 +407,189 @@ class PromotedExperienceGuardTests(unittest.TestCase):
         self.assertEqual(len(res['pairs']), 1)
         self.assertEqual(len(res['shocks']), 1)
         self.assertGreater(res['shocks'][0]['delta_oklab'], 0.4)
+
+    def test_audit_review_gate_flags_missing_cloud_review_and_maps_review_sheets(self):
+        fake_rs = {
+            'sheet_count': 3,
+            'sheets': [
+                {'second': 0, 'path': str(self.root / 'sec_000.jpg')},
+                {'second': 1, 'path': str(self.root / 'sec_001.jpg')},
+                {'second': 2, 'path': str(self.root / 'sec_002.jpg')},
+            ],
+        }
+        gate_missing = audit_project._build_review_gate(
+            self.root / 'export.mp4',
+            {'duration': 20.0},
+            fake_rs,
+            {'residue_frames': [{'time_s': 1.4}]},
+            {'blowout_frames': [], 'black_frames': [{'time': 2.2}]},
+            {'shocks': []},
+            {'frozen_segments': []},
+            profile_name='short_drama',
+            out_dir=self.root / 'audit_out',
+            require_cloud_review=True,
+        )
+        self.assertFalse(gate_missing['pass_gate'])
+        self.assertEqual(gate_missing['flagged_seconds'], [1, 2])
+        self.assertEqual([x['second'] for x in gate_missing['flagged_review_sheets']], [1, 2])
+        self.assertTrue(any('blooper-qc' in w and 'vlm-review' in w for w in gate_missing['warnings']), gate_missing)
+
+        b_rep = self.root / 'blooper-report.json'
+        v_rep = self.root / 'vlm-review-report.json'
+        b_rep.write_text(json.dumps({'status': 'passed'}), encoding='utf-8')
+        v_rep.write_text(json.dumps({'status': 'passed'}), encoding='utf-8')
+        gate_ok = audit_project._build_review_gate(
+            self.root / 'export.mp4',
+            {'duration': 20.0},
+            fake_rs,
+            {},
+            {},
+            {},
+            {},
+            profile_name='short_drama',
+            out_dir=self.root / 'audit_out',
+            blooper_report=b_rep,
+            vlm_report=v_rep,
+            require_cloud_review=True,
+        )
+        self.assertTrue(gate_ok['pass_gate'], gate_ok)
+        self.assertEqual(gate_ok['warnings'], [])
+
+    def test_audit_viral_pacing_qc_flags_black_flat_and_passes_dynamic_hook(self):
+        # 1. Black-open, silent, zero-cut clip -> fails viral_pacing_qc
+        bad_mp4 = self.root / 'bad_viral.mp4'
+        subprocess.run([
+            self.ffmpeg, '-y', '-v', 'error',
+            '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=24:d=6',
+            '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono',
+            '-t', '6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(bad_mp4),
+        ], check=True)
+        bad_plan_p = self.root / 'bad_plan.json'
+        bad_plan_p.write_text(json.dumps({
+            'schema_version': 1,
+            'name': 'bad-viral-test',
+            'canvas': {'width': 320, 'height': 180, 'fps': 24},
+            'clips': [{'path': str(bad_mp4), 'start': 0.0, 'duration': 6.0, 'source_in': 0.0, 'track': 'video'}],
+            'captions': [{'start': 5.2, 'duration': 0.8, 'text': '你好'}],
+        }), encoding='utf-8')
+        bad_args = SimpleNamespace(
+            plan=str(bad_plan_p), out=str(self.root / 'out_bad_viral'), export=str(bad_mp4),
+            build_dir=None, beats=None, preset='streaming', profile=None,
+            contact_sheet=False, visual_qc=False, motion_review=False, review_sheets=False,
+            inspect_frames=False, dense_step=None, inspect_max=12, font_check=None,
+            blooper_report=None, vlm_report=None, require_cloud_review=False,
+            viral_pacing=True, viral_style='viral_narrative', transcript=None,
+            sheet_frames=8, overlap_tolerance=0.01,
+        )
+        bad_rep = audit_project.run_audit(bad_args)
+        vpq_bad = bad_rep['viral_pacing_qc']
+        self.assertFalse(vpq_bad['pass_qc'], vpq_bad)
+        joined_bad = '\n'.join(vpq_bad['warnings'])
+        self.assertIn('black/near-black card', joined_bad)
+        self.assertIn('Slow opening cut', joined_bad)
+        self.assertIn('Excess dead-air silence', joined_bad)
+        self.assertIn('Weak opening 3s loudness', joined_bad)
+        self.assertIn('Late first dialogue/VO hook', joined_bad)
+
+        # 2. Bright rapid-cut varied-CV loud clip with mega-segment transcript capping check
+        good_mp4 = self.root / 'good_viral.mp4'
+        segs_spec = [('red', 1.2), ('white', 0.8), ('blue', 1.0), ('yellow', 5.2), ('green', 0.8), ('cyan', 3.0)]
+        inputs = []
+        filter_parts = []
+        for idx, (col, dur) in enumerate(segs_spec):
+            inputs.extend(['-f', 'lavfi', '-i', f'color=c={col}:s=320x180:r=24:d={dur}'])
+            filter_parts.append(f'[{idx}:v]')
+        fc = ''.join(filter_parts) + f'concat=n={len(segs_spec)}:v=1:a=0[v]'
+        subprocess.run([
+            self.ffmpeg, '-y', '-v', 'error', *inputs,
+            '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=16000:duration=12',
+            '-filter_complex', fc, '-map', '[v]', '-map', f'{len(segs_spec)}:a',
+            '-af', 'volume=1.8', '-t', '12',
+            '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(good_mp4),
+        ], check=True)
+        # Include a 10s mega-segment with only 6 chars to prove eff_speech_cov_pct caps Whisper VAD stretching!
+        tr_p = self.root / 'good_tr.json'
+        tr_p.write_text(json.dumps([
+            {'start': 0.1, 'end': 10.1, 'text': '你只有四个月'},
+            {'start': 10.2, 'end': 11.8, 'text': '签下去就晚了别回头快走啊'},
+        ], ensure_ascii=False), encoding='utf-8')
+        good_plan_p = self.root / 'good_plan.json'
+        good_plan_p.write_text(json.dumps({
+            'schema_version': 1,
+            'name': 'good-viral-test',
+            'canvas': {'width': 320, 'height': 180, 'fps': 24},
+            'clips': [{'path': str(good_mp4), 'start': 0.0, 'duration': 12.0, 'source_in': 0.0, 'track': 'video'}],
+        }), encoding='utf-8')
+        good_args = SimpleNamespace(
+            plan=str(good_plan_p), out=str(self.root / 'out_good_viral'), export=str(good_mp4),
+            build_dir=None, beats=None, preset='streaming', profile=None,
+            contact_sheet=False, visual_qc=False, motion_review=False, review_sheets=False,
+            inspect_frames=False, dense_step=None, inspect_max=12, font_check=None,
+            blooper_report=None, vlm_report=None, require_cloud_review=False,
+            viral_pacing=True, viral_style='viral_narrative', transcript=str(tr_p),
+            sheet_frames=8, overlap_tolerance=0.01,
+        )
+        good_rep = audit_project.run_audit(good_args)
+        vpq_good = good_rep['viral_pacing_qc']
+        self.assertTrue(vpq_good['pass_qc'], vpq_good)
+        self.assertEqual(vpq_good['warnings'], [])
+        self.assertFalse(vpq_good['metrics']['starts_black_card'])
+        # Capped eff_speech_cov_pct should be far below raw 97.5% segment span!
+        self.assertLess(vpq_good['metrics']['eff_speech_cov_pct'], 50.0, vpq_good['metrics'])
+
+    def test_audit_motion_qc_catches_mid_transition_black_flash(self):
+        w, h, fps = 320, 180, 24
+        frames = []
+        for idx in range(72):  # 3.0s video
+            fr = np.full((h, w, 3), (95, 110, 125), dtype=np.uint8)
+            if idx in (36, 37):  # 2-frame black flash at t=1.50s (inside [0.60, 1.50+?], keep >1.5s from tail!)
+                fr[:] = (1, 1, 1)
+            frames.append(fr)
+        # Actually use 4.0s (96f) so 1.50s is strictly inside [0.60, 2.50]!
+        for idx in range(72, 96):
+            frames.append(np.full((h, w, 3), (105, 120, 130), dtype=np.uint8))
+
+        raw_path = self.root / 'mid_black.rgb24'
+        with open(raw_path, 'wb') as f:
+            for fr in frames:
+                f.write(fr.tobytes())
+        wav_path = self.root / 'tone4s.wav'
+        sr = 48000
+        t = np.arange(sr * 4, dtype=np.float64) / sr
+        _write_wav(wav_path, np.column_stack((0.18 * np.sin(2 * np.pi * 440 * t), 0.18 * np.sin(2 * np.pi * 554 * t))), sr=sr)
+        out_mp4 = self.root / 'mid_black.mp4'
+        core.run([
+            core.tool('ffmpeg'), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+            '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{h}', '-r', str(fps), '-i', str(raw_path),
+            '-i', str(wav_path),
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '14', '-pix_fmt', 'yuv420p',
+            '-c:a', 'aac', '-b:a', '128k', '-shortest', str(out_mp4),
+        ], timeout=60)
+        raw_path.unlink(missing_ok=True)
+
+        plan_p = self.root / 'mb_plan.json'
+        plan_p.write_text(json.dumps({
+            'schema_version': 1,
+            'name': 'mid-black-flash-test',
+            'canvas': {'width': w, 'height': h, 'fps': fps},
+            'clips': [{'path': str(out_mp4), 'start': 0.0, 'duration': 4.0, 'source_in': 0.0, 'track': 'video'}],
+        }), encoding='utf-8')
+        args = SimpleNamespace(
+            plan=str(plan_p), out=str(self.root / 'out_mb'), export=str(out_mp4),
+            build_dir=None, beats=None, preset='streaming', profile=None,
+            contact_sheet=False, visual_qc=False, motion_review=False, review_sheets=False,
+            inspect_frames=False, dense_step=None, inspect_max=12, font_check=None,
+            blooper_report=None, vlm_report=None, require_cloud_review=False,
+            viral_pacing=False, viral_style='viral_narrative', transcript=None,
+            sheet_frames=8, overlap_tolerance=0.01,
+        )
+        rep = audit_project.run_audit(args)
+        mbf = rep['motion_qc']['mid_black_flashes']
+        self.assertTrue(mbf, rep['motion_qc'])
+        self.assertAlmostEqual(mbf[0]['start'], 1.50, delta=0.15)
+        self.assertTrue(any('mid-video black flash' in w for w in rep['attention_reasons']), rep['attention_reasons'])
+        self.assertIsNotNone(rep['inspect_frames'])
+        self.assertGreaterEqual(rep['inspect_frames']['count'], 1)
 
 
 if __name__ == '__main__':

@@ -71,8 +71,23 @@ class ExtensionsTests(unittest.TestCase):
             self.assertTrue((sidecar_dir / 'index.html').is_file())
             sidecar_cfg = json.loads((sidecar_dir / 'sidecar.json').read_text(encoding='utf-8'))
             self.assertTrue(sidecar_cfg['has_web_ui'])
-            self.assertEqual(sidecar_cfg['ui_config']['views'][0]['entrypoint'], 'SIDECAR_UI_ENTRYPOINT_AUX_PANE')
+            self.assertEqual(
+                [v['entrypoint'] for v in sidecar_cfg['ui_config']['views']],
+                ['SIDECAR_UI_ENTRYPOINT_AUX_PANE', 'SIDECAR_UI_ENTRYPOINT_SIDEBAR'],
+            )
             self.assertEqual(sidecar_cfg['env']['OPENEDIT_PYTHON'], str(Path(sys.executable).resolve()))
+
+            canvas_dir = core_dir / 'sidecars' / 'canvas_ui'
+            self.assertTrue((canvas_dir / 'main.mjs').is_file())
+            self.assertTrue((canvas_dir / 'index.html').is_file())
+            canvas_cfg = json.loads((canvas_dir / 'sidecar.json').read_text(encoding='utf-8'))
+            self.assertTrue(canvas_cfg['has_web_ui'])
+            self.assertEqual(canvas_cfg['display_name'], '制片画布')
+            self.assertEqual(
+                [v['entrypoint'] for v in canvas_cfg['ui_config']['views']],
+                ['SIDECAR_UI_ENTRYPOINT_AUX_PANE', 'SIDECAR_UI_ENTRYPOINT_SIDEBAR'],
+            )
+            self.assertEqual(canvas_cfg['env']['OPENEDIT_PYTHON'], str(Path(sys.executable).resolve()))
 
     def test_install_core_plugin_deduplicates_legacy_global_mcp(self):
         with tempfile.TemporaryDirectory(prefix='openedit-ext-dedup-') as tmp:

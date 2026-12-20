@@ -41,7 +41,8 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual({t.name for t in tools.tools},
                                      {'describe_operations', 'read_guide', 'search_knowledge',
                                       'start_job', 'job_status', 'read_job_output', 'cancel_job', 'craft_session', 'preview_frame', 'multicam_preview', 'effectcraft_layout', 'desktop_screenshot', 'caption_review',
-                                      'workbench_panel', 'wb_state', 'wb_install', 'wb_uninstall', 'wb_settings', 'wb_check_release', 'wb_login', 'wb_open_ego'})
+                                      'workbench_panel', 'wb_state', 'wb_install', 'wb_uninstall', 'wb_settings', 'wb_check_release', 'wb_login', 'wb_open_ego',
+                                      'workbench_canvas', 'wb_canvas_rpc'})
                     discovered = await client.call_tool('describe_operations', {})
                     self.assertFalse(discovered.is_error)
                     for op in ('doctor', 'validate', 'build', 'render-overlay', 'filmcraft-exec', 'effectcraft-exec'):
@@ -99,7 +100,8 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                     {t.name for t in tools.tools},
                     {'describe_operations', 'read_guide', 'search_knowledge',
                      'start_job', 'job_status', 'read_job_output', 'cancel_job', 'craft_session', 'preview_frame', 'multicam_preview', 'effectcraft_layout', 'desktop_screenshot', 'caption_review',
-                     'workbench_panel', 'wb_state', 'wb_install', 'wb_uninstall', 'wb_settings', 'wb_check_release', 'wb_login', 'wb_open_ego'},
+                     'workbench_panel', 'wb_state', 'wb_install', 'wb_uninstall', 'wb_settings', 'wb_check_release', 'wb_login', 'wb_open_ego',
+                     'workbench_canvas', 'wb_canvas_rpc'},
                 )
                 described = (await client.call_tool('describe_operations', {})).structured_content
                 self.assertIn('validate', described['operation_schemas'])
@@ -158,8 +160,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                 tools = {t.name: t for t in (await client.list_tools()).tools}
                 panel_tool = tools['workbench_panel']
                 self.assertEqual(panel_tool.meta['ui']['resourceUri'], 'ui://openedit/workbench.html')
-                entrypoints = panel_tool.meta['com.google.antigravity/ui']['entrypoints']
-                self.assertEqual({e['type'] for e in entrypoints}, {'aux_pane', 'global'})
+                self.assertNotIn('com.google.antigravity/ui', panel_tool.meta)
                 for app_tool_name in (
                     'wb_state',
                     'wb_install',
@@ -183,6 +184,40 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(Path(panel_res['core']['plugins_dir']), plugins_dir.resolve())
                 state_res = (await client.call_tool('wb_state', {})).structured_content
                 self.assertEqual({e['id'] for e in state_res['extensions']}, {'gflow', 'colab', 'libtv', 'hyperframes', 'motion'})
+
+                canvas_tool = tools['workbench_canvas']
+                self.assertEqual(canvas_tool.meta['ui']['resourceUri'], 'ui://openedit/canvas.html')
+                self.assertNotIn('com.google.antigravity/ui', canvas_tool.meta)
+                self.assertEqual(tools['wb_canvas_rpc'].meta['ui']['visibility'], ['app'])
+                canvas_res = await client.read_resource('ui://openedit/canvas.html')
+                canvas_html = canvas_res.contents[0].text
+                self.assertIn('制片画布', canvas_html)
+                self.assertIn('ui/initialize', canvas_html)
+
+                rpc_bad = (await client.call_tool('wb_canvas_rpc', {'action': 'read_media', 'payload': {'project': 'nope', 'path': '../../etc/passwd'}})).structured_content
+                self.assertEqual(rpc_bad['status'], 'failed')
+
+    async def test_workbench_canvas_rpc_fresh_disk(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-mcp-canvas-') as state:
+            eng = Path(state) / 'eng'
+            with patch.dict(os.environ, {'OPENEDIT_ENGINE_DIR': str(eng)}):
+                async with Client(create_server(state, check_releases=False)) as client:
+                    boot = (await client.call_tool('workbench_canvas', {})).structured_content
+                    self.assertIn('projects', boot)
+                    self.assertIn('providers', boot)
+                    self.assertIn('active_canvas', boot)
+                    created = (await client.call_tool('wb_canvas_rpc', {'action': 'create_project', 'payload': {'title': '测试画布'}})).structured_content
+                    pid = created['project']['id']
+                    projs = (await client.call_tool('wb_canvas_rpc', {'action': 'projects'})).structured_content
+                    self.assertEqual([p['id'] for p in projs['projects']], [pid])
+                    saved = (await client.call_tool('wb_canvas_rpc', {
+                        'action': 'save_providers',
+                        'payload': {'providers': [{'id': 'tmp', 'name': 'Tmp', 'kind': 'custom', 'base_url': 'https://api.example.com', 'protocol': 'openai-tasks', 'api_key': 'sk_1234567890'}]},
+                    })).structured_content
+                    self.assertEqual([p['id'] for p in saved['providers']], ['tmp'])
+                    self.assertNotIn('sk_1234567890', json.dumps(saved))
+                    removed = (await client.call_tool('wb_canvas_rpc', {'action': 'save_providers', 'payload': {'remove_ids': ['tmp']}})).structured_content
+                    self.assertEqual(removed['providers'], [])
 
     async def test_active_job_discovery_and_wb_install_reattach(self):
         with tempfile.TemporaryDirectory(prefix='openedit-mcp-reattach-') as state:

@@ -27,14 +27,17 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[mcp]"
-          python -m unittest tests.test_api tests.test_extensions tests.test_mcp tests.test_bootstrap tests.test_workbench_release -v
+          python -m unittest tests.test_api tests.test_extensions tests.test_mcp tests.test_bootstrap tests.test_workbench_release tests.test_canvas_lite -v
 
       - name: Verify UI bundle builds cleanly
         run: |
           cd ui/workbench-panel
           npm ci
           npm run build
+          node ../workbench-canvas-lite/build.mjs
           test -s ../../src/openedit_engine/runtime/ui/workbench_panel.html
+          test -s ../../src/openedit_engine/runtime/ui/canvas_panel.html
+          test -s ../../src/openedit_engine/runtime/plugins/editing-workbench/sidecars/canvas_ui/index.html
 
       - name: Package release metadata
         if: startsWith(github.ref, 'refs/tags/v')

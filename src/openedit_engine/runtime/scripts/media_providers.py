@@ -1,0 +1,1746 @@
+#!/usr/bin/env python3
+"""Pluggable media API provider store, dynamic catalog sync, cost estimation, and async execution.
+
+Pre-configured providers (verified against live API schemas):
+- orbis: https://api.orbiorbi.com (catalog: https://orbiorbi.com/api/catalog/models?currency=CNY)
+  Supports Smart Key + optional per-route keys, async /v1/tasks (openai-video) and sync
+  /v1/images/generations (image-generation). Never forwards Bearer key to external CDN downloads.
+- wuwu: https://wuwu055.top (catalog: https://wuwu055.top/v1/public/catalog.json)
+  Async /v1/videos with idempotency_key, poll /v1/videos/{id} (never calls /cancel -> 403),
+  download /v1/videos/{id}/content WITH Bearer auth.
+- custom: User-defined OpenAI-compatible providers (openai-tasks, openai-images, wuwu-videos).
+"""
+from __future__ import annotations
+
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import hashlib
+import json
+import mimetypes
+import os
+from pathlib import Path
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+_SRC_DIR = Path(__file__).resolve().parents[3]
+for _p in (str(_SRC_DIR), str(_SCRIPTS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import bootstrap_tools
+import runtime_common
+
+CONFIG_FILE = 'canvas-providers.json'
+CATALOG_CACHE_DIR = 'catalog-cache'
+UPLOAD_CACHE_FILE = '.canvas-upload-cache.json'
+_SAFE_PROVIDER_ID_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,48}$')
+_DEFAULT_TIMEOUT = 30
+_USER_AGENT = 'OpenEditCanvas/1.0'
+
+ORBIS_CATALOG_URL = 'https://orbiorbi.com/api/catalog/models?currency=CNY'
+ORBIS_MODEL_DETAIL_URL = 'https://orbiorbi.com/api/catalog/model?currency=CNY&key={key}'
+WUWU_CATALOG_URL = 'https://wuwu055.top/v1/public/catalog.json'
+
+DEFAULT_PROVIDERS: dict[str, dict] = {}
+
+PROVIDER_TEMPLATES: dict[str, dict] = {
+    'wuwu': {
+        'id': 'wuwu',
+        'name': 'Wuwu 视频生成',
+        'kind': 'wuwu',
+        'base_url': 'https://wuwu055.top',
+        'catalog_url': WUWU_CATALOG_URL,
+        'protocol': 'wuwu-videos',
+        'download_auth': 'always',
+        'notes': 'POST /v1/videos（带幂等键）；不支持取消；下载成片须携带 Bearer Key。',
+    },
+    'orbis': {
+        'id': 'orbis',
+        'name': 'Orbis AI',
+        'kind': 'orbis',
+        'base_url': 'https://api.orbiorbi.com',
+        'catalog_url': ORBIS_CATALOG_URL,
+        'protocol': 'auto',
+        'download_auth': 'same_origin',
+        'notes': '按量中转站，支持智能 Key 或按线路独立 Key；按目录自动匹配协议。',
+    },
+    'openai_tasks': {
+        'id': '',
+        'name': 'OpenAI 兼容异步任务',
+        'kind': 'custom',
+        'base_url': 'https://api.example.com',
+        'catalog_url': '',
+        'protocol': 'openai-tasks',
+        'download_auth': 'same_origin',
+        'notes': 'POST /v1/tasks -> GET /v1/tasks/{id}。',
+    },
+    'openai_images': {
+        'id': '',
+        'name': 'OpenAI 兼容生图',
+        'kind': 'custom',
+        'base_url': 'https://api.example.com',
+        'catalog_url': '',
+        'protocol': 'openai-images',
+        'download_auth': 'same_origin',
+        'notes': 'POST /v1/images/generations。',
+    },
+}
+
+DEFAULT_UPLOADER = {
+    'mode': 'none',  # 'none' | 'custom_http' | 'litterbox' | 'uguu'
+    'url': '',
+    'field': 'file',
+    'headers': {},
+    'json_path': 'url',
+    'ttl_hours': 24,
+}
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+
+
+def _engine_dir(engine_dir=None) -> Path:
+    if engine_dir is not None:
+        return Path(os.path.expandvars(str(engine_dir))).expanduser().resolve()
+    env_override = os.environ.get('OPENEDIT_ENGINE_DIR', '').strip()
+    if env_override:
+        return Path(os.path.expandvars(env_override)).expanduser().resolve()
+    return bootstrap_tools.default_engine_dir()
+
+
+def config_path(engine_dir=None) -> Path:
+    return _engine_dir(engine_dir) / CONFIG_FILE
+
+
+def catalog_cache_path(provider_id: str, engine_dir=None) -> Path:
+    pid = _validate_provider_id(provider_id)
+    return _engine_dir(engine_dir) / CATALOG_CACHE_DIR / f'{pid}.json'
+
+
+def _validate_provider_id(value: str) -> str:
+    cleaned = str(value or '').strip().lower()
+    if not _SAFE_PROVIDER_ID_RE.fullmatch(cleaned):
+        raise ValueError(f'Invalid provider id: {value!r}')
+    return cleaned
+
+
+def _validate_http_url(raw: str, label: str = 'url', *, allow_empty: bool = False) -> str:
+    cleaned = str(raw or '').strip()
+    if not cleaned:
+        if allow_empty:
+            return ''
+        raise ValueError(f'{label} must not be empty')
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme not in ('https', 'http') or not parsed.netloc:
+        raise ValueError(f'{label} must be an http(s):// URL: {cleaned}')
+    return cleaned.rstrip('/')
+
+
+def mask_secret(value: str) -> str:
+    """Return a non-reversible masked key preview suitable for UI/MCP output."""
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    if len(text) <= 8:
+        return '*' * len(text)
+    if text.startswith(('sk-', 'wwu_')) and len(text) > 10:
+        prefix_len = 6 if text.startswith('wwu_') else 5
+        return f'{text[:prefix_len]}***{text[-4:]}'
+    return f'{text[:3]}***{text[-4:]}'
+
+
+def _default_config_doc() -> dict:
+    return {
+        'schema': 'openedit.canvas_providers.v1',
+        'providers': json.loads(json.dumps(DEFAULT_PROVIDERS)),
+        'uploader': json.loads(json.dumps(DEFAULT_UPLOADER)),
+        'updated_at': _now_iso(),
+    }
+
+
+def load_config(engine_dir=None) -> dict:
+    """Load provider configuration from engine_dir/canvas-providers.json (includes secrets)."""
+    path = config_path(engine_dir)
+    if not path.is_file():
+        return _default_config_doc()
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8-sig'))
+    except (OSError, json.JSONDecodeError):
+        return _default_config_doc()
+    doc = _default_config_doc()
+    providers = raw.get('providers')
+    if isinstance(providers, dict):
+        for pid, entry in providers.items():
+            if not isinstance(entry, dict):
+                continue
+            try:
+                safe_id = _validate_provider_id(pid)
+            except ValueError:
+                continue
+            base = dict(PROVIDER_TEMPLATES.get(safe_id, {
+                'id': safe_id,
+                'name': safe_id,
+                'kind': 'custom',
+                'base_url': '',
+                'catalog_url': '',
+                'api_key': '',
+                'route_keys': {},
+                'protocol': 'openai-tasks',
+                'download_auth': 'same_origin',
+                'enabled': True,
+                'notes': '',
+                'models': [],
+            }))
+            base.setdefault('api_key', '')
+            base.setdefault('route_keys', {})
+            base.setdefault('enabled', True)
+            base.setdefault('models', [])
+            base.update(entry)
+            base['id'] = safe_id
+            if not isinstance(base.get('route_keys'), dict):
+                base['route_keys'] = {}
+            if not isinstance(base.get('models'), list):
+                base['models'] = []
+            doc['providers'][safe_id] = base
+    uploader = raw.get('uploader')
+    if isinstance(uploader, dict):
+        merged = dict(DEFAULT_UPLOADER)
+        merged.update(uploader)
+        if merged.get('mode') not in ('none', 'custom_http', 'litterbox', 'uguu'):
+            merged['mode'] = 'none'
+        if not isinstance(merged.get('headers'), dict):
+            merged['headers'] = {}
+        doc['uploader'] = merged
+    if raw.get('updated_at'):
+        doc['updated_at'] = str(raw['updated_at'])
+    return doc
+
+
+def save_config(doc: dict, engine_dir=None) -> Path:
+    """Persist provider config atomically."""
+    doc = dict(doc)
+    doc['schema'] = 'openedit.canvas_providers.v1'
+    doc['updated_at'] = _now_iso()
+    path = config_path(engine_dir)
+    runtime_common.write_json_atomic(path, doc)
+    try:
+        if os.name != 'nt':
+            os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return path
+
+
+def update_providers_config(payload: dict, engine_dir=None) -> dict:
+    """Merge UI/MCP provider updates while preserving masked/omitted existing keys."""
+    doc = load_config(engine_dir)
+    incoming_providers = payload.get('providers')
+    if isinstance(incoming_providers, dict):
+        # Support deleting custom providers via explicit remove_ids
+        pass
+    for remove_id in (payload.get('remove_ids') or []):
+        try:
+            rid = _validate_provider_id(remove_id)
+        except ValueError:
+            continue
+        doc['providers'].pop(rid, None)
+
+    if isinstance(incoming_providers, list):
+        incoming_map = {}
+        for item in incoming_providers:
+            if isinstance(item, dict) and item.get('id'):
+                incoming_map[str(item['id'])] = item
+    elif isinstance(incoming_providers, dict):
+        incoming_map = incoming_providers
+    else:
+        incoming_map = {}
+
+    for pid, patch in incoming_map.items():
+        if not isinstance(patch, dict):
+            continue
+        safe_id = _validate_provider_id(pid)
+        existing = dict(doc['providers'].get(safe_id) or {
+            'id': safe_id,
+            'name': str(patch.get('name') or safe_id).strip(),
+            'kind': str(patch.get('kind') or 'custom').strip(),
+            'base_url': '',
+            'catalog_url': '',
+            'api_key': '',
+            'route_keys': {},
+            'protocol': 'openai-tasks',
+            'download_auth': 'same_origin',
+            'enabled': True,
+            'notes': '',
+            'models': [],
+        })
+        for field in ('name', 'notes'):
+            if field in patch and patch[field] is not None:
+                existing[field] = str(patch[field]).strip()
+        if 'kind' in patch and patch['kind'] in ('orbis', 'wuwu', 'custom'):
+            existing['kind'] = patch['kind']
+        if 'protocol' in patch and patch['protocol'] in ('auto', 'openai-tasks', 'openai-images', 'wuwu-videos'):
+            existing['protocol'] = patch['protocol']
+        if 'download_auth' in patch and patch['download_auth'] in ('same_origin', 'always', 'never'):
+            existing['download_auth'] = patch['download_auth']
+        if 'enabled' in patch:
+            existing['enabled'] = bool(patch['enabled'])
+        if 'base_url' in patch and patch['base_url'] is not None:
+            existing['base_url'] = _validate_http_url(patch['base_url'], 'base_url', allow_empty=(safe_id in PROVIDER_TEMPLATES))
+        if 'catalog_url' in patch and patch['catalog_url'] is not None:
+            existing['catalog_url'] = _validate_http_url(patch['catalog_url'], 'catalog_url', allow_empty=True)
+        if 'clear_api_key' in patch and patch['clear_api_key']:
+            existing['api_key'] = ''
+        elif 'api_key' in patch and isinstance(patch['api_key'], str):
+            raw_key = patch['api_key'].strip()
+            if raw_key and '***' not in raw_key:
+                existing['api_key'] = raw_key
+        if 'route_keys' in patch and isinstance(patch['route_keys'], dict):
+            merged_rk = dict(existing.get('route_keys') or {})
+            for rk, rv in patch['route_keys'].items():
+                rk_s = str(rk).strip()
+                if not rk_s:
+                    continue
+                if rv is None or str(rv).strip() == '':
+                    merged_rk.pop(rk_s, None)
+                elif '***' not in str(rv):
+                    merged_rk[rk_s] = str(rv).strip()
+            existing['route_keys'] = merged_rk
+        if 'models' in patch and isinstance(patch['models'], list):
+            existing['models'] = [m for m in patch['models'] if isinstance(m, dict) and m.get('id')]
+        doc['providers'][safe_id] = existing
+
+    uploader_patch = payload.get('uploader')
+    if isinstance(uploader_patch, dict):
+        u = dict(doc.get('uploader') or DEFAULT_UPLOADER)
+        if uploader_patch.get('mode') in ('none', 'custom_http', 'litterbox', 'uguu'):
+            u['mode'] = uploader_patch['mode']
+        if 'url' in uploader_patch:
+            u['url'] = _validate_http_url(uploader_patch.get('url') or '', 'uploader.url', allow_empty=True)
+        if 'field' in uploader_patch and uploader_patch['field']:
+            u['field'] = str(uploader_patch['field']).strip()
+        if 'json_path' in uploader_patch and uploader_patch['json_path']:
+            u['json_path'] = str(uploader_patch['json_path']).strip()
+        if 'ttl_hours' in uploader_patch:
+            try:
+                u['ttl_hours'] = max(1, min(168, int(uploader_patch['ttl_hours'])))
+            except (TypeError, ValueError):
+                pass
+        if 'headers' in uploader_patch and isinstance(uploader_patch['headers'], dict):
+            merged_h = dict(u.get('headers') or {})
+            for hk, hv in uploader_patch['headers'].items():
+                hks = str(hk).strip()
+                if not hks:
+                    continue
+                if hv is None or str(hv).strip() == '':
+                    merged_h.pop(hks, None)
+                elif '***' not in str(hv):
+                    merged_h[hks] = str(hv).strip()
+            u['headers'] = merged_h
+        doc['uploader'] = u
+
+    save_config(doc, engine_dir)
+    return mask_provider_config(doc, engine_dir=engine_dir)
+
+
+def load_cached_catalog(provider_id: str, engine_dir=None) -> dict | None:
+    path = catalog_cache_path(provider_id, engine_dir)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8-sig'))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def save_cached_catalog(provider_id: str, catalog: dict, engine_dir=None) -> Path:
+    path = catalog_cache_path(provider_id, engine_dir)
+    runtime_common.write_json_atomic(path, catalog)
+    return path
+
+
+def mask_provider_config(doc: dict | None = None, *, engine_dir=None, include_models: bool = True) -> dict:
+    """Return UI/MCP-safe provider config with API keys masked and cached catalog merged."""
+    cfg = doc if doc is not None else load_config(engine_dir)
+    providers_out = []
+    for pid, p in (cfg.get('providers') or {}).items():
+        cache = load_cached_catalog(pid, engine_dir) if include_models else None
+        models = list((cache or {}).get('models') or [])
+        if not models and isinstance(p.get('models'), list):
+            models = list(p['models'])
+        raw_rk = p.get('route_keys') or {}
+        masked_rk = {rk: mask_secret(rv) for rk, rv in raw_rk.items() if rv}
+        providers_out.append({
+            'id': pid,
+            'name': p.get('name') or pid,
+            'kind': p.get('kind') or 'custom',
+            'base_url': p.get('base_url') or '',
+            'catalog_url': p.get('catalog_url') or '',
+            'has_api_key': bool(str(p.get('api_key') or '').strip()),
+            'api_key_masked': mask_secret(p.get('api_key') or ''),
+            'route_keys_masked': masked_rk,
+            'protocol': p.get('protocol') or 'auto',
+            'download_auth': p.get('download_auth') or 'same_origin',
+            'enabled': bool(p.get('enabled', True)),
+            'notes': p.get('notes') or '',
+            'is_builtin': False,
+            'catalog_synced_at': (cache or {}).get('synced_at'),
+            'model_count': len(models),
+            'models': models if include_models else [],
+        })
+    uploader = dict(cfg.get('uploader') or DEFAULT_UPLOADER)
+    raw_headers = uploader.get('headers') or {}
+    uploader['headers_masked'] = {
+        hk: (mask_secret(hv) if any(tok in hk.lower() for tok in ('auth', 'key', 'token', 'secret')) else str(hv))
+        for hk, hv in raw_headers.items()
+    }
+    uploader.pop('headers', None)
+    return {
+        'schema': 'openedit.canvas_providers.v1',
+        'config_path': str(config_path(engine_dir)),
+        'providers': providers_out,
+        'templates': list(PROVIDER_TEMPLATES.values()),
+        'uploader': uploader,
+        'updated_at': cfg.get('updated_at'),
+    }
+
+
+def _http_json(url: str, *, method: str = 'GET', headers: dict | None = None, payload: dict | None = None, timeout: int = _DEFAULT_TIMEOUT) -> dict | list:
+    req_headers = {'User-Agent': _USER_AGENT, 'Accept': 'application/json'}
+    if headers:
+        req_headers.update(headers)
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+        req_headers.setdefault('Content-Type', 'application/json')
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode('utf-8', errors='replace')
+            return json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as exc:
+        body = ''
+        try:
+            body = exc.read().decode('utf-8', errors='replace')[:1000]
+        except Exception:
+            pass
+        raise RuntimeError(f'HTTP {exc.code} {url}: {body or exc.reason}') from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f'Network error calling {url}: {exc.reason}') from exc
+
+
+def _http_download(url: str, dest: Path, *, headers: dict | None = None, timeout: int = 180) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    req_headers = {'User-Agent': _USER_AGENT}
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, headers=req_headers, method='GET')
+    tmp = dest.with_name(f'.{dest.name}.{os.getpid()}.part')
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp, tmp.open('wb') as out:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                out.write(chunk)
+        os.replace(tmp, dest)
+        return dest
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f'Download failed HTTP {exc.code} for {url}: {exc.reason}') from exc
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _parse_orbis_spec_item_map(offering: dict) -> dict:
+    spec = offering.get('spec') or {}
+    items = spec.get('items') or []
+    notes = (spec.get('notes') or {}).get('values') or []
+    notes_text = '\n'.join(str(n) for n in notes)
+    capabilities = list(offering.get('capabilities') or (spec.get('capabilities') or {}).get('values') or [])
+    access_protocols = []
+    for acc in (offering.get('access') or []):
+        for p in (acc.get('protocols') or []):
+            if p not in access_protocols:
+                access_protocols.append(p)
+
+    # Determine endpoint protocol: some image offerings (e.g. orbis/seedream-5.5-exclusive & midjourney-v9)
+    # explicitly instruct POST /v1/tasks in access.protocols or spec.notes.
+    is_async_tasks = (
+        'openai-video' in access_protocols
+        or 'POST /v1/tasks' in notes_text
+        or '/v1/tasks' in notes_text
+    )
+    protocol = 'openai-tasks' if is_async_tasks else 'openai-images'
+
+    duration_field = 'duration_sec'
+    durations = None
+    resolution_field = None
+    resolutions = []
+    default_resolution = None
+    aspect_field = 'aspect_ratio'
+    aspects = []
+    default_aspect = None
+    ref_images_field = None
+    max_ref_images = 0
+    style_images_field = None
+    max_style_images = 0
+    ref_videos_field = None
+    max_ref_videos = 0
+    ref_audios_field = None
+    max_ref_audios = 0
+    prompt_max_chars = 8000
+    extra_fields = {}
+    audio_toggle_field = None
+    n_max = 1
+    format_field = None
+    formats = []
+    background_field = None
+    backgrounds = []
+    first_last_frame = (
+        'first_last_frame' in capabilities
+        or '首尾帧' in notes_text
+        or 'last_image_url' in notes_text
+        or '尾帧' in notes_text
+    )
+    first_frame_field = 'image_url' if 'image_url' in notes_text else 'first_frame'
+    last_frame_field = 'last_image_url' if 'last_image_url' in notes_text else 'last_frame'
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get('key') or '')
+        field = item.get('field')
+        itype = str(item.get('type') or '')
+        if itype == 'unsupported':
+            continue
+        if key == 'duration' and field:
+            duration_field = field
+            if itype == 'range':
+                durations = {
+                    'min': item.get('min'),
+                    'max': item.get('max'),
+                    'values': None,
+                    'default': item.get('default') if item.get('default') is not None else item.get('min'),
+                }
+            elif itype == 'enum' and item.get('values'):
+                durations = {
+                    'min': min(item['values']),
+                    'max': max(item['values']),
+                    'values': list(item['values']),
+                    'default': item.get('default') if item.get('default') is not None else item['values'][0],
+                }
+        elif key in ('resolution', 'x_image_spec') and field:
+            if itype == 'enum' and item.get('values'):
+                resolution_field = field
+                resolutions = [str(v) for v in item['values']]
+                default_resolution = str(item.get('default') or resolutions[0])
+            elif itype == 'text' and not resolution_field:
+                resolution_field = field
+                if field == 'size':
+                    resolutions = ['1024x1024', '2048x2048', '1920x1080', '1080x1920']
+                    default_resolution = '2048x2048'
+        elif key == 'aspect_ratio' and field:
+            aspect_field = field
+            if itype == 'enum' and item.get('values'):
+                aspects = [str(v) for v in item['values']]
+                default_aspect = str(item.get('default') or aspects[0])
+        elif key == 'reference_images' and field:
+            ref_images_field = field
+            max_ref_images = int(item.get('max') or 0)
+        elif key == 'x_style_reference_images' and field:
+            style_images_field = field
+            max_style_images = int(item.get('max') or 0)
+        elif key == 'reference_videos' and field:
+            ref_videos_field = field
+            max_ref_videos = int(item.get('max') or 0)
+        elif key == 'reference_audios' and field:
+            ref_audios_field = field
+            max_ref_audios = int(item.get('max') or 0)
+        elif key == 'prompt_length':
+            if item.get('max'):
+                prompt_max_chars = int(item['max'])
+        elif key == 'generate_audio' and field:
+            audio_toggle_field = field
+            if itype == 'enum' and item.get('values'):
+                extra_fields[field] = item['values'][0] if item.get('default') is None else item['default']
+        elif key == 'n' and field:
+            if itype == 'range' and item.get('max'):
+                n_max = int(item['max'])
+        elif key == 'format' and field and itype == 'enum' and item.get('values'):
+            format_field = field
+            formats = [str(v) for v in item['values']]
+        elif key == 'transparent_background' and field and itype == 'enum' and item.get('values'):
+            background_field = field
+            backgrounds = [str(v) for v in item['values']]
+
+    # Fallback parameters if spec.items omitted aspect/resolution
+    for p in (offering.get('parameters') or []):
+        pname = p.get('name')
+        rule = ((p.get('declaration') or {}).get('rule') or {})
+        if pname == 'aspect_ratio' and not aspects and rule.get('enum'):
+            aspects = [str(v) for v in rule['enum']]
+            default_aspect = str(rule.get('default') or aspects[0])
+        elif pname == 'resolution' and not resolutions and rule.get('enum'):
+            resolution_field = resolution_field or 'resolution'
+            resolutions = [str(v) for v in rule['enum']]
+            default_resolution = str(rule.get('default') or resolutions[0])
+
+    if not aspects:
+        aspects = ['16:9', '9:16', '1:1', '4:3', '3:4']
+        default_aspect = default_aspect or '16:9'
+
+    # Pricing rule extraction
+    pricing = {'currency': 'CNY', 'mode': 'unknown', 'base': None, 'factors': [], 'summary': ''}
+    prices = offering.get('prices') or []
+    if prices and isinstance(prices[0], dict):
+        p0 = prices[0]
+        pricing['currency'] = str(p0.get('currency') or 'CNY')
+        rule = p0.get('rule') or {}
+        if rule.get('base') is not None:
+            try:
+                base_val = float(rule['base'])
+                factors = list(rule.get('factors') or [])
+                has_dur_factor = any(f.get('param') in ('duration_sec', 'duration') for f in factors)
+                pricing['base'] = base_val
+                pricing['factors'] = factors
+                pricing['mode'] = 'per_second' if has_dur_factor else 'fixed_request'
+                if has_dur_factor:
+                    pricing['summary'] = f'¥{base_val:.3f}/秒 起'
+                else:
+                    pricing['summary'] = f'¥{base_val:.2f}/次'
+            except (TypeError, ValueError):
+                pass
+        elif p0.get('components'):
+            c0 = p0['components'][0]
+            try:
+                amt = float(c0.get('amount'))
+                pricing['base'] = amt
+                pricing['mode'] = 'fixed_request'
+                pricing['summary'] = f'¥{amt:.2f}/次'
+            except (TypeError, ValueError):
+                pass
+
+    return {
+        'offering_key': str(offering.get('offering_key') or ''),
+        'route_name': str(offering.get('name') or offering.get('source_label') or offering.get('offering_key') or ''),
+        'source_key': str(offering.get('source_key') or ''),
+        'invocation_id': str(offering.get('invocation_id') or ''),
+        'protocol': protocol,
+        'access_protocols': access_protocols,
+        'callable': bool(offering.get('callable', True)),
+        'recommended': bool(offering.get('recommended', False)),
+        'capabilities': capabilities,
+        'durations': durations,
+        'duration_field': duration_field,
+        'resolutions': resolutions,
+        'resolution_field': resolution_field,
+        'default_resolution': default_resolution,
+        'aspects': aspects,
+        'aspect_field': aspect_field,
+        'default_aspect': default_aspect,
+        'ref_images_field': ref_images_field,
+        'max_ref_images': max_ref_images,
+        'style_images_field': style_images_field,
+        'max_style_images': max_style_images,
+        'ref_videos_field': ref_videos_field,
+        'max_ref_videos': max_ref_videos,
+        'ref_audios_field': ref_audios_field,
+        'max_ref_audios': max_ref_audios,
+        'first_last_frame': first_last_frame,
+        'first_frame_field': first_frame_field,
+        'last_frame_field': last_frame_field,
+        'frame_exclusive_with_refs': False,
+        'audio_toggle_field': audio_toggle_field,
+        'n_max': n_max,
+        'format_field': format_field,
+        'formats': formats,
+        'background_field': background_field,
+        'backgrounds': backgrounds,
+        'prompt_max_chars': prompt_max_chars,
+        'extra_fields': extra_fields,
+        'notes': [str(n) for n in notes],
+        'pricing': pricing,
+    }
+
+
+def normalize_orbis_model_detail(detail_json: dict) -> dict | None:
+    """Convert Orbis /api/catalog/model payload into uniform canvas model entry."""
+    data = detail_json.get('data') if isinstance(detail_json, dict) else None
+    m = (data or {}).get('model') if isinstance(data, dict) else None
+    if not isinstance(m, dict):
+        return None
+    modality = str(m.get('modality') or '').lower()
+    if modality not in ('image', 'video'):
+        outs = [str(x).lower() for x in (m.get('output_modalities') or [])]
+        if 'video' in outs:
+            modality = 'video'
+        elif 'image' in outs:
+            modality = 'image'
+        else:
+            return None
+    offerings = [
+        _parse_orbis_spec_item_map(off)
+        for off in (m.get('offerings') or [])
+        if isinstance(off, dict) and off.get('availability', 'available') == 'available'
+    ]
+    if not offerings:
+        return None
+    default_off = next((o for o in offerings if o['recommended']), offerings[0])
+    return {
+        'id': str(m.get('configured_model_id') or default_off['invocation_id'] or m.get('model_key')),
+        'model_key': str(m.get('model_key') or ''),
+        'display_name': str(m.get('name') or m.get('configured_model_id') or ''),
+        'vendor': str(m.get('provider') or ''),
+        'modality': modality,
+        'description': str(m.get('description') or ''),
+        'default_offering_key': default_off['offering_key'],
+        'offerings': offerings,
+    }
+
+
+def sync_orbis_catalog(provider: dict, *, engine_dir=None, timeout: int = 20) -> dict:
+    """Fetch anonymous Orbis catalog + per-model offering specs (image & video models only)."""
+    base_catalog_url = provider.get('catalog_url') or ORBIS_CATALOG_URL
+    listing = _http_json(base_catalog_url, timeout=timeout)
+    raw_models = (((listing or {}).get('data') or {}).get('models') or [])
+    media_keys = []
+    for item in raw_models:
+        if not isinstance(item, dict):
+            continue
+        mod = str(item.get('modality') or '').lower()
+        outs = [str(x).lower() for x in (item.get('output_modalities') or [])]
+        if mod in ('image', 'video') or 'image' in outs or 'video' in outs:
+            mk = item.get('model_key')
+            if mk:
+                media_keys.append(str(mk))
+
+    models = []
+    errors = []
+
+    def _fetch_one(mk: str):
+        url = ORBIS_MODEL_DETAIL_URL.format(key=urllib.parse.quote(mk, safe=''))
+        try:
+            detail = _http_json(url, timeout=timeout)
+            return mk, normalize_orbis_model_detail(detail), None
+        except Exception as exc:
+            return mk, None, str(exc)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for mk, entry, err in pool.map(_fetch_one, media_keys):
+            if err is not None:
+                errors.append({'model_key': mk, 'error': err})
+            elif entry:
+                models.append(entry)
+
+    catalog = {
+        'provider_id': provider['id'],
+        'source_url': base_catalog_url,
+        'synced_at': _now_iso(),
+        'models': models,
+        'errors': errors,
+    }
+    save_cached_catalog(provider['id'], catalog, engine_dir)
+    return catalog
+
+
+def normalize_wuwu_catalog(raw_json: dict, *, provider_id: str = 'wuwu') -> dict:
+    """Convert Wuwu /v1/public/catalog.json into uniform canvas model entries."""
+    items = raw_json.get('data') if isinstance(raw_json, dict) else []
+    models = []
+    for item in (items or []):
+        if not isinstance(item, dict) or not item.get('id'):
+            continue
+        if item.get('available') is False:
+            continue
+        cap = str(item.get('capability') or 'video').lower()
+        if cap not in ('video', 'image'):
+            continue
+        price_obj = item.get('price') or {}
+        if not price_obj and item.get('pricing'):
+            price_obj = item['pricing'][0]
+        billing_mode = str(price_obj.get('billing_mode') or 'fixed_request')
+        unit_credits = float(price_obj.get('unit_credits') or 0)
+        summary = f'{unit_credits:g} 积分/秒' if billing_mode == 'per_second' else f'{unit_credits:g} 积分/次'
+        resolutions = [str(r) for r in (item.get('resolutions') or ['720p'])]
+        aspects = [str(r) for r in (item.get('ratios') or ['16:9', '9:16'])]
+        defaults = item.get('default_options') or {}
+        durs = item.get('durations') or {'min': 4, 'max': 15, 'values': None, 'default': 5}
+        frame_mode = str(item.get('frame_mode') or '')
+        offering = {
+            'offering_key': f"{provider_id}/{item['id']}",
+            'route_name': str(item.get('channel_id') or 'Wuwu 默认线路'),
+            'source_key': str(item.get('channel_id') or ''),
+            'invocation_id': str(item['id']),
+            'protocol': 'wuwu-videos',
+            'access_protocols': ['wuwu-videos'],
+            'callable': True,
+            'recommended': True,
+            'capabilities': list(item.get('operations') or []),
+            'durations': durs,
+            'duration_field': 'duration',
+            'resolutions': resolutions,
+            'resolution_field': 'resolution',
+            'default_resolution': str(defaults.get('vquality') or resolutions[0]),
+            'aspects': aspects,
+            'aspect_field': 'aspect_ratio',
+            'default_aspect': str(defaults.get('size') or aspects[0]),
+            'ref_images_field': 'reference_images',
+            'max_ref_images': int(item.get('max_reference_images') or 0),
+            'style_images_field': None,
+            'max_style_images': 0,
+            'ref_videos_field': 'reference_videos',
+            'max_ref_videos': int(item.get('max_reference_videos') or 0),
+            'ref_audios_field': 'reference_audios',
+            'max_ref_audios': int(item.get('max_reference_audios') or 0),
+            'max_combined_reference_media': int(item.get('max_combined_reference_media') or 0),
+            'first_last_frame': 'first_last' in frame_mode or 'image_to_video' in (item.get('operations') or []),
+            'first_frame_field': 'first_frame',
+            'last_frame_field': 'last_frame',
+            'frame_exclusive_with_refs': True,
+            'audio_toggle_field': None,
+            'n_max': 1,
+            'format_field': None,
+            'formats': [],
+            'background_field': None,
+            'backgrounds': [],
+            'prompt_max_chars': int(item.get('prompt_max_chars') or 8000),
+            'extra_fields': {},
+            'notes': ['不支持 API 取消任务；失败自动退回积分；参考图不可与首尾帧混用。'],
+            'pricing': {
+                'currency': 'credits',
+                'mode': billing_mode,
+                'base': unit_credits,
+                'factors': [],
+                'summary': summary,
+                'tiers': list(item.get('pricing') or []),
+            },
+        }
+        models.append({
+            'id': str(item['id']),
+            'model_key': str(item['id']),
+            'display_name': str(item.get('display_name') or item['id']),
+            'vendor': 'Wuwu',
+            'modality': cap,
+            'description': '',
+            'default_offering_key': offering['offering_key'],
+            'offerings': [offering],
+        })
+    return {
+        'provider_id': provider_id,
+        'source_url': WUWU_CATALOG_URL,
+        'synced_at': _now_iso(),
+        'models': models,
+        'errors': [],
+    }
+
+
+def sync_wuwu_catalog(provider: dict, *, engine_dir=None, timeout: int = 20) -> dict:
+    url = provider.get('catalog_url') or WUWU_CATALOG_URL
+    raw = _http_json(url, timeout=timeout)
+    catalog = normalize_wuwu_catalog(raw, provider_id=provider['id'])
+    catalog['source_url'] = url
+    save_cached_catalog(provider['id'], catalog, engine_dir)
+    return catalog
+
+
+def sync_custom_catalog(provider: dict, *, engine_dir=None, timeout: int = 20) -> dict:
+    base = str(provider.get('base_url') or '').rstrip('/')
+    catalog_url = provider.get('catalog_url') or (f'{base}/v1/models' if base else '')
+    if not catalog_url:
+        raise ValueError('Custom provider has no base_url or catalog_url configured')
+    headers = {}
+    if provider.get('api_key'):
+        headers['Authorization'] = f"Bearer {provider['api_key']}"
+    raw = _http_json(catalog_url, headers=headers, timeout=timeout)
+    # Auto-detect Wuwu catalog shape
+    if isinstance(raw, dict) and isinstance(raw.get('data'), list) and raw['data'] and 'max_reference_images' in raw['data'][0]:
+        catalog = normalize_wuwu_catalog(raw, provider_id=provider['id'])
+        catalog['source_url'] = catalog_url
+        save_cached_catalog(provider['id'], catalog, engine_dir)
+        return catalog
+    items = raw.get('data') if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+    proto = provider.get('protocol') or 'openai-tasks'
+    modality = 'image' if proto == 'openai-images' else 'video'
+    models = []
+    for item in (items or []):
+        mid = str(item.get('id') or '') if isinstance(item, dict) else ''
+        if not mid:
+            continue
+        mod = modality
+        if any(k in mid.lower() for k in ('image', 'flux', 'seedream', 'midjourney', 'banana', 'mj')):
+            mod = 'image'
+        off = {
+            'offering_key': f"{provider['id']}/{mid}",
+            'route_name': provider.get('name') or provider['id'],
+            'source_key': provider['id'],
+            'invocation_id': mid,
+            'protocol': 'openai-images' if mod == 'image' else (proto if proto != 'auto' else 'openai-tasks'),
+            'access_protocols': [proto],
+            'callable': True,
+            'recommended': True,
+            'capabilities': [],
+            'durations': None if mod == 'image' else {'min': 4, 'max': 30, 'values': None, 'default': 5},
+            'duration_field': 'duration' if proto == 'wuwu-videos' else 'duration_sec',
+            'resolutions': ['1K', '2K'] if mod == 'image' else ['720p', '1080p'],
+            'resolution_field': 'size' if mod == 'image' else 'resolution',
+            'default_resolution': '1K' if mod == 'image' else '720p',
+            'aspects': ['16:9', '9:16', '1:1', '4:3', '3:4'],
+            'aspect_field': 'aspect_ratio',
+            'default_aspect': '16:9',
+            'ref_images_field': 'reference_images',
+            'max_ref_images': 10,
+            'style_images_field': None,
+            'max_style_images': 0,
+            'ref_videos_field': None,
+            'max_ref_videos': 0,
+            'ref_audios_field': None,
+            'max_ref_audios': 0,
+            'first_last_frame': mod == 'video',
+            'first_frame_field': 'first_frame' if proto == 'wuwu-videos' else 'image_url',
+            'last_frame_field': 'last_frame' if proto == 'wuwu-videos' else 'last_image_url',
+            'frame_exclusive_with_refs': proto == 'wuwu-videos',
+            'audio_toggle_field': None,
+            'n_max': 1,
+            'format_field': None,
+            'formats': [],
+            'background_field': None,
+            'backgrounds': [],
+            'prompt_max_chars': 8000,
+            'extra_fields': {},
+            'notes': [],
+            'pricing': {'currency': 'unknown', 'mode': 'unknown', 'base': None, 'factors': [], 'summary': '自定义线路'},
+        }
+        models.append({
+            'id': mid,
+            'model_key': mid,
+            'display_name': str(item.get('name') or mid),
+            'vendor': provider.get('name') or 'Custom',
+            'modality': mod,
+            'description': '',
+            'default_offering_key': off['offering_key'],
+            'offerings': [off],
+        })
+    catalog = {
+        'provider_id': provider['id'],
+        'source_url': catalog_url,
+        'synced_at': _now_iso(),
+        'models': models,
+        'errors': [],
+    }
+    save_cached_catalog(provider['id'], catalog, engine_dir)
+    return catalog
+
+
+def sync_provider_catalog(provider_id: str | None = None, *, engine_dir=None) -> dict:
+    doc = load_config(engine_dir)
+    targets = [provider_id] if provider_id else list(doc['providers'].keys())
+    results = {}
+    for pid in targets:
+        safe_id = _validate_provider_id(pid)
+        prov = doc['providers'].get(safe_id)
+        if not prov:
+            results[safe_id] = {'status': 'failed', 'error': f'Unknown provider: {safe_id}'}
+            continue
+        try:
+            kind = prov.get('kind') or 'custom'
+            if kind == 'orbis':
+                cat = sync_orbis_catalog(prov, engine_dir=engine_dir)
+            elif kind == 'wuwu':
+                cat = sync_wuwu_catalog(prov, engine_dir=engine_dir)
+            else:
+                cat = sync_custom_catalog(prov, engine_dir=engine_dir)
+            results[safe_id] = {
+                'status': 'ok',
+                'synced_at': cat['synced_at'],
+                'model_count': len(cat['models']),
+                'error_count': len(cat.get('errors') or []),
+            }
+        except Exception as exc:
+            results[safe_id] = {'status': 'failed', 'error': str(exc)}
+    return {
+        'results': results,
+        'config': mask_provider_config(doc, engine_dir=engine_dir),
+    }
+
+
+def resolve_model_offering(provider_id: str, model_id: str, offering_key: str | None = None, *, engine_dir=None) -> tuple[dict, dict, dict]:
+    """Return (provider_cfg, model_entry, offering_dict) from config + cached catalog."""
+    doc = load_config(engine_dir)
+    pid = _validate_provider_id(provider_id)
+    prov = doc['providers'].get(pid)
+    if not prov:
+        raise ValueError(f'Unknown provider: {pid}')
+    cache = load_cached_catalog(pid, engine_dir)
+    models = list((cache or {}).get('models') or []) or list(prov.get('models') or [])
+    matched_model = None
+    for m in models:
+        if m.get('id') == model_id or m.get('model_key') == model_id:
+            matched_model = m
+            break
+    if matched_model is None:
+        raise ValueError(
+            f'Model {model_id!r} not found in provider {pid!r} catalog (please sync catalog first).'
+        )
+    offerings = matched_model.get('offerings') or []
+    if not offerings:
+        raise ValueError(f'Model {model_id!r} has no available offerings')
+    chosen = None
+    if offering_key:
+        chosen = next((o for o in offerings if o.get('offering_key') == offering_key or o.get('source_key') == offering_key), None)
+    if chosen is None:
+        default_key = matched_model.get('default_offering_key')
+        chosen = next((o for o in offerings if o.get('offering_key') == default_key), offerings[0])
+    return prov, matched_model, chosen
+
+
+def _resolve_api_key(provider: dict, offering: dict) -> str:
+    route_keys = provider.get('route_keys') or {}
+    for candidate in (offering.get('offering_key'), offering.get('source_key'), offering.get('invocation_id')):
+        if candidate and str(route_keys.get(candidate) or '').strip():
+            return str(route_keys[candidate]).strip()
+    return str(provider.get('api_key') or '').strip()
+
+
+def estimate_request_cost(offering: dict, params: dict | None = None) -> dict:
+    """Compute real-time estimated request cost from offering pricing rules."""
+    params = params or {}
+    pricing = offering.get('pricing') or {}
+    currency = str(pricing.get('currency') or 'CNY')
+    base = pricing.get('base')
+    mode = str(pricing.get('mode') or 'unknown')
+    if base is None:
+        return {'amount': None, 'currency': currency, 'label': '未报价', 'breakdown': []}
+    total = float(base)
+    breakdown = [f'base={total:g}']
+    factors = pricing.get('factors') or []
+    if factors:
+        for factor in factors:
+            kind = factor.get('kind')
+            fparam = factor.get('param')
+            fval = params.get(fparam)
+            if fval is None and fparam in ('duration_sec', 'duration'):
+                fval = params.get('duration') or params.get('duration_sec')
+            if fval is None:
+                fval = factor.get('default')
+            if kind == 'number':
+                try:
+                    mult = float(fval)
+                    total *= mult
+                    breakdown.append(f'{fparam}={mult:g}')
+                except (TypeError, ValueError):
+                    pass
+            elif kind == 'enum':
+                opts = factor.get('options') or []
+                matched = next((o for o in opts if str(o.get('value')) == str(fval)), None)
+                if matched:
+                    try:
+                        ratio = float(matched.get('ratio') or 1.0)
+                        total *= ratio
+                        breakdown.append(f'{fparam}={fval}(x{ratio:g})')
+                    except (TypeError, ValueError):
+                        pass
+    else:
+        if mode == 'per_second':
+            dur = params.get('duration') or params.get('duration_sec')
+            if dur is None and offering.get('durations'):
+                dur = offering['durations'].get('default') or offering['durations'].get('min') or 5
+            try:
+                dur_f = float(dur or 5)
+                total *= dur_f
+                breakdown.append(f'duration={dur_f:g}s')
+            except (TypeError, ValueError):
+                pass
+        n = params.get('n')
+        if n is not None:
+            try:
+                nf = max(1, int(n))
+                if nf > 1:
+                    total *= nf
+                    breakdown.append(f'n={nf}')
+            except (TypeError, ValueError):
+                pass
+    if currency.upper() == 'CNY':
+        label = f'¥{total:.2f}'
+    elif currency.lower() == 'credits':
+        label = f'{total:g} 积分'
+    else:
+        label = f'{total:.2f} {currency}'
+    return {
+        'amount': round(total, 4),
+        'currency': currency,
+        'label': label,
+        'breakdown': breakdown,
+    }
+
+
+def build_provider_payload(
+    offering: dict,
+    *,
+    prompt: str,
+    params: dict | None = None,
+    ref_images: list[str] | None = None,
+    style_images: list[str] | None = None,
+    first_frame: str | None = None,
+    last_frame: str | None = None,
+    ref_videos: list[str] | None = None,
+    ref_audios: list[str] | None = None,
+    idempotency_key: str | None = None,
+) -> tuple[str, str, dict]:
+    """Validate inputs against offering schema and return (protocol, endpoint_path, json_payload)."""
+    params = params or {}
+    text = str(prompt or '').strip()
+    if not text:
+        raise ValueError('Prompt must not be empty')
+    max_chars = int(offering.get('prompt_max_chars') or 8000)
+    if len(text) > max_chars:
+        raise ValueError(f'Prompt length {len(text)} exceeds model limit {max_chars} chars')
+
+    ref_images = [str(u).strip() for u in (ref_images or []) if str(u).strip()]
+    style_images = [str(u).strip() for u in (style_images or []) if str(u).strip()]
+    ref_videos = [str(u).strip() for u in (ref_videos or []) if str(u).strip()]
+    ref_audios = [str(u).strip() for u in (ref_audios or []) if str(u).strip()]
+    ff = str(first_frame or '').strip() or None
+    lf = str(last_frame or '').strip() or None
+
+    if lf and not ff:
+        raise ValueError('尾帧（last_frame）必须与首帧（first_frame）同时提供。')
+
+    protocol = str(offering.get('protocol') or 'openai-tasks')
+    if offering.get('frame_exclusive_with_refs') and ref_images and (ff or lf):
+        raise ValueError('当前 Wuwu 线路限制：普通参考图（reference_images）不可与首尾帧（first_frame / last_frame）混用。')
+
+    max_ri = int(offering.get('max_ref_images') or 0)
+    if ref_images and len(ref_images) > max_ri:
+        raise ValueError(f'参考图数量 {len(ref_images)} 超过该线路上限 {max_ri} 张。')
+    max_si = int(offering.get('max_style_images') or 0)
+    if style_images and len(style_images) > max_si:
+        raise ValueError(f'风格参考图数量 {len(style_images)} 超过该线路上限 {max_si} 张。')
+    max_rv = int(offering.get('max_ref_videos') or 0)
+    if ref_videos and len(ref_videos) > max_rv:
+        raise ValueError(f'参考视频数量 {len(ref_videos)} 超过该线路上限 {max_rv} 段。')
+    max_ra = int(offering.get('max_ref_audios') or 0)
+    if ref_audios and len(ref_audios) > max_ra:
+        raise ValueError(f'参考音频数量 {len(ref_audios)} 超过该线路上限 {max_ra} 段。')
+
+    payload: dict = {
+        'model': offering.get('invocation_id') or offering.get('model_id'),
+        'prompt': text,
+    }
+
+    # Duration
+    dur_spec = offering.get('durations')
+    dur_val = params.get('duration') if params.get('duration') is not None else params.get('duration_sec')
+    if dur_spec is not None and dur_val is not None:
+        dur_int = int(round(float(dur_val)))
+        if dur_spec.get('values'):
+            allowed = [int(v) for v in dur_spec['values']]
+            if dur_int not in allowed:
+                raise ValueError(f'Duration {dur_int}s not in allowed values {allowed}')
+        else:
+            dmin = dur_spec.get('min')
+            dmax = dur_spec.get('max')
+            if dmin is not None and dur_int < int(dmin):
+                raise ValueError(f'Duration {dur_int}s below model minimum {dmin}s')
+            if dmax is not None and dur_int > int(dmax):
+                raise ValueError(f'Duration {dur_int}s exceeds model maximum {dmax}s')
+        payload[offering.get('duration_field') or 'duration_sec'] = dur_int
+
+    # Aspect ratio
+    aspect_val = params.get('aspect_ratio') or params.get('aspect')
+    if aspect_val:
+        payload[offering.get('aspect_field') or 'aspect_ratio'] = str(aspect_val)
+
+    # Resolution / quality / spec
+    res_field = offering.get('resolution_field')
+    res_val = params.get('resolution') or params.get('quality') or params.get('spec')
+    if res_field and res_val:
+        payload[res_field] = str(res_val)
+
+    # Optional image params
+    if params.get('n') is not None and int(offering.get('n_max') or 1) > 1:
+        payload['n'] = max(1, min(int(offering['n_max']), int(params['n'])))
+    if offering.get('format_field') and params.get('output_format'):
+        payload[offering['format_field']] = str(params['output_format'])
+    if offering.get('background_field') and params.get('background'):
+        payload[offering['background_field']] = str(params['background'])
+    if offering.get('audio_toggle_field'):
+        payload[offering['audio_toggle_field']] = bool(params.get('enable_audio', offering.get('extra_fields', {}).get(offering['audio_toggle_field'], True)))
+
+    for ek, ev in (offering.get('extra_fields') or {}).items():
+        payload.setdefault(ek, ev)
+
+    # Reference media fields mapped verbatim from offering schema
+    if ref_images:
+        ri_field = offering.get('ref_images_field') or 'reference_images'
+        payload[ri_field] = ref_images
+    if style_images and offering.get('style_images_field'):
+        payload[offering['style_images_field']] = style_images
+    if ref_videos and offering.get('ref_videos_field'):
+        payload[offering['ref_videos_field']] = ref_videos
+    if ref_audios and offering.get('ref_audios_field'):
+        payload[offering['ref_audios_field']] = ref_audios
+    if ff:
+        payload[offering.get('first_frame_field') or 'image_url'] = ff
+    if lf:
+        payload[offering.get('last_frame_field') or 'last_image_url'] = lf
+
+    if protocol == 'wuwu-videos':
+        if not idempotency_key:
+            idempotency_key = f'openedit-{uuid.uuid4().hex}'
+        payload['idempotency_key'] = str(idempotency_key)[:160]
+        return 'wuwu-videos', '/v1/videos', payload
+    if protocol == 'openai-images':
+        return 'openai-images', '/v1/images/generations', payload
+    return 'openai-tasks', '/v1/tasks', payload
+
+
+def _extract_json_path(obj, path_expr: str):
+    cur = obj
+    for part in str(path_expr or '').split('.'):
+        part = part.strip()
+        if not part:
+            continue
+        if isinstance(cur, list) and part.isdigit():
+            cur = cur[int(part)]
+        elif isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return None
+    return cur
+
+
+def _multipart_post(url: str, field_name: str, file_path: Path, *, extra_fields: dict | None = None, headers: dict | None = None, timeout: int = 120) -> str:
+    boundary = f'----OpenEditBoundary{uuid.uuid4().hex}'
+    parts: list[bytes] = []
+    for k, v in (extra_fields or {}).items():
+        parts.append(
+            (
+                f'--{boundary}\r\n'
+                f'Content-Disposition: form-data; name="{k}"\r\n\r\n'
+                f'{v}\r\n'
+            ).encode('utf-8')
+        )
+    mime = mimetypes.guess_type(file_path.name)[0] or 'application/octet-stream'
+    data = file_path.read_bytes()
+    parts.append(
+        (
+            f'--{boundary}\r\n'
+            f'Content-Disposition: form-data; name="{field_name}"; filename="{file_path.name}"\r\n'
+            f'Content-Type: {mime}\r\n\r\n'
+        ).encode('utf-8')
+    )
+    parts.append(data)
+    parts.append(f'\r\n--{boundary}--\r\n'.encode('utf-8'))
+    body = b''.join(parts)
+
+    req_headers = {
+        'User-Agent': _USER_AGENT,
+        'Content-Type': f'multipart/form-data; boundary={boundary}',
+        'Content-Length': str(len(body)),
+    }
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, data=body, headers=req_headers, method='POST')
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode('utf-8', errors='replace')
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(65536), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def stage_reference_media(
+    local_path: str | Path | None,
+    *,
+    remote_url: str | None = None,
+    project_dir: str | Path | None = None,
+    uploader_config: dict | None = None,
+) -> dict:
+    """Resolve a reference media item to a public HTTPS URL without silent third-party uploads."""
+    if remote_url and str(remote_url).strip().startswith(('https://', 'http://')):
+        return {'url': str(remote_url).strip(), 'source': 'reused_remote_url'}
+    if not local_path:
+        raise ValueError('Reference media has neither a local_path nor a public remote_url.')
+    src = Path(local_path).resolve()
+    if not src.is_file():
+        raise ValueError(f'Reference media file not found: {src}')
+
+    digest = _sha256_file(src)
+    cache_path = (Path(project_dir).resolve() / UPLOAD_CACHE_FILE) if project_dir else None
+    cache = {}
+    if cache_path and cache_path.is_file():
+        try:
+            cache = json.loads(cache_path.read_text(encoding='utf-8-sig'))
+        except (OSError, json.JSONDecodeError):
+            cache = {}
+    cached = cache.get(digest)
+    now = time.time()
+    if isinstance(cached, dict) and cached.get('url') and float(cached.get('expires_at') or 0) > now:
+        return {'url': str(cached['url']), 'source': 'cached_upload'}
+
+    uploader = uploader_config if uploader_config is not None else (load_config().get('uploader') or DEFAULT_UPLOADER)
+    mode = str(uploader.get('mode') or 'none')
+    if mode == 'none':
+        raise ValueError(
+            f'参考素材「{src.name}」仅在本地磁盘，Orbis/Wuwu 需要公网 HTTPS 直链。'
+            '为保护本地素材隐私，系统不会擅自上传到第三方图床。'
+            '请在「API 渠道设置 -> 参考素材图床」配置私有上传接口（custom_http）、'
+            '显式启用临时图床（litterbox/uguu），或在素材节点直接粘贴公网 URL。'
+        )
+
+    ttl_hours = max(1, int(uploader.get('ttl_hours') or 24))
+    if mode == 'litterbox':
+        raw = _multipart_post(
+            'https://litterbox.catbox.moe/resources/internals/api.php',
+            'fileToUpload',
+            src,
+            extra_fields={'reqtype': 'fileupload', 'time': '24h'},
+        )
+        uploaded_url = raw.strip()
+    elif mode == 'uguu':
+        raw = _multipart_post('https://uguu.se/upload', 'files[]', src)
+        parsed = json.loads(raw)
+        uploaded_url = str(((parsed.get('files') or [{}])[0]).get('url') or '').strip()
+        ttl_hours = 3
+    elif mode == 'custom_http':
+        up_url = str(uploader.get('url') or '').strip()
+        if not up_url:
+            raise ValueError('custom_http uploader requires uploader.url')
+        raw = _multipart_post(
+            up_url,
+            str(uploader.get('field') or 'file'),
+            src,
+            headers=uploader.get('headers') or {},
+        )
+        if uploader.get('json_path'):
+            parsed = json.loads(raw)
+            uploaded_url = str(_extract_json_path(parsed, uploader['json_path']) or '').strip()
+        else:
+            uploaded_url = raw.strip()
+    else:
+        raise ValueError(f'Unsupported uploader mode: {mode}')
+
+    if not uploaded_url.startswith(('https://', 'http://')):
+        raise RuntimeError(f'Uploader ({mode}) returned invalid URL: {uploaded_url[:200]}')
+
+    if cache_path:
+        cache[digest] = {
+            'url': uploaded_url,
+            'mode': mode,
+            'filename': src.name,
+            'uploaded_at': _now_iso(),
+            'expires_at': now + ttl_hours * 3600,
+        }
+        runtime_common.write_json_atomic(cache_path, cache)
+    return {'url': uploaded_url, 'source': f'uploaded:{mode}'}
+
+
+def _extract_result_media(resp: dict, *, kind: str) -> list[dict]:
+    """Extract normalized list of {'url': ..., 'b64_json': ...} from diverse API responses."""
+    items = []
+    if not isinstance(resp, dict):
+        return items
+    meta = resp.get('metadata') if isinstance(resp.get('metadata'), dict) else {}
+    output = resp.get('output') if isinstance(resp.get('output'), dict) else {}
+    for candidate in (meta.get('url'), output.get('url'), resp.get('url'), resp.get('video_url'), resp.get('image_url')):
+        if isinstance(candidate, str) and candidate.strip():
+            items.append({'url': candidate.strip()})
+    for arr_key in ('urls', 'images', 'videos', 'results'):
+        arr = meta.get(arr_key) or output.get(arr_key) or resp.get(arr_key)
+        if isinstance(arr, list):
+            for entry in arr:
+                if isinstance(entry, str) and entry.strip():
+                    items.append({'url': entry.strip()})
+                elif isinstance(entry, dict) and entry.get('url'):
+                    items.append({'url': str(entry['url']).strip()})
+    data_arr = resp.get('data')
+    if isinstance(data_arr, list):
+        for entry in data_arr:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get('url'):
+                items.append({'url': str(entry['url']).strip()})
+            elif entry.get('b64_json'):
+                items.append({'b64_json': str(entry['b64_json'])})
+    # Deduplicate preserving order
+    seen = set()
+    unique = []
+    for it in items:
+        sig = it.get('url') or ('b64:' + hashlib.sha1(it.get('b64_json', '').encode('ascii', 'ignore')).hexdigest())
+        if sig in seen:
+            continue
+        seen.add(sig)
+        unique.append(it)
+    return unique
+
+
+def _should_send_download_auth(provider: dict, provider_base_url: str, target_url: str) -> bool:
+    policy = str(provider.get('download_auth') or 'same_origin')
+    if policy == 'always':
+        return True
+    if policy == 'never':
+        return False
+    p_host = urllib.parse.urlparse(provider_base_url).netloc.lower()
+    t_host = urllib.parse.urlparse(target_url).netloc.lower()
+    return bool(p_host and t_host and p_host == t_host)
+
+
+def _guess_ext(url: str | None, kind: str) -> str:
+    if url:
+        path = urllib.parse.urlparse(url).path
+        suffix = Path(path).suffix.lower()
+        if suffix in ('.mp4', '.mov', '.webm', '.png', '.jpg', '.jpeg', '.webp', '.jfif'):
+            return '.jpg' if suffix == '.jfif' else suffix
+    return '.mp4' if kind == 'video' else '.png'
+
+
+def execute_generation(
+    provider: dict,
+    offering: dict,
+    *,
+    kind: str,
+    prompt: str,
+    out_dir: str | Path,
+    params: dict | None = None,
+    ref_images: list[str] | None = None,
+    style_images: list[str] | None = None,
+    first_frame: str | None = None,
+    last_frame: str | None = None,
+    ref_videos: list[str] | None = None,
+    ref_audios: list[str] | None = None,
+    idempotency_key: str | None = None,
+    poll_intervals: tuple[float, ...] | None = None,
+    max_wait_seconds: int = 900,
+    on_progress=None,
+) -> dict:
+    """Submit, optionally poll, and download generated media from Orbis/Wuwu/custom API."""
+    api_key = _resolve_api_key(provider, offering)
+    if not api_key:
+        raise ValueError(f"渠道「{provider.get('name') or provider['id']}」未配置 API Key，请先在设置中填写。")
+    base_url = _validate_http_url(provider.get('base_url') or '', 'provider.base_url')
+    protocol, endpoint_path, payload = build_provider_payload(
+        offering,
+        prompt=prompt,
+        params=params,
+        ref_images=ref_images,
+        style_images=style_images,
+        first_frame=first_frame,
+        last_frame=last_frame,
+        ref_videos=ref_videos,
+        ref_audios=ref_audios,
+        idempotency_key=idempotency_key,
+    )
+
+    auth_headers = {'Authorization': f'Bearer {api_key}'}
+    out_path_dir = Path(out_dir).resolve()
+    out_path_dir.mkdir(parents=True, exist_ok=True)
+    stem = f'{kind}_{int(time.time())}_{uuid.uuid4().hex[:6]}'
+
+    def _notify(stage: str, pct: int, detail: str = ''):
+        if on_progress is not None:
+            on_progress(stage, pct, detail)
+
+    _notify('submitting', 5, f'POST {endpoint_path}')
+    resp = _http_json(f'{base_url}{endpoint_path}', method='POST', headers=auth_headers, payload=payload, timeout=90)
+    if not isinstance(resp, dict):
+        raise RuntimeError(f'Unexpected response type from {endpoint_path}: {type(resp).__name__}')
+
+    task_id = None
+    remote_url = None
+    saved_paths: list[str] = []
+
+    if protocol == 'openai-images':
+        media_items = _extract_result_media(resp, kind='image')
+        if not media_items:
+            raise RuntimeError(f'Image endpoint returned no media: {json.dumps(resp, ensure_ascii=False)[:500]}')
+    else:
+        task_id = str(resp.get('id') or resp.get('task_id') or '').strip()
+        status = str(resp.get('status') or '').lower()
+        # Handle immediate completion just in case
+        if status in ('completed', 'succeeded') or (not task_id and _extract_result_media(resp, kind=kind)):
+            final_resp = resp
+        else:
+            if not task_id:
+                raise RuntimeError(f'Async task endpoint returned no task id: {json.dumps(resp, ensure_ascii=False)[:500]}')
+            intervals = poll_intervals or ((6.0, 8.0, 10.0) if protocol == 'wuwu-videos' else (5.0, 8.0, 15.0))
+            poll_url = f"{base_url}{'/v1/videos' if protocol == 'wuwu-videos' else '/v1/tasks'}/{urllib.parse.quote(task_id, safe='')}"
+            deadline = time.monotonic() + max_wait_seconds
+            attempt = 0
+            final_resp = resp
+            while True:
+                wait_s = intervals[min(attempt, len(intervals) - 1)]
+                time.sleep(wait_s)
+                attempt += 1
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f'Task {task_id} timed out after {max_wait_seconds}s (do NOT resubmit blindly; keep task id).')
+                poll_data = _http_json(poll_url, method='GET', headers=auth_headers, timeout=45)
+                if not isinstance(poll_data, dict):
+                    continue
+                final_resp = poll_data
+                status = str(poll_data.get('status') or '').lower()
+                pct = int(poll_data.get('progress') or min(90, 10 + attempt * 5))
+                _notify(status or 'polling', pct, f'task={task_id} status={status}')
+                if status in ('completed', 'succeeded', 'done'):
+                    break
+                if status in ('failed', 'error', 'cancelled', 'canceled'):
+                    err = poll_data.get('error') or poll_data.get('message') or json.dumps(poll_data, ensure_ascii=False)[:400]
+                    raise RuntimeError(f'Generation task {task_id} failed: {err}')
+        media_items = _extract_result_media(final_resp, kind=kind)
+        if not media_items and protocol == 'wuwu-videos' and task_id:
+            media_items = [{'url': f'{base_url}/v1/videos/{urllib.parse.quote(task_id, safe="")}/content'}]
+        if not media_items:
+            raise RuntimeError(f'Task {task_id} completed without output URL: {json.dumps(final_resp, ensure_ascii=False)[:500]}')
+
+    _notify('downloading', 92, f'{len(media_items)} file(s)')
+    for idx, item in enumerate(media_items):
+        suffix_idx = f'_{idx + 1}' if len(media_items) > 1 else ''
+        if item.get('url'):
+            dl_url = item['url']
+            if idx == 0:
+                remote_url = dl_url
+            ext = _guess_ext(dl_url, kind)
+            dst = out_path_dir / f'{stem}{suffix_idx}{ext}'
+            send_auth = _should_send_download_auth(provider, base_url, dl_url)
+            _http_download(dl_url, dst, headers=(auth_headers if send_auth else None))
+            saved_paths.append(str(dst))
+        elif item.get('b64_json'):
+            ext = '.png' if kind == 'image' else '.mp4'
+            dst = out_path_dir / f'{stem}{suffix_idx}{ext}'
+            dst.write_bytes(base64.b64decode(item['b64_json']))
+            saved_paths.append(str(dst))
+
+    _notify('completed', 100, saved_paths[0] if saved_paths else '')
+    return {
+        'protocol': protocol,
+        'endpoint': endpoint_path,
+        'task_id': task_id,
+        'remote_url': remote_url,
+        'local_paths': saved_paths,
+        'primary_path': saved_paths[0],
+        'payload_sent': payload,
+        'cost_estimate': estimate_request_cost(offering, params),
+    }
+
+
+def test_provider_connection(provider_id: str, *, engine_dir=None) -> dict:
+    """Non-billing connectivity check: anonymous catalog + /v1/models Bearer check."""
+    doc = load_config(engine_dir)
+    pid = _validate_provider_id(provider_id)
+    prov = doc['providers'].get(pid)
+    if not prov:
+        return {'status': 'failed', 'error': f'Unknown provider: {pid}'}
+    base_url = str(prov.get('base_url') or '').rstrip('/')
+    out = {'provider_id': pid, 'catalog_ok': False, 'auth_ok': None, 'model_count': 0, 'message': ''}
+    # 1. Public catalog check
+    cat_url = prov.get('catalog_url') or ''
+    if cat_url:
+        try:
+            raw = _http_json(cat_url, timeout=15)
+            out['catalog_ok'] = True
+            if isinstance(raw, dict) and isinstance(raw.get('data'), dict) and isinstance(raw['data'].get('models'), list):
+                out['model_count'] = len(raw['data']['models'])
+            elif isinstance(raw, dict) and isinstance(raw.get('data'), list):
+                out['model_count'] = len(raw['data'])
+        except Exception as exc:
+            out['catalog_error'] = str(exc)
+    # 2. Key check via GET /v1/models (zero-billing)
+    api_key = str(prov.get('api_key') or '').strip()
+    if api_key and base_url:
+        try:
+            res = _http_json(f'{base_url}/v1/models', headers={'Authorization': f'Bearer {api_key}'}, timeout=15)
+            out['auth_ok'] = True
+            if isinstance(res, dict) and isinstance(res.get('data'), list):
+                out['auth_model_count'] = len(res['data'])
+        except Exception as exc:
+            out['auth_ok'] = False
+            out['auth_error'] = str(exc)
+    elif prov.get('route_keys'):
+        out['auth_ok'] = None
+        out['message'] = '已配置按线路独立 Key（无通用 Key），将在调用具体线路时验证。'
+    else:
+        out['message'] = '未填写 API Key（匿名目录可正常同步）。'
+    out['status'] = 'ok' if (out['catalog_ok'] or out['auth_ok'] is True) and out['auth_ok'] is not False else 'failed'
+    return out
+
+
+def main(argv=None):
+    import argparse
+
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8')
+    if hasattr(sys.stdin, 'reconfigure'):
+        sys.stdin.reconfigure(encoding='utf-8')
+
+    parser = argparse.ArgumentParser(description='Lightweight pluggable media API CLI (Wuwu / Orbis / OpenAI-compatible BYOK)')
+    sub = parser.add_subparsers(dest='subcommand', required=True)
+
+    p_list = sub.add_parser('providers', help='List masked providers and optional quick-fill templates')
+    p_list.add_argument('--include-models', action='store_true')
+
+    p_add = sub.add_parser('add', help='Add or update a provider')
+    p_add.add_argument('--id', required=True)
+    p_add.add_argument('--name')
+    p_add.add_argument('--kind', choices=('orbis', 'wuwu', 'custom'), default='custom')
+    p_add.add_argument('--base-url', required=True)
+    p_add.add_argument('--catalog-url')
+    p_add.add_argument('--protocol', choices=('auto', 'openai-tasks', 'openai-images', 'wuwu-videos'), default='openai-tasks')
+    p_add.add_argument('--download-auth', choices=('same_origin', 'always', 'never'), default='same_origin')
+    p_add.add_argument('--api-key')
+
+    p_rm = sub.add_parser('remove', help='Remove any provider by id')
+    p_rm.add_argument('--id', required=True)
+
+    p_sync = sub.add_parser('sync-catalog', help='Sync anonymous live model catalog')
+    p_sync.add_argument('--provider')
+
+    p_test = sub.add_parser('test', help='Zero-billing connectivity & auth check')
+    p_test.add_argument('--provider', required=True)
+
+    p_est = sub.add_parser('estimate', help='Estimate request cost from cached catalog pricing rules')
+    p_est.add_argument('--provider', required=True)
+    p_est.add_argument('--model', required=True)
+    p_est.add_argument('--offering-key')
+    p_est.add_argument('--duration', type=float)
+    p_est.add_argument('--resolution')
+    p_est.add_argument('--aspect-ratio')
+
+    p_gen = sub.add_parser('generate', help='Generate image or video via configured provider (optional --auto-cfr)')
+    p_gen.add_argument('--provider', required=True)
+    p_gen.add_argument('--model', required=True)
+    p_gen.add_argument('--offering-key')
+    p_gen.add_argument('--kind', choices=('image', 'video'), default='video')
+    p_gen.add_argument('--prompt', required=True)
+    p_gen.add_argument('--out-dir', required=True)
+    p_gen.add_argument('--duration', type=float)
+    p_gen.add_argument('--aspect-ratio')
+    p_gen.add_argument('--resolution')
+    p_gen.add_argument('--ref-image', action='append', default=[])
+    p_gen.add_argument('--style-image', action='append', default=[])
+    p_gen.add_argument('--first-frame')
+    p_gen.add_argument('--last-frame')
+    p_gen.add_argument('--ref-video', action='append', default=[])
+    p_gen.add_argument('--ref-audio', action='append', default=[])
+    p_gen.add_argument('--idempotency-key')
+    p_gen.add_argument('--dry-run', action='store_true')
+    p_gen.add_argument('--auto-cfr', action='store_true')
+    p_gen.add_argument('--fps', type=int, default=30)
+
+    args = parser.parse_args(argv)
+    cmd = args.subcommand
+    if cmd == 'providers':
+        res = mask_provider_config(include_models=bool(args.include_models))
+    elif cmd == 'add':
+        patch = {
+            'id': args.id,
+            'name': args.name or args.id,
+            'kind': args.kind,
+            'base_url': args.base_url,
+            'protocol': args.protocol,
+            'download_auth': args.download_auth,
+            'enabled': True,
+        }
+        if args.catalog_url is not None:
+            patch['catalog_url'] = args.catalog_url
+        if args.api_key:
+            patch['api_key'] = args.api_key
+        res = update_providers_config({'providers': [patch]})
+    elif cmd == 'remove':
+        res = update_providers_config({'remove_ids': [args.id]})
+    elif cmd == 'sync-catalog':
+        res = sync_provider_catalog(args.provider)
+    elif cmd == 'test':
+        res = test_provider_connection(args.provider)
+    elif cmd == 'estimate':
+        _, model_entry, offering = resolve_model_offering(args.provider, args.model, args.offering_key)
+        params = {}
+        if args.duration is not None:
+            params['duration'] = args.duration
+        if args.resolution:
+            params['resolution'] = args.resolution
+        if args.aspect_ratio:
+            params['aspect_ratio'] = args.aspect_ratio
+        res = {
+            'provider': args.provider,
+            'model': model_entry['id'],
+            'offering_key': offering['offering_key'],
+            'cost_estimate': estimate_request_cost(offering, params),
+        }
+    elif cmd == 'generate':
+        prov_cfg, model_entry, offering = resolve_model_offering(args.provider, args.model, args.offering_key)
+        params = {}
+        if args.duration is not None:
+            params['duration'] = args.duration
+        if args.resolution:
+            params['resolution'] = args.resolution
+        if args.aspect_ratio:
+            params['aspect_ratio'] = args.aspect_ratio
+        if args.dry_run:
+            proto, ep, payload = build_provider_payload(
+                offering,
+                prompt=args.prompt,
+                params=params,
+                ref_images=args.ref_image,
+                style_images=args.style_image,
+                first_frame=args.first_frame,
+                last_frame=args.last_frame,
+                ref_videos=args.ref_video,
+                ref_audios=args.ref_audio,
+                idempotency_key=args.idempotency_key or 'dry-run',
+            )
+            res = {
+                'dry_run': True,
+                'provider': args.provider,
+                'model': model_entry['id'],
+                'offering_key': offering['offering_key'],
+                'protocol': proto,
+                'endpoint': ep,
+                'cost_estimate': estimate_request_cost(offering, params),
+                'payload_preview': payload,
+            }
+        else:
+            res = execute_generation(
+                prov_cfg,
+                offering,
+                kind=args.kind,
+                prompt=args.prompt,
+                out_dir=args.out_dir,
+                params=params,
+                ref_images=args.ref_image,
+                style_images=args.style_image,
+                first_frame=args.first_frame,
+                last_frame=args.last_frame,
+                ref_videos=args.ref_video,
+                ref_audios=args.ref_audio,
+                idempotency_key=args.idempotency_key,
+            )
+            if args.auto_cfr and args.kind == 'video':
+                import media_prep
+                src_p = Path(res['primary_path']).resolve()
+                cfr_p = src_p.with_name(f'{src_p.stem}_cfr{int(args.fps)}.mp4')
+                norm = media_prep.normalize_media(src_p, cfr_p, fps=int(args.fps), codec='h264', crf=16, force=True)
+                res['cfr_path'] = str(cfr_p)
+                res['normalized'] = True
+                res['cfr_probe'] = (norm or {}).get('probe')
+    else:
+        raise ValueError(f'Unknown subcommand: {cmd}')
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+
+
+if __name__ == '__main__':
+    main()

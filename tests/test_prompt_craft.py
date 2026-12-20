@@ -25,8 +25,9 @@ class PromptCraftTests(unittest.TestCase):
         self.assertEqual(set(cat['phase']), {'preemptive', 'sync', 'delayed', 'refuse_follow'})
         self.assertEqual(len(cat['scale']), 12)
         self.assertEqual(len(cat['lens']), 6)
-        self.assertEqual(len(cat['lighting']), 7)
-        self.assertEqual(len(cat['film_stock']), 5)
+        self.assertEqual(len(cat['lighting']), 13)
+        self.assertEqual(len(cat['film_stock']), 11)
+        self.assertEqual(len(cat['optical_filter']), 6)
         self.assertEqual(set(cat['models']['video']), {
             'veo', 'omni', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan',
             'vidu', 'luma', 'pixverse', 'omnihuman',
@@ -517,6 +518,469 @@ class PromptCraftTests(unittest.TestCase):
         self.assertFalse(any('Attribute-bleeding' in w for w in prompt_guard.lint_prompt(
             '@Element1 蟹将军站在城头，@Element2 传令兵急报，@Element3 大军集结', model='kling', is_video=True,
         )))
+
+    def test_cinema_lighting_and_optical_filter_presets_and_guards(self):
+        jp = prompt_craft.compile_shot_prompt({
+            'model': 'veo', 'medium': 'live_action', 'lang': 'en',
+            'scale': 'mcu', 'lens': '50mm', 'camera_move': 'static_hold',
+            'subject': 'a young woman standing beside a frosted window',
+            'lighting': 'japanese_backlight_air',
+            'film_stock': 'fuji_eterna_250d',
+            'optical_filter': 'white_mist_1_4',
+            'duration': 6,
+        })
+        self.assertEqual(jp['status'], 'passed')
+        self.assertEqual(jp['warnings'], [])
+        self.assertIn('White Mist', jp['prompt'])
+        self.assertIn('Eterna', jp['prompt'])
+        self.assertIn('cyan-slate', jp['prompt'])
+
+        anime_safe = prompt_craft.compile_shot_prompt({
+            'model': 'veo', 'medium': '2d_anime', 'lang': 'zh',
+            'scale': 'cu', 'camera_move': 'dolly_in',
+            'subject': '少女靠在窗边',
+            'lighting': 'japanese_backlight_air',
+            'film_stock': 'fuji_eterna_250d',
+            'optical_filter': 'white_mist_1_4',
+            'duration': 4,
+        })
+        self.assertEqual(anime_safe['warnings'], [])
+        self.assertNotIn('白柔', anime_safe['prompt'])
+
+        self.assertTrue(any('2D medium optical-leakage' in w for w in prompt_guard.lint_prompt(
+            '白柔 1/4 White Mist 柔光镜效果', medium='2d_anime',
+        )))
+        self.assertTrue(any('Lighting contradiction' in w for w in prompt_guard.lint_prompt(
+            'plain seamless light-gray plaster wall with strong side-backlight chiaroscuro 4:1 contrast',
+            medium='live_action',
+        )))
+        self.assertTrue(any('Lighting contrast contradiction' in w for w in prompt_guard.lint_prompt(
+            'Fujifilm Eterna 250D with 1/4 White Mist and heavy teal and orange crushed black shadows',
+            medium='live_action',
+        )))
+
+    def test_reference_asset_routes_and_camera_gear_guards(self):
+        # 1. Dirty mix: character-bearing keyframe + character portrait triggers collision warning
+        col = prompt_guard.lint_prompt(
+            'slow push in along crossing',
+            refs=['look_spring_crossing.png', 'ref_yuma_front.png'],
+            model='seedance-2.6', is_video=True,
+        )
+        self.assertTrue(any('Reference role collision' in w for w in col), col)
+
+        # Back-to-front reveal exception clears collision warning (still needs env lighting handoff if backlit)
+        b2f = prompt_guard.lint_prompt(
+            'character turns around gently',
+            refs=['look_spring_crossing.png', 'ref_yuma_front.png'],
+            model='seedance-2.6', is_video=True, back_to_front_reveal=True,
+        )
+        self.assertFalse(any('Reference role collision' in w for w in b2f), b2f)
+
+        # 2. Composite turnaround sheet straight into R2V warns
+        sheet = prompt_guard.lint_prompt(
+            'character walks forward',
+            refs=['char_turnaround_sheet.png'],
+            model='seedance-2.5', is_video=True,
+        )
+        self.assertTrue(any('Composite turnaround-sheet warning' in w for w in sheet), sheet)
+        sheet_zh = prompt_guard.lint_prompt(
+            '人物向前走', refs=['角色三视图.png'], model='seedance-2.5', is_video=True,
+        )
+        self.assertTrue(any('Composite turnaround-sheet warning' in w for w in sheet_zh), sheet_zh)
+
+        # 3. Neutral studio turnaround ref into backlit scene warns without lighting handoff
+        bleed = prompt_guard.lint_prompt(
+            '强烈逆光中青年微笑',
+            refs=['ref_yuma_front.png', 'env_crossing_empty.png'],
+            model='seedance-2.6', is_video=True, ref_strategy='asset_modular',
+        )
+        self.assertTrue(any('Studio-flat turnaround lighting bleed warning' in w for w in bleed), bleed)
+
+        # Compiler auto-injects environmental lighting handoff under asset_modular + directional lighting
+        compiled_mod = prompt_craft.compile_shot_prompt({
+            'model': 'seedance-2.6', 'medium': 'live_action', 'lang': 'zh',
+            'scale': 'ms', 'camera_move': 'static_hold',
+            'subject': '青年立于道口', 'environment': '樱花道口',
+            'lighting': 'japanese_backlight_air',
+            'reference_strategy': 'asset_modular',
+            'refs': ['ref_yuma_front.png', 'env_crossing_empty.png'],
+            'duration': 6,
+        })
+        self.assertEqual(compiled_mod['status'], 'passed')
+        self.assertEqual(compiled_mod['reference_strategy'], 'asset_modular')
+        self.assertIn('舍弃参考图棚拍平光', compiled_mod['prompt'])
+        self.assertFalse(any('Studio-flat turnaround' in w for w in compiled_mod['warnings']), compiled_mod['warnings'])
+        self.assertFalse(any('Reference role collision' in w for w in compiled_mod['warnings']), compiled_mod['warnings'])
+
+        # 4. Camera gear noun leakage warns; compiled static_hold (EN) no longer emits 'tripod'
+        self.assertTrue(any('Camera-gear noun leakage' in w for w in prompt_guard.lint_prompt(
+            '三脚架固定广角全景，破晓雪站', model='seedance-2.5', is_video=True,
+        )))
+        self.assertTrue(any('Camera-gear noun leakage' in w for w in prompt_guard.lint_prompt(
+            'static tripod hold watching the snowy station', model='veo', is_video=True,
+        )))
+        self.assertFalse(any('Camera-gear noun leakage' in w for w in prompt_guard.lint_prompt(
+            '幕后片场记录，画面里有一个三脚架', model='veo', is_video=True,
+        )))
+        static_en = prompt_craft.compile_shot_prompt({
+            'model': 'veo', 'medium': 'live_action', 'lang': 'en',
+            'scale': 'ws', 'camera_move': 'static_hold', 'subject': 'empty snowy station', 'duration': 6,
+        })
+        self.assertNotIn('tripod', static_en['prompt'].lower())
+        self.assertEqual(static_en['warnings'], [], static_en['warnings'])
+
+        # 5. validate_cast_and_blocking: environments/props + no blind char injection into keyframe_anchored I2V
+        bible = {
+            'characters': [{'id': 'yuma', 'role': 'lead', 'ref_views': {'front': 'ref_yuma_front.png'}}],
+            'environments': [
+                {'id': 'crossing_clean', 'empty_plate_path': 'env_crossing_empty.png'},
+                {'id': 'crossing_dirty', 'empty_plate_path': 'look_spring_crossing.png'},
+            ],
+            'props': [{'id': 'minidv', 'ref_path': 'prop_minidv.png'}],
+        }
+        kf_res = prompt_guard.validate_cast_and_blocking(bible, [{
+            'id': 'S25', 'scene_id': 'station', 'generation_mode': 'i2v',
+            'initial_frame': 'look_winter_kodak2383.png', 'cast': ['yuma'],
+            'prompt': '固定机位缓慢前推，男子举起摄影机。',
+        }], genre='short_drama')
+        self.assertEqual(kf_res['status'], 'passed', kf_res)
+        self.assertFalse(any('Reference role collision' in w for w in kf_res['warnings']), kf_res['warnings'])
+
+        dirty_env = prompt_guard.validate_cast_and_blocking(bible, [{
+            'id': 'S05', 'scene_id': 'crossing', 'generation_mode': 'r2v',
+            'environment_id': 'crossing_dirty', 'cast': ['yuma'], 'prop_ids': ['minidv'],
+            'prompt': '手持微晃跟拍，人物完全受环境空景主光照明舍弃棚拍平光。',
+        }], genre='short_drama')
+        self.assertTrue(any('looks like a character-bearing keyframe' in w for w in dirty_env['warnings']), dirty_env['warnings'])
+
+        clean_mod = prompt_guard.validate_cast_and_blocking(bible, [{
+            'id': 'S05', 'scene_id': 'crossing', 'generation_mode': 'r2v',
+            'environment_id': 'crossing_clean', 'cast': ['yuma'], 'prop_ids': ['minidv'],
+            'prompt': '手持微晃跟拍，强烈逆光下人物完全受环境空景主光照明舍弃棚拍平光。',
+        }], genre='short_drama')
+        self.assertEqual(clean_mod['status'], 'passed', clean_mod)
+        self.assertEqual(clean_mod['warnings'], [], clean_mod['warnings'])
+
+        # 6. recommend_workflow exposes structured Phase 1 asset_pack_checklist and reference_routes
+        r_sd = prompt_craft.recommend_workflow('short_drama')
+        self.assertIn('asset_pack_checklist', r_sd)
+        self.assertIn('reference_routes', r_sd)
+        self.assertEqual(set(r_sd['reference_routes']), {'asset_modular', 'keyframe_anchored', 'pure_t2v'})
+        self.assertEqual(prompt_craft.list_catalog('reference_strategies')['category'], 'reference_strategies')
+
+    def test_pov_camera_paradox_and_narrative_storyboard_audit(self):
+        # 1. POV camera paradox catches camcorder visible in selfie/first-person POV, allows mirror framing
+        paradox_warns = prompt_guard.lint_prompt(
+            '2000年代早期4:3复古MiniDV自拍近景视角，银色MiniDV摆在桌上对准自己，温柔浅笑。',
+            is_video=True, model='seedance',
+        )
+        self.assertTrue(any('POV camera paradox' in w for w in paradox_warns), paradox_warns)
+        mirror_warns = prompt_guard.lint_prompt(
+            '复古MiniDV自拍视角，镜中倒影里女孩手持MiniDV轻笑。',
+            is_video=True, model='seedance',
+        )
+        self.assertFalse(any('POV camera paradox' in w for w in mirror_warns), mirror_warns)
+
+        # 2. Storyboard narrative audit flags passive opening, high scenery density, prop regression, and flat lighting
+        bad_shots = [
+            {'id': 'S1', 'duration': 6, 'prop_ids': ['tape_04'], 'prompt': '冷蓝冬晨空景，原木书桌与四卷静止磁带。'},
+            {'id': 'S2', 'duration': 14, 'prop_ids': ['tape_04'], 'prompt': '冷灰海面风景空镜，微风飘落。'},
+            {'id': 'S3', 'duration': 6, 'prop_ids': ['tape_04'], 'prompt': '冷灰清晨撕开塑封，把04磁带装入机身。'},
+            {'id': 'S4', 'duration': 6, 'prop_ids': ['tape_04'], 'prompt': '冷灰空景斜影静止。'},
+            {'id': 'S5', 'duration': 6, 'prop_ids': ['tape_04'], 'prompt': '冷灰桌面未拆封裹着塑封的04磁带盒静物。'},
+        ]
+        bad_res = prompt_guard.audit_storyboard_narrative(bad_shots, genre='short_drama')
+        self.assertEqual(bad_res['status'], 'attention', bad_res)
+        joined = '\n'.join(bad_res['warnings'])
+        self.assertIn('Opening clarity note', joined)
+        self.assertIn('Passive-scenery density note', joined)
+        self.assertIn('Prop state monotonicity warning', joined)
+        self.assertIn('Tonal variety note', joined)
+
+        # 3. Linear audio-visual Chinese period drama (calm dialogue opening + gradual lighting shift, no 12s spoiler / ping-pong) passes cleanly
+        linear_period_shots = [
+            {'id': 'Z1', 'duration': 8, 'lighting': 'motivated_practical', 'prompt': '案前少年低声执刀细雕青玉梅簪，轻声说道{来年梅开还给你}。'},
+            {'id': 'Z2', 'duration': 10, 'lighting': 'soft_natural', 'prompt': '庭院清朗日光下长辈召他入堂商议婚书，两人执礼静坐。'},
+            {'id': 'Z3', 'duration': 10, 'lighting': 'deakins_motivated_single', 'prompt': '祠堂侧窗斜照，家主推过朱砂契书问道{你当真肯退}。'},
+            {'id': 'Z4', 'duration': 10, 'lighting': 'blue_hour_melancholy', 'prompt': '檐下暮色里少年按住衣袖转身离去，背影隐入回廊。'},
+            {'id': 'Z5', 'duration': 12, 'lighting': 'overcast_translucent', 'prompt': '庭院灰白阴天她垂眸合上木匣，低唤他姓名告别。'},
+        ]
+        linear_res = prompt_guard.audit_storyboard_narrative(linear_period_shots, genre='short_drama')
+        self.assertEqual(linear_res['status'], 'passed', linear_res)
+        self.assertEqual(linear_res['warnings'], [], linear_res)
+
+        # 4. Flashback exempts sealed prop state & strong cold/warm + hook passes cleanly
+        good_shots = [
+            {'id': 'S1', 'duration': 5, 'prop_ids': ['tape_04'], 'prompt': '冷蓝急诊室外他崩溃撕开塑封取出04磁带。'},
+            {'id': 'S2', 'duration': 5, 'flashback': True, 'prop_ids': ['tape_04'], 'prompt': '暖金琥珀樱花下她笑着递出未拆封裹塑封的04磁带。'},
+            {'id': 'S3', 'duration': 5, 'prompt': '暴雨暗夜他冲过长桥推开重门。'},
+            {'id': 'S4', 'duration': 5, 'prompt': '暖烛窗下两人相拥而笑。'},
+            {'id': 'S5', 'duration': 5, 'prompt': '冷雪空院他攥紧断玉跪地落泪。'},
+        ]
+        good_res = prompt_guard.audit_storyboard_narrative(good_shots, genre='short_drama')
+        self.assertEqual(good_res['status'], 'passed', good_res)
+        self.assertEqual(good_res['warnings'], [], good_res)
+
+        # 5. CLI --audit-narrative integration
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / 'shots.json'
+            bp = Path(tmp) / 'bible.json'
+            bp.write_text(json.dumps({'props': [{'id': 'tape_04', 'ref_path': 'tape04.png'}]}, ensure_ascii=False), encoding='utf-8')
+            sp.write_text(json.dumps({'genre': 'short_drama', 'shots': bad_shots}, ensure_ascii=False), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, '-m', 'openedit_engine', 'prompt-craft', 'lint', '--shots', str(sp), '--cast-bible', str(bp), '--audit-narrative'],
+                cwd=tmp, capture_output=True, text=True, encoding='utf-8',
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertIn('narrative_audit', payload)
+            self.assertEqual(payload['narrative_audit']['status'], 'attention')
+
+        # 6. Video grain bake warning catches baked grain requests and exempts clean/MiniDV prompts
+        grain_warns = prompt_guard.lint_prompt(
+            '50mm 固定机位，细腻银盐胶片颗粒，冷灰雨巷灯光。',
+            is_video=True, model='seedance',
+        )
+        self.assertTrue(any('Video grain bake warning' in w for w in grain_warns), grain_warns)
+        clean_warns = prompt_guard.lint_prompt(
+            '50mm 固定机位，画面锐利清晰，无胶片颗粒，冷灰雨巷灯光。',
+            is_video=True, model='seedance',
+        )
+        self.assertFalse(any('Video grain bake warning' in w for w in clean_warns), clean_warns)
+        dv_warns = prompt_guard.lint_prompt(
+            'MiniDV 3CCD 手持质感，细微胶片颗粒，窗光柔和。',
+            is_video=True, model='seedance',
+        )
+        self.assertFalse(any('Video grain bake warning' in w for w in dv_warns), dv_warns)
+
+    def test_viral_discipline_and_viral_narrative_gate(self):
+        # 1. lint_viral_video_discipline warns when missing 3 pillars, passes with affirmative phrasing (zero pink-elephant clash)
+        dry_warns = prompt_guard.lint_prompt(
+            '中景少女站在窗边转头看窗外。',
+            is_video=True, model='seedance-2.6', medium='live_action', viral_discipline=True,
+        )
+        joined_dry = '\n'.join(dry_warns)
+        self.assertIn('Viral clean-audio discipline', joined_dry)
+        self.assertIn('Viral clean-frame discipline', joined_dry)
+        self.assertIn('Viral anti-AI-gloss discipline', joined_dry)
+
+        clean_prompt = '中近景35mm轻微手持呼吸感、前景门框遮挡、自然光实拍质感，少女拍下契书，洁净无字无字幕画面，纯现场环境音（无背景音乐）。'
+        ok_warns = prompt_guard.lint_prompt(
+            clean_prompt,
+            is_video=True, model='seedance-2.6', medium='live_action', viral_discipline=True,
+        )
+        self.assertEqual(ok_warns, [], ok_warns)
+
+        # MV intent exempts no-BGM lock
+        mv_warns = prompt_guard.lint_prompt(
+            'MV 歌曲高潮，50mm手持跟拍演唱，洁净无字无字幕画面。',
+            is_video=True, model='seedance-2.6', medium='live_action', viral_discipline=True,
+        )
+        self.assertFalse(any('clean-audio' in w for w in mv_warns), mv_warns)
+
+        # 2. audit_storyboard_narrative(..., viral_gate=True) catches all 5 empirical failure modes
+        bad_board = [
+            {'id': 'B1', 'duration': 6.0, 'prompt': '纯黑屏淡入片名卡，无动作。'},
+            {'id': 'B2', 'duration': 6.0, 'prompt': '冷灰空景斜影静止。'},
+            {'id': 'B3', 'duration': 6.0, 'prompt': '黑场转场后远景静止。'},
+            {'id': 'B4', 'duration': 6.0, 'prompt': '两人沉默对视后结束。'},
+        ]
+        bad_res = prompt_guard.audit_storyboard_narrative(bad_board, genre='short_drama', viral_gate=True)
+        bad_joined = '\n'.join(bad_res['warnings'])
+        self.assertIn('Viral opening black-card warning', bad_joined)
+        self.assertIn('Viral mid-film black-reset warning', bad_joined)
+        self.assertIn('Viral opening hook pacing warning', bad_joined)
+        self.assertIn('Viral rhythm monotony warning', bad_joined)
+        self.assertIn('Viral concrete-anchor warning', bad_joined)
+        self.assertTrue(bad_res['metrics']['starts_black_card_risk'])
+        self.assertEqual(bad_res['metrics']['mid_black_card_shots'], ['B3'])
+        self.assertEqual(bad_res['metrics']['concrete_anchor_count'], 0)
+
+        # 3. High-hook concrete storyboard passes cleanly
+        good_board = [
+            {'id': 'G1', 'duration': 2.0, 'lighting': 'deakins_motivated_single', 'prompt': '冷青当铺35mm轻微手持，血指印拍上典契{只剩四个月阳寿}，片名浮在动态画面上，洁净无字无字幕画面，纯现场环境音（无背景音乐）。'},
+            {'id': 'G2', 'duration': 1.5, 'lighting': 'deakins_motivated_single', 'prompt': '特写掌柜算盘推过三百二十块旧钞问道{真签吗}，手持呼吸感，洁净无字无字幕画面，纯现场环境音（无背景音乐）。'},
+            {'id': 'G3', 'duration': 5.0, 'lighting': 'motivated_practical', 'prompt': '暖金油灯下她拆开十年前旧契发现母亲签名，50mm实拍前景遮挡，洁净无字无字幕画面，纯现场环境音（无背景音乐）。'},
+            {'id': 'G4', 'duration': 7.5, 'lighting': 'japanese_backlight_air', 'prompt': '破晓菜市暖光下她捧起一碗热葱油面低声道{够你活到白头}，自然光手持实拍，洁净无字无字幕画面，纯现场环境音（无背景音乐）。'},
+        ]
+        good_res = prompt_guard.audit_storyboard_narrative(good_board, genre='short_drama', viral_gate=True)
+        self.assertEqual(good_res['status'], 'passed', good_res)
+        self.assertEqual(good_res['warnings'], [], good_res)
+        self.assertGreaterEqual(good_res['metrics']['concrete_anchor_count'], 3)
+        self.assertGreaterEqual(good_res['metrics']['shot_duration_cv'], 0.35)
+
+        # 4. CLI integration for --viral-gate --viral-discipline
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / 'shots.json'
+            sp.write_text(json.dumps({'genre': 'short_drama', 'shots': good_board}, ensure_ascii=False), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, '-m', 'openedit_engine', 'prompt-craft', 'lint', '--shots', str(sp), '--audit-narrative', '--viral-gate', '--viral-discipline'],
+                cwd=tmp, capture_output=True, text=True, encoding='utf-8',
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload['status'], 'passed', payload)
+            self.assertEqual(payload['warnings'], [], payload)
+            self.assertEqual(payload['narrative_audit']['status'], 'passed')
+
+    def test_libtv_canvas_blueprints_and_empirical_lint_guards(self):
+        # 1. Blueprints catalog & route integration
+        bp_cat = prompt_craft.list_catalog('blueprints')
+        self.assertEqual(bp_cat['category'], 'blueprints')
+        expected_bps = {
+            'voice_anchored_drama', 'commercial_grid_tvc', 'draft_to_upscale_funnel',
+            'non_ai_asset_sheet_stitch', 'kling45_packed_multishot',
+            'table_driven_30s_vlog', 'minimal_high_remix_flow',
+        }
+        self.assertEqual(set(bp_cat['blueprints']), expected_bps)
+
+        r_beauty = prompt_craft.recommend_workflow('beauty_cosmetics')
+        beauty_ids = [b['id'] for b in r_beauty['recommended_canvas_blueprints']]
+        self.assertIn('commercial_grid_tvc', beauty_ids)
+        r_drama = prompt_craft.recommend_workflow('short_drama')
+        drama_ids = [b['id'] for b in r_drama['recommended_canvas_blueprints']]
+        self.assertIn('voice_anchored_drama', drama_ids)
+
+        # 2. Dangling reference phrases & out-of-bounds slots (and zero false positives on normal Chinese prose)
+        dang_warns = prompt_guard.lint_prompt(
+            '环境参考 ，动作严格参考 中的动作，{{Mixed 5}}转身推门。',
+            refs=['ref_a.png', 'ref_b.png'], is_video=True, model='seedance-2.5',
+        )
+        dang_txt = '\n'.join(dang_warns)
+        self.assertIn('Dangling reference phrase warning', dang_txt)
+        self.assertIn('Reference slot out-of-bounds warning', dang_txt)
+        ok_prose = prompt_guard.lint_dangling_ref_slots('仅供参考，构图2/3比例，主体居中。', refs=['ref_a.png'])
+        self.assertEqual(ok_prose, [], ok_prose)
+
+        # 3. BGM directive conflict guard (and clean negative-prefix exemptions)
+        bgm_bad = prompt_guard.lint_prompt('无BGM，镜头急推时鼓点骤停。', is_video=True, model='kling-v4-5')
+        self.assertTrue(any('BGM directive conflict warning' in w for w in bgm_bad), bgm_bad)
+        bgm_ok1 = prompt_guard.lint_prompt('无BGM，镜头急推时风声骤停。', is_video=True, model='kling-v4-5')
+        self.assertFalse(any('BGM directive conflict warning' in w for w in bgm_ok1), bgm_ok1)
+        bgm_ok2 = prompt_guard.lint_prompt('无BGM、无鼓点，纯现场风声。', is_video=True, model='kling-v4-5')
+        self.assertFalse(any('BGM directive conflict warning' in w for w in bgm_ok2), bgm_ok2)
+
+        # 4. Reference-board leak guard (grid / height chart / annotated board)
+        board_bad = prompt_guard.lint_prompt(
+            '依据四宫格开始演出，主角推门而入。',
+            refs=['grid_board.png'], is_video=True, model='kling-v4-5',
+        )
+        self.assertTrue(any('Reference-board leak warning' in w for w in board_bad), board_bad)
+        board_ok = prompt_guard.lint_prompt(
+            '四宫格仅作参考，不继承边框与灰底，主角推门而入。',
+            refs=['grid_board.png'], is_video=True, model='kling-v4-5',
+        )
+        self.assertFalse(any('Reference-board leak warning' in w for w in board_ok), board_ok)
+
+    def test_model_tiered_multiview_sheet_policy(self):
+        # 1. Seedance 2.5/2.6 & HappyWan accept character multi-view sheets WITH explicit non-inheritance guard
+        for mod in ('seedance-2.5', 'seedance-2.6', 'happywan', 'magi-2'):
+            warns_ok = prompt_guard.lint_prompt(
+                '仅取角色外貌与服装，不继承分栏边框与浅灰底，融入环境光照明，角色缓步走向街角。',
+                refs=['角色三视图.png', 'env_street_empty.png'], is_video=True, model=mod,
+            )
+            self.assertFalse(any('Composite turnaround-sheet warning' in w for w in warns_ok), (mod, warns_ok))
+            # Missing non-inheritance guard still warns
+            warns_miss = prompt_guard.lint_prompt(
+                '角色缓步走向街角。',
+                refs=['角色三视图.png', 'env_street_empty.png'], is_video=True, model=mod,
+            )
+            self.assertTrue(any('Composite turnaround-sheet warning' in w for w in warns_miss), (mod, warns_miss))
+
+        # 2. Veo / Omni / Kling / I2V keyframe_anchored / has_initial_frame still warn even WITH guard
+        for mod, kwargs in (
+            ('veo', {}),
+            ('omni-1.2-flash', {}),
+            ('kling-v4-5', {}),
+            ('kling-v3-omni', {}),
+            ('seedance-2.5', {'has_initial_frame': True}),
+            ('seedance-2.5', {'ref_strategy': 'keyframe_anchored'}),
+        ):
+            warns_block = prompt_guard.lint_prompt(
+                '仅取角色外貌与服装，不继承分栏边框与浅灰底，角色缓步走向街角。',
+                refs=['char_turnaround_sheet.png'], is_video=True, model=mod, **kwargs,
+            )
+            self.assertTrue(any('Composite turnaround-sheet warning' in w for w in warns_block), (mod, kwargs, warns_block))
+
+        # 3. Storyboard grids (九宫格/四宫格) still warn even on Seedance 2.5 with non-inheritance guard
+        warns_grid = prompt_guard.lint_prompt(
+            '九宫格仅作参考，不继承边框与灰底，角色推门。',
+            refs=['九宫格分镜.png'], is_video=True, model='seedance-2.5',
+        )
+        self.assertTrue(any('Composite turnaround-sheet warning' in w for w in warns_grid), warns_grid)
+
+    def test_triad_gate_and_paper_edit_scaffold(self):
+        # 1. Weak storyboard triggers Screenwriter + Director + Editor warnings together
+        weak_board = [
+            {'id': 'T1', 'scene_id': 's1', 'duration': 4.0, 'scale': 'ms', 'emotion_level': 3,
+             'dialogue': '这是一段远远超出四秒镜头时长上限而且信息量极其冗长的说明书式中文独白台词', 'prompt': '中景两人对话'},
+            {'id': 'T2', 'scene_id': 's1', 'duration': 4.0, 'scale': 'ms', 'emotion_level': 3,
+             'dialogue': '第二句同样很长的说明台词', 'prompt': '中景两人对话'},
+            {'id': 'T3', 'scene_id': 's1', 'duration': 4.0, 'scale': 'ms', 'emotion_level': 3,
+             'prompt': '中景空景静止'},
+            {'id': 'T4', 'scene_id': 's1', 'duration': 4.0, 'scale': 'ms', 'emotion_level': 3,
+             'prompt': '中景冷灰静止', 'handles_sec': 0.2},
+            {'id': 'T5', 'scene_id': 's1', 'duration': 4.0, 'scale': 'ms', 'emotion_level': 3,
+             'prompt': '中景结尾'},
+        ]
+        bad = prompt_guard.audit_triad_storyboard(weak_board, genre='short_drama')
+        self.assertEqual(bad['status'], 'attention', bad)
+        self.assertEqual(bad['screenwriter']['status'], 'attention', bad['screenwriter'])
+        self.assertEqual(bad['director']['status'], 'attention', bad['director'])
+        self.assertEqual(bad['editor_paper_edit']['status'], 'attention', bad['editor_paper_edit'])
+        joined = '\n'.join(bad['warnings'])
+        self.assertIn('[Screenwriter] Dialogue-budget overflow warning', joined)
+        self.assertIn('[Screenwriter] Flat emotion-curve warning', joined)
+        self.assertIn('[Director] Shot-scale monotony warning', joined)
+        self.assertIn('[Director] 30-degree jump-cut warning', joined)
+        self.assertIn('[Director] Visual-variety warning', joined)
+        self.assertIn('[Editor] Paper-edit rhythm monotony warning', joined)
+        self.assertIn('[Editor] Missing cut-motivation design warning', joined)
+        self.assertIn('[Editor] Insufficient trim handles warning', joined)
+
+        # 2. Well-crafted triad storyboard passes all three brains cleanly
+        strong_board = [
+            {'id': 'S1', 'scene_id': 'pawn', 'duration': 2.0, 'handles_sec': 1.0, 'scale': 'cu',
+             'camera_angle': 'high', 'camera_move': 'dolly_in', 'beat_change': '立下四个月抵押契约',
+             'emotion_level': 6, 'dialogue': '签吧', 'audio_bridge': 'j_cut',
+             'prompt': '特写俯拍前推，冷青当铺血指印拍上典契{签吧}，声音先入。'},
+            {'id': 'S2', 'scene_id': 'pawn', 'duration': 5.0, 'handles_sec': 1.0, 'scale': 'ws',
+             'camera_angle': 'eye', 'camera_move': 'static_hold', 'beat_change': '揭示账本与人群压力',
+             'emotion_level': 3, 'cut_motivation': 'reveal_space', 'entry_bridge': 'j_cut', 'tail_chain': True,
+             'prompt': '全景固定机位，掌柜推过算盘与三百二十块旧钞，暖灯与冷门对冲。'},
+            {'id': 'S3', 'scene_id': 'alley', 'duration': 3.0, 'handles_sec': 1.0, 'scale': 'mcu',
+             'camera_angle': 'low', 'camera_move': 'tracking_follow', 'beat_change': '女主抢走退婚书转身离开',
+             'emotion_level': 8, 'cut_motivation': 'action_match', 'entry_bridge': 'action_cut',
+             'prompt': '中近景仰拍跟拍，破晓雨巷她收起退婚书快步穿行。'},
+            {'id': 'S4', 'scene_id': 'noodle', 'duration': 6.5, 'handles_sec': 1.0, 'scale': 'ms',
+             'camera_angle': 'ots', 'camera_move': 'static_hold', 'beat_change': '和解并留下暖意余韵',
+             'emotion_level': 5, 'cut_motivation': 'emotional_valley', 'entry_bridge': 'l_cut',
+             'prompt': '中景过肩静默留白，暖金晨光里热汤面冒起白气。'},
+        ]
+        good = prompt_guard.audit_triad_storyboard(strong_board, genre='short_drama')
+        self.assertEqual(good['status'], 'passed', good)
+        self.assertEqual(good['warnings'], [], good['warnings'])
+
+        # 3. CLI --triad-gate --paper-edit-out writes valid openedit.paper_edit.v1 skeleton
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / 'shots.json'
+            pe_out = Path(tmp) / 'paper_edit.json'
+            sp.write_text(json.dumps({'title': '样片', 'genre': 'short_drama', 'shots': strong_board}, ensure_ascii=False), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, '-m', 'openedit_engine', 'prompt-craft', 'lint',
+                 '--shots', str(sp), '--triad-gate', '--paper-edit-out', str(pe_out)],
+                cwd=tmp, capture_output=True, text=True, encoding='utf-8',
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload['triad_audit']['status'], 'passed')
+            self.assertTrue(pe_out.is_file())
+            pe = json.loads(pe_out.read_text(encoding='utf-8'))
+            self.assertEqual(pe['schema'], 'openedit.paper_edit.v1')
+            self.assertEqual(pe['title'], '样片')
+            self.assertEqual(pe['summary']['total_shots'], 4)
+            self.assertEqual(pe['timeline_beats'][0]['recommended_gen_duration_sec'], 4.0)
+            self.assertEqual(pe['timeline_beats'][3]['end_sec'], 16.5)
 
 
 if __name__ == '__main__':

@@ -606,7 +606,56 @@ def install_core_plugin(
                                 'path': '/',
                                 'entrypoint': 'SIDECAR_UI_ENTRYPOINT_AUX_PANE',
                                 'title': '视频工作台',
-                            }
+                            },
+                            {
+                                'path': '/',
+                                'entrypoint': 'SIDECAR_UI_ENTRYPOINT_SIDEBAR',
+                                'title': '视频工作台',
+                            },
+                        ],
+                    },
+                },
+            )
+
+        canvas_src = api.RUNTIME / 'plugins' / CORE_PLUGIN_DIR / 'sidecars' / 'canvas_ui'
+        if canvas_src.is_dir():
+            canvas_dst = stage / 'sidecars' / 'canvas_ui'
+            canvas_dst.mkdir(parents=True, exist_ok=True)
+            for fname in ('main.mjs', 'index.html'):
+                src_f = canvas_src / fname
+                if src_f.is_file():
+                    shutil.copy2(src_f, canvas_dst / fname)
+            canvas_env = {
+                'OPENEDIT_PYTHON': py_path,
+                'DO_NOT_TRACK': '1',
+                'OPENEDIT_PLUGINS_DIR': str(plug_root),
+            }
+            if tools_dir is not None:
+                canvas_env['OPENEDIT_CRAFT_TOOLS_DIR'] = str(tools_root)
+            runtime_common.write_json_atomic(
+                canvas_dst / 'sidecar.json',
+                {
+                    'command': 'node',
+                    'args': ['main.mjs'],
+                    'env': canvas_env,
+                    'restart_policy': 'always',
+                    'display_name': '制片画布',
+                    'description': '轻量多项目 API 制片画布：按项目隔离查看素材、提示词与生成视频，随时增删 API 渠道。',
+                    'has_web_ui': True,
+                    'agent_permissions': {'allows_user_interactions': False},
+                    'ui_config': {
+                        'display_name': '制片画布',
+                        'views': [
+                            {
+                                'path': '/',
+                                'entrypoint': 'SIDECAR_UI_ENTRYPOINT_AUX_PANE',
+                                'title': '制片画布',
+                            },
+                            {
+                                'path': '/',
+                                'entrypoint': 'SIDECAR_UI_ENTRYPOINT_SIDEBAR',
+                                'title': '制片画布',
+                            },
                         ],
                     },
                 },

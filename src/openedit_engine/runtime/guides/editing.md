@@ -46,10 +46,11 @@ openedit build --plan '<项目>\edit-plan.json' --out '<项目>\build-v1' --prev
 
 ## 4. 抽帧核查、严格全解码与交付
 
-1. **视觉与端到端质检**：目视检查 `previews/frame-*.png`，并运行 `openedit audit --plan '<项目>\edit-plan.json' --build-dir '<项目>\build-v1' --export '<项目>\build-v1\final.mp4' --contact-sheet --visual-qc --motion-review --out '<项目>\audit-v1'` 检查源重叠、全流严格解码、响度/削波、`caption_qc`（图形字幕整帧撞车、句末句号与语速波动）、`ai_residue_qc`、`motion_qc` 冻屏、`review_sheets/sec_NNN.jpg`（默认 `1s/12帧`、1s 一张 4×3）、`cut_strips.jpg`、`motion_review.mp4`（`12fps`）与 `qc_contact_sheet.jpg`。
+1. **视觉与端到端质检**：目视检查 `previews/frame-*.png`，并运行 `openedit audit --plan '<项目>\edit-plan.json' --build-dir '<项目>\build-v1' --export '<项目>\build-v1\final.mp4' --contact-sheet --visual-qc --motion-review --out '<项目>\audit-v1'` 检查源重叠、全流严格解码、响度/削波、`caption_qc`、`ai_residue_qc`、`motion_qc` 冻屏、`review_sheets/sec_NNN.jpg`（`1s/12帧`、1s 一张 4×3）、`cut_strips.jpg`、`motion_review.mp4`（`12fps`）与 `qc_contact_sheet.jpg`。
+   - **全片强审片硬规（严禁 4 帧抽样糊弄交付）**：① 必按 `audit-report.json` 的 `review_gate.flagged_review_sheets` 将标红秒数与转场页派发只读子代理逐秒复检 `1s/12帧` 审片页（勿向主会话直塞上百张大图）；② **只要 `openedit cloud status` 显示 Colab 就绪，正式成片交付前必跑一次同会话 `openedit cloud batch`（合并 `blooper-qc` 四阶段穿帮审查 + `vlm-review` 导演审片官），回传 `--blooper-report` / `--vlm-report`（或加 `--require-cloud-review`）验收，跑完核实 `实例 0`。**
 2. **导出保障**：`export` 自动运行 `ffprobe` 与 `ffmpeg -v error -xerror -f null -` 严格解码；分段续导用 `resume-export`，稳像用 `stabilize`。
 3. **两类验收分离交付**：交付 `.fcproj`、`overlays/`、`build-report.json`、`audit-report.json`、`剪辑交付.md` 与 `素材来源.md/.json`，严格按 [交付与两类验收分离](planning.md#交付与两类验收分离) 汇报，并提醒用户在 FilmCraft GUI 做主观精修与连续视听验收。
-4. **总剪辑落回可编辑工程铁律**：严禁用裸 Python/OpenCV 拼接脚本绕过 **FilmCraft（`.fcproj`）** 或 **EffectCraft（`.ecproj`）** 直接替代总剪辑交付（独立预处理、抠像与超分除外；除非用户明确免交工程文件，所有终版卡片、调色、字幕、片尾排版与水印合入必须落回可编辑原生工程）。
+4. **FilmCraft / EffectCraft 原生无损主轴铁律（严禁偷懒用脚本替代剪辑与调色）**：严禁用裸 FFmpeg/Python/OpenCV 拼接、转场或 `lut3d`/numpy 调色脚本绕过 **FilmCraft（`.fcproj`）** 或 **EffectCraft（`.ecproj`）** 焊死成片再走过场打包（独立预处理、抠像与超分除外）；所有剪辑切点、转场（`clips[].transition` / `shader-fx`）、调色（`clips[].grading` 使用已验证 `GRADING_PRESETS` / `motion-analyze --make-lut` 与 Lumetri `look_intensity`）与字幕/叠层必须留在非破坏性原生工程中由 `openedit export` 出片。`openedit audit` 已自动拦截中段黑闪帧（`mid_black_flashes`）与 LUT 肤色/唇色异常（`lut_skin_qc`）。
 
 ## 局部改稿、防漂移与会话审片
 

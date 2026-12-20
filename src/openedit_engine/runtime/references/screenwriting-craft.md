@@ -91,3 +91,36 @@
    - ④ **台词具备行动**：每句台词能还原为行动或通过遮名/互换测试；
    - ⑤ **结尾状态已改变**：人物或关系终态与开场至少有一项可指认差别。
 3. **商业需求保真 & AIGC 可拍性**：商业需求逐条标 `DELIVERED / DOWNGRADED / PENDING / NOT_APPLICABLE` 零静默丢失；单镜确认无多人口型、复杂肢体接触与高危并发过载。
+
+---
+
+## 六、AIGC 叙事短片防空洞化自查（软诊断，非固定模板）
+
+1. **声画协同可读性（非哑剧要求）**：电影是视听综合艺术，对白、画外音、环境声、配乐留白与画面共同承担叙事；本自查只提醒“别因追求含蓄把核心关系、因果与代价藏到观众无从理解”，**不要求关掉声音也像哑剧一样演完全部剧情**。
+2. **结构与影调自由（不绑死公式）**：不强限角色人数（需要家族、仪仗或环境群像来撑起压迫感时自然保留），不强卡前 12 秒剧透结局，也不要求机械冷暖乒乓互切；顺叙沉郁积蓄、悬念剥洋葱、或循序失温的光影弧线皆可成立，只要每场戏都有真实动作、对白或情绪推进。
+3. **机位自洽与道具单调性（连贯硬线）**：第一人称 DV / 自拍视角严禁把正在拍摄的机身摆入画内（镜中反射除外）；不可逆道具状态（拆塑封、打碎、折断、烧毁）在非闪回顺叙中不可回退为完好未拆封态。
+4. **软诊断 CLI 参考**：`openedit prompt-craft lint --shots <分镜.json> --audit-narrative --strict-richness` 仅就前段纯空镜、大面积无动作/无对白空镜、单调无光色递进输出**参考提示**，同时继续严格拦截道具状态回退与自拍机身穿帮。
+
+### 全网爆款留存硬门（42 部 LibTV 实测基准，2026-12-20）
+
+1. **零黑场开画 & 零段间黑屏清零**：`viral_30w` 黑屏开场率 **`0.0%`**（`0/18`），开画直接进动态冲突，片名叠在画面上；段间禁插入全黑转场重置张力。
+2. **0–3s 三大钩子公式**：① 童真/日常语境错位；② 首句极端冲突/爆梗或证件道具砸桌；③ 无对白强反差奇观/变身（设 `visual_cold_open=true`）。
+3. **具体锚点与节奏方差**：即使慢切文艺/催泪片也必带具体数字、期限或证物矛盾（反抽象空镜抒情）；成片目标 `CV >= 0.72`、`ASL 2.2–5.0s`、静音 `<= 5.0%`、首音 `<= 5.0s`（一镜到底高对白 POV 可豁免）。详表见 [creative-cases](cases/creative-cases.md)。
+4. **可执行门禁入口**：分镜阶段跑 `openedit prompt-craft lint --shots <分镜.json> --audit-narrative --viral-gate --viral-discipline`；成片阶段跑 `openedit audit --plan <edit-plan.json> --export <成片.mp4> --viral-pacing [--viral-style viral_narrative|art_festival] [--transcript <json/srt>]`。
+
+---
+
+## 七、编剧 × 导演 × 剪辑三脑前置门禁（triad-gate）
+
+单脑顺写易护短且剪辑介入太晚；从零制片花积分生片前，强制走**三脑对抗否决闭环**：**编剧账本（开场钩子/状态变化/情绪弧线）→ 导演转视听（删冗余台词、定景别轴线与生成策略）→ 剪辑脑纸面粗剪挑刺（切点动机、声桥 J/L-cut、AI 头尾余量与呼吸停顿）**，三方独立过关后才进第 1 阶段出图生视频。
+
+| 维度 | `shots.json` 三合一结构化字段 | 代码自动校验项（`--triad-gate`） |
+|---|---|---|
+| **编剧脑** `screenwriter` | `beat_change` / `state_after` / `delete_loss` / `emotion_level` / `dialogue` | 复用 `audit_storyboard_narrative` + 状态变化占比 `<50%`、情绪跨度太平、台词估算超镜长 `>115%` |
+| **导演脑** `director` | `scale` / `camera_angle` / `camera_axis` / `camera_move` / `scene_id` | 连续 `>=3` 镜同景别站桩、同场相邻同景别缺 30° 角度/运镜变化（跳切）、全片单一景别 |
+| **剪辑脑** `editor_paper_edit` | `duration` / `cut_motivation` / `entry_bridge` / `audio_bridge` / `handles_sec` | 纸面节奏单调（`CV<0.25`）、零切点动机设计、缺 `J/L-cut` 或 `<0.5s` 余量、长片零呼吸/静默拍 |
+
+```powershell
+# 生视频前一次跑齐三脑成绩单，并可选导出纸面粗剪时间轴骨架（openedit.paper_edit.v1）
+openedit prompt-craft lint --shots shots.json --triad-gate [--viral-gate] [--paper-edit-out paper-edit.json]
+```

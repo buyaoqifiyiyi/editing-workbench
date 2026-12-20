@@ -52,10 +52,10 @@ class EngineInterfaceTests(unittest.TestCase):
                      'auto-reframe', 'rough-cut', 'audio-master', 'sfx', 'sfx-search',
                      'music-structure', 'motion-analyze', 'interpolate', 'depth',
                      'shot-search', 'shader-fx', 'stock', 'gflow', 'prompt-craft', 'whitebox', 'colab-sr', 'colab-3d', 'cloud', 'mesh-avatar', 'audit', 'bootstrap', 'extensions',
-                     'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover', 'craft-tools', 'craft-cli', 'craft-session', 'effectcraft-layout', 'hyperframes-catalog', 'manim', 'blender', 'sam2', 'music-gen', 'editorial-ops', 'style-profile', 'retouch-bridge'):
+                     'music-fit', 'timeline', 'resume-export', 'stabilize', 'voiceover', 'craft-tools', 'craft-cli', 'craft-session', 'effectcraft-layout', 'hyperframes-catalog', 'manim', 'blender', 'sam2', 'music-gen', 'editorial-ops', 'style-profile', 'retouch-bridge', 'media-api', 'canvas'):
             self.assertIn(name, schemas)
         self.assertEqual(set(schemas), set(api.operations()))
-        self.assertEqual(len(schemas), 75)
+        self.assertEqual(len(schemas), 77)
         self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'project': 'cut.ecproj'}),
                          ['--backend', 'effectcraft', '--project', 'cut.ecproj'])
         self.assertEqual(api.arguments_from_params('craft-session', {'backend': 'effectcraft', 'bridge_port': 9278}),

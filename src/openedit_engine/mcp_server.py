@@ -4,8 +4,10 @@ import asyncio
 import base64
 from contextlib import asynccontextmanager
 import json
+import mimetypes
 import os
 from pathlib import Path
+import socket
 from tempfile import TemporaryDirectory
 import time
 from typing import Any, Literal
@@ -23,12 +25,52 @@ from .jobs import JobManager
 from .runtime.scripts import extensions, workbench_release
 
 WORKBENCH_APP_URI = 'ui://openedit/workbench.html'
+CANVAS_APP_URI = 'ui://openedit/canvas.html'
+CANVAS_MEDIA_PORT = 18923
+CANVAS_MEDIA_ORIGIN = f'http://127.0.0.1:{CANVAS_MEDIA_PORT}'
 
 
 def _load_workbench_panel_html() -> str:
     override = os.environ.get('OPENEDIT_WORKBENCH_PANEL_HTML', '').strip()
     html_path = Path(override).expanduser().resolve() if override else (api.RUNTIME / 'ui' / 'workbench_panel.html')
     return html_path.read_text(encoding='utf-8')
+
+
+def _load_canvas_panel_html() -> str:
+    override = os.environ.get('OPENEDIT_CANVAS_PANEL_HTML', '').strip()
+    html_path = Path(override).expanduser().resolve() if override else (api.RUNTIME / 'ui' / 'canvas_panel.html')
+    return html_path.read_text(encoding='utf-8')
+
+
+_media_probe_cache: dict[str, Any] = {'ts': 0.0, 'origin': None}
+
+
+def _probe_canvas_media_origin() -> str | None:
+    now = time.monotonic()
+    try:
+        from .runtime.scripts import media_providers
+        marker = media_providers._engine_dir() / 'canvas-media-port.json'
+        if marker.is_file():
+            meta = json.loads(marker.read_text(encoding='utf-8'))
+            port = int(meta.get('port', 0))
+            if 1 <= port <= 65535:
+                origin = f'http://127.0.0.1:{port}'
+                _media_probe_cache['ts'] = now
+                _media_probe_cache['origin'] = origin
+                return origin
+    except (OSError, ValueError, TypeError):
+        pass
+    if (now - float(_media_probe_cache['ts'])) < 10.0:
+        return _media_probe_cache['origin']
+    origin = None
+    try:
+        with socket.create_connection(('127.0.0.1', CANVAS_MEDIA_PORT), timeout=0.05):
+            origin = CANVAS_MEDIA_ORIGIN
+    except OSError:
+        origin = None
+    _media_probe_cache['ts'] = now
+    _media_probe_cache['origin'] = origin
+    return origin
 
 
 def create_server(state_dir=None, *, check_releases=True):
@@ -418,12 +460,6 @@ def create_server(state_dir=None, *, check_releases=True):
         title='视频工作台',
         meta={
             'ui': {'resourceUri': WORKBENCH_APP_URI},
-            'com.google.antigravity/ui': {
-                'entrypoints': [
-                    {'type': 'aux_pane', 'title': '视频工作台'},
-                    {'type': 'global', 'title': '视频工作台'},
-                ]
-            },
         },
         structured_output=True,
     )
@@ -568,6 +604,118 @@ def create_server(state_dir=None, *, check_releases=True):
         try:
             return await asyncio.to_thread(extensions.open_in_ego, url)
         except (ValueError, OSError) as exc:
+            return {'status': 'failed', 'error': str(exc)}
+
+    @server.resource(
+        CANVAS_APP_URI,
+        name='OpenEdit Production Canvas',
+        mime_type='text/html;profile=mcp-app',
+        meta={
+            'ui': {
+                'prefersBorder': False,
+                'csp': {
+                    'resourceDomains': [CANVAS_MEDIA_ORIGIN],
+                },
+            }
+        },
+    )
+    async def workbench_canvas_html() -> str:
+        return await asyncio.to_thread(_load_canvas_panel_html)
+
+    @server.tool(
+        name='workbench_canvas',
+        title='制片画布',
+        meta={
+            'ui': {'resourceUri': CANVAS_APP_URI},
+        },
+        structured_output=True,
+    )
+    async def workbench_canvas() -> dict[str, Any]:
+        """Open the lightweight multi-project visual production canvas and API provider manager."""
+        def _boot() -> dict[str, Any]:
+            from .runtime.scripts import canvas_store, media_providers
+            projs = canvas_store.list_projects()
+            active_id = projs.get('active_project_id')
+            active_canvas = None
+            if active_id:
+                try:
+                    active_canvas = canvas_store.load_canvas(str(active_id))
+                except (KeyError, ValueError, OSError):
+                    active_canvas = None
+            return {
+                'projects': projs,
+                'providers': media_providers.mask_provider_config(include_models=True),
+                'active_canvas': active_canvas,
+                'media_origin': _probe_canvas_media_origin(),
+            }
+        return await asyncio.to_thread(_boot)
+
+    @server.tool(
+        meta={'ui': {'visibility': ['app']}},
+        structured_output=True,
+    )
+    async def wb_canvas_rpc(action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """App-only tool: fresh disk-backed RPC for the built-in multi-project canvas UI."""
+        def _exec() -> dict[str, Any]:
+            from .runtime.scripts import canvas_store, media_providers
+            body = payload if isinstance(payload, dict) else {}
+            act = str(action or '').strip().lower()
+            if act == 'projects':
+                res = canvas_store.list_projects()
+                res['media_origin'] = _probe_canvas_media_origin()
+                return res
+            if act == 'create_project':
+                return canvas_store.create_project(
+                    str(body.get('title') or ''),
+                    project_id=body.get('project_id') or None,
+                    project_dir=body.get('project_dir') or None,
+                )
+            if act == 'delete_project':
+                return canvas_store.delete_project(
+                    str(body.get('project') or ''),
+                    purge_files=bool(body.get('purge_files', False)),
+                )
+            if act == 'canvas':
+                res = canvas_store.load_canvas(str(body.get('project') or ''))
+                res['media_origin'] = _probe_canvas_media_origin()
+                return res
+            if act == 'update_node':
+                approved_val = body['approved'] if isinstance(body.get('approved'), bool) else None
+                take_val = body['active_take'] if isinstance(body.get('active_take'), int) and not isinstance(body.get('active_take'), bool) else None
+                x_val = float(body['x']) if isinstance(body.get('x'), (int, float)) else None
+                y_val = float(body['y']) if isinstance(body.get('y'), (int, float)) else None
+                return canvas_store.update_node(
+                    str(body.get('project') or ''),
+                    str(body.get('id') or ''),
+                    approved=approved_val,
+                    active_take=take_val,
+                    x=x_val,
+                    y=y_val,
+                )
+            if act == 'providers':
+                return media_providers.mask_provider_config(include_models=True)
+            if act == 'save_providers':
+                return media_providers.update_providers_config(body)
+            if act == 'sync_provider':
+                return media_providers.sync_provider_catalog(body.get('provider') or None)
+            if act == 'test_provider':
+                return media_providers.test_provider_connection(str(body.get('provider') or ''))
+            if act == 'read_media':
+                path = canvas_store.resolve_authorized_media_path(
+                    str(body.get('project') or ''),
+                    str(body.get('path') or ''),
+                )
+                size = path.stat().st_size
+                if size > 8 * 1024 * 1024:
+                    raise ValueError('Media file exceeds 8 MiB fallback limit')
+                mime = mimetypes.guess_type(str(path))[0] or 'application/octet-stream'
+                encoded = base64.b64encode(path.read_bytes()).decode('ascii')
+                return {'data_url': f'data:{mime};base64,{encoded}', 'mime': mime}
+            raise ValueError(f'Unknown canvas action: {act!r}')
+
+        try:
+            return await asyncio.to_thread(_exec)
+        except (ValueError, KeyError, PermissionError, FileNotFoundError, OSError) as exc:
             return {'status': 'failed', 'error': str(exc)}
 
     return server

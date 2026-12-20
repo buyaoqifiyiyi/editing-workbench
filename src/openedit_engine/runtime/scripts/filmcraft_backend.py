@@ -55,6 +55,41 @@ GRADING_PRESETS = {
         'saturation': 118.0,
         'sharpen': 22.0,
     },
+    'japanese_eterna_air': {
+        'exposure': 0.10,
+        'contrast': -8.0,
+        'highlights': -14.0,
+        'shadows': 24.0,
+        'faded_film': 12.0,
+        'temperature': -5.0,
+        'tint': -4.0,
+        'saturation': 86.0,
+    },
+    'kodak_2383_cinema': {
+        'contrast': 16.0,
+        'highlights': -6.0,
+        'shadows': -12.0,
+        'temperature': 4.0,
+        'saturation': 98.0,
+    },
+    'hk_neon_melancholy': {
+        'exposure': -0.15,
+        'contrast': 18.0,
+        'shadows': -16.0,
+        'temperature': -8.0,
+        'tint': -14.0,
+        'saturation': 92.0,
+    },
+    'vintage_minidv_2004': {
+        'exposure': 0.08,
+        'contrast': -10.0,
+        'highlights': 10.0,
+        'shadows': 20.0,
+        'faded_film': 16.0,
+        'temperature': 3.0,
+        'tint': -5.0,
+        'saturation': 90.0,
+    },
 }
 
 

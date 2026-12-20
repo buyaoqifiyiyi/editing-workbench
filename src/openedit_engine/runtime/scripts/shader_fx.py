@@ -2164,6 +2164,188 @@ void main() {
     gl_FragColor = vec4(straight_rgb, out_a);
 }
 """,
+    'white_mist': """/*{
+  "DESCRIPTION": "Optical White Mist diffusion with airy veiling glare lifting adjacent shadows (MIT)",
+  "INPUTS": [
+    {"NAME": "strength", "TYPE": "float", "DEFAULT": 0.36, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "radius", "TYPE": "float", "DEFAULT": 14.0, "MIN": 2.0, "MAX": 48.0},
+    {"NAME": "veil_lift", "TYPE": "float", "DEFAULT": 0.085, "MIN": 0.0, "MAX": 0.25},
+    {"NAME": "warmth", "TYPE": "float", "DEFAULT": 0.06, "MIN": -0.3, "MAX": 0.3}
+  ]
+}*/
+float luma_wm(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec4 base = IMG_NORM_PIXEL(inputImage, uv);
+    vec2 px = (1.0 / max(RENDERSIZE, vec2(1.0))) * (RENDERSIZE.y / 1080.0);
+    vec3 acc_mid = vec3(0.0);
+    vec3 acc_wide = vec3(0.0);
+    vec3 acc_veil = vec3(0.0);
+    float w_mid = 0.0;
+    float w_wide = 0.0;
+    float w_veil = 0.0;
+    for (int i = 0; i < 16; i++) {
+        float ang = float(i) * 0.39269908;
+        vec2 dir = vec2(cos(ang), sin(ang));
+        vec3 s1 = IMG_NORM_PIXEL(inputImage, uv + dir * px * (radius * 0.42)).rgb;
+        vec3 s2 = IMG_NORM_PIXEL(inputImage, uv + dir * px * radius).rgb;
+        vec3 s3 = IMG_NORM_PIXEL(inputImage, uv + dir * px * (radius * 2.15)).rgb;
+        acc_mid += s1 * 0.55 + s2 * 0.45;
+        w_mid += 1.0;
+        acc_wide += s2 * 0.38 + s3 * 0.62;
+        w_wide += 1.0;
+        // 4th ultra-wide optical veiling-glare ring (8 taps each at 4.5x & 8.0x)
+        float far_mul = (mod(float(i), 2.0) < 0.5) ? 4.5 : 8.0;
+        vec3 s4 = IMG_NORM_PIXEL(inputImage, uv + dir * px * (radius * far_mul)).rgb;
+        acc_veil += s3 * 0.32 + s4 * 0.68;
+        w_veil += 1.0;
+    }
+    vec3 scatter_mid = acc_mid / max(w_mid, 1e-4);
+    vec3 scatter_wide = acc_wide / max(w_wide, 1e-4);
+    vec3 scatter_veil = mix(scatter_wide, acc_veil / max(w_veil, 1e-4), 0.65);
+    vec3 tint = vec3(1.0 + warmth * 0.45, 1.0 + warmth * 0.12, 1.0 - warmth * 0.35);
+    float hi_mask = smoothstep(0.32, 0.96, luma_wm(scatter_mid));
+    vec3 bloom = scatter_mid * (0.28 + 0.72 * hi_mask) * tint;
+    float veil_l = luma_wm(scatter_veil);
+    // Scale veiling glare by wide ambient luminance so pure-dark scenes stay un-washed
+    vec3 veil = scatter_veil * tint * veil_lift * (0.45 + 0.95 * veil_l);
+    vec3 soft_base = mix(base.rgb, 1.0 - (1.0 - clamp(base.rgb, 0.0, 1.0)) * (1.0 - clamp(bloom * strength * 0.72, 0.0, 1.0)), 0.92);
+    vec3 out_rgb = clamp(soft_base + veil * (1.0 - clamp(base.rgb, 0.0, 1.0)) * (1.0 + strength * 0.65), 0.0, 1.0);
+    out_rgb = mix(out_rgb, scatter_mid, strength * 0.10);
+    gl_FragColor = vec4(clamp(out_rgb, 0.0, 1.0), base.a);
+}
+""",
+    'black_pro_mist': """/*{
+  "DESCRIPTION": "Tiffen-inspired Black Pro-Mist highlight-only optical diffusion keeping deep shadows intact (MIT)",
+  "INPUTS": [
+    {"NAME": "strength", "TYPE": "float", "DEFAULT": 0.30, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "threshold", "TYPE": "float", "DEFAULT": 0.62, "MIN": 0.1, "MAX": 0.95},
+    {"NAME": "radius", "TYPE": "float", "DEFAULT": 12.0, "MIN": 2.0, "MAX": 42.0}
+  ]
+}*/
+float luma_bpm(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+vec3 gated_hi(vec3 c, float thr) {
+    float l = luma_bpm(c);
+    float m = smoothstep(thr, min(1.0, thr + 0.28), l);
+    return c * m;
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec4 base = IMG_NORM_PIXEL(inputImage, uv);
+    vec2 px = (1.0 / max(RENDERSIZE, vec2(1.0))) * (RENDERSIZE.y / 1080.0);
+    vec3 glow = vec3(0.0);
+    float wsum = 0.0;
+    for (int i = 0; i < 16; i++) {
+        float ang = float(i) * 0.39269908;
+        vec2 dir = vec2(cos(ang), sin(ang));
+        vec3 s1 = gated_hi(IMG_NORM_PIXEL(inputImage, uv + dir * px * (radius * 0.35)).rgb, threshold);
+        vec3 s2 = gated_hi(IMG_NORM_PIXEL(inputImage, uv + dir * px * radius).rgb, threshold);
+        vec3 s3 = gated_hi(IMG_NORM_PIXEL(inputImage, uv + dir * px * (radius * 1.85)).rgb, threshold);
+        glow += s1 * 0.50 + s2 * 0.34 + s3 * 0.16;
+        wsum += 1.0;
+    }
+    glow /= max(wsum, 1e-4);
+    vec3 added = clamp(glow * strength * 0.95, 0.0, 1.0);
+    vec3 out_rgb = 1.0 - (1.0 - clamp(base.rgb, 0.0, 1.0)) * (1.0 - added);
+    gl_FragColor = vec4(clamp(out_rgb, 0.0, 1.0), base.a);
+}
+""",
+    'minidv_ccd': """/*{
+  "DESCRIPTION": "Early-2000s 3CCD MiniDV optical shader: vertical highlight smear, chroma softness, faint edge CA, grain (MIT)",
+  "INPUTS": [
+    {"NAME": "bloom", "TYPE": "float", "DEFAULT": 0.28, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "chroma_soft", "TYPE": "float", "DEFAULT": 0.45, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "aberration", "TYPE": "float", "DEFAULT": 0.0022, "MIN": 0.0, "MAX": 0.015},
+    {"NAME": "grain", "TYPE": "float", "DEFAULT": 0.032, "MIN": 0.0, "MAX": 0.15}
+  ]
+}*/
+float hash_dv(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+vec3 rgb_to_yc(vec3 c) {
+    float y = dot(c, vec3(0.299, 0.587, 0.114));
+    return vec3(y, c.b - y, c.r - y);
+}
+vec3 yc_to_rgb(vec3 yc) {
+    return vec3(yc.x + yc.z, yc.x - 0.1942 * yc.y - 0.5094 * yc.z, yc.x + yc.y);
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec2 px = 1.0 / max(RENDERSIZE, vec2(1.0));
+    vec2 off_ca = (uv - 0.5) * aberration;
+    vec3 c_r = IMG_NORM_PIXEL(inputImage, uv + off_ca).rgb;
+    vec4 base = IMG_NORM_PIXEL(inputImage, uv);
+    vec3 c_b = IMG_NORM_PIXEL(inputImage, uv - off_ca).rgb;
+    vec3 rgb = vec3(c_r.r, base.g, c_b.b);
+    vec3 yc0 = rgb_to_yc(rgb);
+    float c_off = 2.5 * px.x * (0.5 + chroma_soft);
+    vec3 ycl = rgb_to_yc(IMG_NORM_PIXEL(inputImage, uv - vec2(c_off, 0.0)).rgb);
+    vec3 ycr = rgb_to_yc(IMG_NORM_PIXEL(inputImage, uv + vec2(c_off, 0.0)).rgb);
+    vec3 yc_soft = vec3(yc0.x, mix(yc0.y, (ycl.y + yc0.y + ycr.y) / 3.0, chroma_soft), mix(yc0.z, (ycl.z + yc0.z + ycr.z) / 3.0, chroma_soft));
+    rgb = clamp(yc_to_rgb(yc_soft), 0.0, 1.0);
+    vec3 vbloom = vec3(0.0);
+    for (int i = -3; i <= 3; i++) {
+        vec3 s = IMG_NORM_PIXEL(inputImage, uv + vec2(0.0, float(i) * px.y * 4.5)).rgb;
+        float hi = smoothstep(0.68, 0.99, dot(s, vec3(0.2126, 0.7152, 0.0722)));
+        vbloom += s * hi;
+    }
+    vbloom /= 7.0;
+    rgb = 1.0 - (1.0 - rgb) * (1.0 - clamp(vbloom * bloom * 0.72, 0.0, 1.0));
+    float n = (hash_dv(uv * RENDERSIZE + vec2(TIME * 37.3, float(FRAMEINDEX) * 13.7)) - 0.5) * 2.0 * grain;
+    rgb = clamp(rgb + vec3(n), 0.0, 1.0);
+    gl_FragColor = vec4(rgb, base.a);
+}
+""",
+    'film_print_grade': """/*{
+  "DESCRIPTION": "3-zone cinema film print grade with lifted toe, subtractive saturation, highlight desaturation, and organic grain (MIT)",
+  "INPUTS": [
+    {"NAME": "toe_lift", "TYPE": "float", "DEFAULT": 0.038, "MIN": 0.0, "MAX": 0.16},
+    {"NAME": "contrast", "TYPE": "float", "DEFAULT": 0.96, "MIN": 0.6, "MAX": 1.6},
+    {"NAME": "saturation", "TYPE": "float", "DEFAULT": 0.88, "MIN": 0.0, "MAX": 1.6},
+    {"NAME": "hi_desat", "TYPE": "float", "DEFAULT": 0.25, "MIN": 0.0, "MAX": 0.8},
+    {"NAME": "shadow_tint", "TYPE": "color", "DEFAULT": [0.02, 0.048, 0.068, 1.0]},
+    {"NAME": "mid_tint", "TYPE": "color", "DEFAULT": [0.50, 0.50, 0.50, 1.0]},
+    {"NAME": "hi_tint", "TYPE": "color", "DEFAULT": [1.0, 0.975, 0.945, 1.0]},
+    {"NAME": "grain", "TYPE": "float", "DEFAULT": 0.018, "MIN": 0.0, "MAX": 0.12}
+  ]
+}*/
+float hash_fp(vec2 p) {
+    p = fract(p * vec2(234.34, 435.345));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec4 src = IMG_NORM_PIXEL(inputImage, uv);
+    vec3 c = clamp(src.rgb, 0.0, 1.0);
+    c = clamp((c - 0.45) * contrast + 0.45, 0.0, 1.0);
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    vec3 shoulder = c / (vec3(1.0) + max(c - 0.65, vec3(0.0)) * 0.42);
+    c = mix(c, shoulder, 0.55);
+    float sh_w = exp(-pow((l - 0.16) / 0.24, 2.0));
+    float hi_w = exp(-pow((l - 0.84) / 0.22, 2.0));
+    float mid_w = clamp(1.0 - sh_w - hi_w, 0.0, 1.0);
+    vec3 sh_shift = (shadow_tint.rgb - vec3(0.03)) * 0.85;
+    vec3 mid_shift = (mid_tint.rgb - vec3(0.5)) * 0.30;
+    vec3 hi_mult = mix(vec3(1.0), hi_tint.rgb, 0.55);
+    c = clamp(c + sh_shift * sh_w + mid_shift * mid_w, 0.0, 1.0);
+    c = mix(c, c * hi_mult, hi_w);
+    c = toe_lift + (1.0 - toe_lift * 1.15) * c;
+    float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    float eff_sat = saturation * (1.0 - hi_desat * hi_w);
+    c = clamp(mix(vec3(y), c, eff_sat), 0.0, 1.0);
+    float n = (hash_fp(uv * RENDERSIZE + vec2(TIME * 41.9, float(FRAMEINDEX) * 17.1)) - 0.5) * 2.0 * grain;
+    float grain_mask = 0.45 + 0.55 * (1.0 - abs(y - 0.45) * 1.6);
+    c = clamp(c + vec3(n * clamp(grain_mask, 0.2, 1.0)), 0.0, 1.0);
+    gl_FragColor = vec4(c, src.a);
+}
+""",
 }
 
 _DEEP_GLOW_PREFILTER_GLSL = """#version 330 core
@@ -3168,6 +3350,147 @@ CHAIN_PRESETS = {
                 'ringCount': 4.0,
                 'color': [1.0, 0.92, 0.80],
                 'ringColor': [1.0, 0.58, 0.25],
+            },
+        },
+    ],
+    'japanese_eterna_air': [
+        {
+            'preset': 'film_print_grade',
+            'params': {
+                'toe_lift': 0.042,
+                'contrast': 0.94,
+                'saturation': 0.86,
+                'hi_desat': 0.30,
+                'shadow_tint': [0.015, 0.052, 0.078, 1.0],
+                'mid_tint': [0.495, 0.502, 0.508, 1.0],
+                'hi_tint': [1.0, 0.985, 0.96, 1.0],
+                'grain': 0.018,
+            },
+        },
+        {
+            'preset': 'white_mist',
+            'params': {
+                'strength': 0.36,
+                'radius': 15.0,
+                'veil_lift': 0.055,
+                'warmth': 0.04,
+            },
+        },
+        {
+            'preset': 'halation_bloom',
+            'params': {
+                'intensity': 0.14,
+                'threshold': 0.78,
+                'radius': 10.0,
+            },
+        },
+    ],
+    'vintage_minidv_memory': [
+        {
+            'preset': 'minidv_ccd',
+            'params': {
+                'bloom': 0.30,
+                'chroma_soft': 0.48,
+                'aberration': 0.0024,
+                'grain': 0.032,
+            },
+        },
+        {
+            'preset': 'film_print_grade',
+            'params': {
+                'toe_lift': 0.048,
+                'contrast': 0.92,
+                'saturation': 0.90,
+                'hi_desat': 0.24,
+                'shadow_tint': [0.025, 0.048, 0.064, 1.0],
+                'mid_tint': [0.515, 0.508, 0.488, 1.0],
+                'hi_tint': [1.0, 0.965, 0.915, 1.0],
+                'grain': 0.012,
+            },
+        },
+    ],
+    'kodak_2383_cinema': [
+        {
+            'preset': 'film_print_grade',
+            'params': {
+                'toe_lift': 0.012,
+                'contrast': 1.14,
+                'saturation': 0.98,
+                'hi_desat': 0.22,
+                'shadow_tint': [0.010, 0.038, 0.058, 1.0],
+                'mid_tint': [0.508, 0.500, 0.490, 1.0],
+                'hi_tint': [1.0, 0.945, 0.855, 1.0],
+                'grain': 0.022,
+            },
+        },
+        {
+            'preset': 'black_pro_mist',
+            'params': {
+                'strength': 0.28,
+                'threshold': 0.64,
+                'radius': 12.0,
+            },
+        },
+        {
+            'preset': 'halation_bloom',
+            'params': {
+                'intensity': 0.26,
+                'threshold': 0.72,
+                'radius': 12.0,
+            },
+        },
+    ],
+    'hk_neon_melancholy': [
+        {
+            'preset': 'film_print_grade',
+            'params': {
+                'toe_lift': 0.016,
+                'contrast': 1.12,
+                'saturation': 0.94,
+                'hi_desat': 0.16,
+                'shadow_tint': [0.008, 0.068, 0.052, 1.0],
+                'mid_tint': [0.515, 0.492, 0.470, 1.0],
+                'hi_tint': [1.0, 0.915, 0.785, 1.0],
+                'grain': 0.028,
+            },
+        },
+        {
+            'preset': 'black_pro_mist',
+            'params': {
+                'strength': 0.32,
+                'threshold': 0.58,
+                'radius': 14.0,
+            },
+        },
+        {
+            'preset': 'halation_bloom',
+            'params': {
+                'intensity': 0.40,
+                'threshold': 0.66,
+                'radius': 14.0,
+            },
+        },
+    ],
+    'oriental_ink_cinema': [
+        {
+            'preset': 'film_print_grade',
+            'params': {
+                'toe_lift': 0.010,
+                'contrast': 1.12,
+                'saturation': 0.68,
+                'hi_desat': 0.36,
+                'shadow_tint': [0.012, 0.022, 0.032, 1.0],
+                'mid_tint': [0.496, 0.498, 0.502, 1.0],
+                'hi_tint': [0.975, 0.968, 0.955, 1.0],
+                'grain': 0.012,
+            },
+        },
+        {
+            'preset': 'black_pro_mist',
+            'params': {
+                'strength': 0.18,
+                'threshold': 0.68,
+                'radius': 10.0,
             },
         },
     ],

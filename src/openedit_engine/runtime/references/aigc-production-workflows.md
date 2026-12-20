@@ -16,6 +16,21 @@ AI 视频之所以会“像动图 PPT 一样死板”，根源在于**把“锁�
 | **视频驱动/局部重绘 `V2V`** | 动作节奏、姿态或原片机位 | 皮肤纹理、产品替换、光影时段 | Kling `Motion Control`、Runway `Aleph`/`Act-Two`、Wan `2.7`、`Wan 2.2+VACE`、`openedit whitebox` |
 | **原生多镜 `Multi-Shot`** | 单次 8–30s 多切段剧本与声场 | 自动正反打与镜头调度 | `Veo 3.1`（时间戳分段）、`Seedance 2.5`（30s 整数秒）、`Kling 3.0`（6 切导演模式）、`Wan 2.6` |
 
+### 参考资产双路线铁律：`asset_modular`（纯资产模块化）vs `keyframe_anchored`（单关键帧驱动）
+
+| 路线（`--reference-strategy`） | 输入资产组合（严守单素材单职责） | 适用场景 | 严禁红线 |
+|---|---|---|---|
+| **路线 A · `asset_modular`**<br>（纯资产模块化 R2V） | ① **角色多视图设定板**（仅 `Seedance 2.5/2.6`、`HappyWan`、`MAGI-2` 且必带“不继承边框/灰底/平光”声明）或**独立单视角**（`ref_<name>_front/3q/back.png`，`Veo/Flow/Kling/I2V` 强制）<br>② **纯净无人环境空景**（`env_<scene>.png`）<br>③ **独立道具/产品净图**（`prop_<item>.png`） | 同场景多机位切换、12–30s 连续多镜、需要自由调度与跨镜复用资产 | 九宫格分镜板禁直喂（须先拆帧）；`Veo/Flow/Kling/I2V` 禁拼版三视图直喂；进逆光/暗调空景必声明“受环境空景主光照明，舍弃参考图棚拍平光” |
+| **路线 B · `keyframe_anchored`**<br>（单关键帧精控驱动） | 前期用多资产合成的 **1 张高精电影关键帧**（`look_*` / `keyframe_*`） | 强光影名场面、精确构图特写、同场尾帧接力、密字定版与片尾 Hero | 视频阶段**只喂单张关键帧**，禁止再塞同角度角色定妆照（仅背影转正脸时显式加 `--back-to-front-reveal` 补正面图） |
+
+- **严禁脏混搭（防双表/服饰重影）**：将“带人物的场景关键帧”与“同角色定妆照”混喂给 R2V，模型会合并两张图中冲突的左右腕饰品、衣褶与光向。`openedit prompt-craft lint` 已代码级拦截该碰撞、拼版三视图与棚拍平光污染。
+- **严禁物理摄影器材词入画**：视频提示词禁写“三脚架 / `tripod` / 滑轨 / 稳定器 / `gimbal`”（除非明确拍片场幕后），否则模型会把三脚架直接画进画面；统一改写为光学行为（`固定机位` / `平稳前推` / `locked-off static frame`）。
+- **Seedance 2.5 长段多切与画质防糊守则（实测《缘》工作流沉淀）**：
+  1. **20–30s 打包多切**：按幕打包 `20–30s`（如 `Seedance 2.5` 按条同价档），单段塞入 `4–10` 镜连续剧本，人物、服饰、光影与音色一致性远高于碎拍 `6–8s` 单镜；
+  2. **精简高清参考图**：**低清/模糊的场景图会拉脏 `720P` 成片**，非跨幕强锚定空间可纯文字描述，仅保留高清（建议 `2K+`）角色图与核心空间板；
+  3. **禁烤胶片颗粒**：AI 生视频提示词写 `画面锐利清晰、无胶片颗粒`（`prompt-craft lint` 已自动预警），降噪/锐化/超分（`SeedVR2` / `Topaz prob4`）及统一低饱和冷调 LUT（如 `oriental_ink_gotham` / `oriental_ink_cinema`）留后期施加，回忆段再单叠轻柔光；
+  4. **外科局部修复**：尾段崩了切片续写，构图好内容错抽单帧重跑，**读错单字但音色极佳**时喂原片要求改词保音色、后期仅抽音频轨回贴。
+
 ---
 
 ## 二、四大 AIGC 范式 × 市面 10 大主流片型全覆盖矩阵
@@ -84,6 +99,19 @@ openedit prompt-craft list --category genres
 
 # 2. 按片型分流编译与质检（商业片取消同场强制尾帧接力，改查 Stiff I2V overlock 死板预警）
 openedit prompt-craft compile --shots shots.json --genre beauty_cosmetics
+openedit prompt-craft compile --model seedance --reference-strategy asset_modular --lighting japanese_backlight_air --ref ref_hero_front.png --ref env_crossing_empty.png
 openedit prompt-craft lint --shots shots.json --genre beauty_cosmetics
+openedit prompt-craft lint --model seedance-2.6 --is-video --strict-richness --reference-strategy asset_modular --ref ref_hero_front.png --ref env_crossing_empty.png --prompt "..."
 openedit gflow lint --shots shots.json --genre short_drama --cast-bible cast-bible.json
 ```
+
+### 22 份爆款公开画布提示词四件套与低预算迭代（`--viral-discipline`）
+
+基于 LibTV `22` 份公开画布（`1,022` 连线节点中位 `4.0` 参考输入、`896` 条提示词），实拍/叙事类视频提示词默认建议固化四件套（均用正向措辞避开粉红大象污染）：
+
+- **去 AI 光滑/实拍感**（34.7%）：`轻微手持呼吸感、前景遮挡、自然光实拍质感`；
+- **洁净无字幕**（31.5%）：`洁净无字无字幕画面`；
+- **纯现场环境音（无背景音乐）**（25.9%）：生成期剥离 BGM，配乐交后期 `ACE-Step` 统一混音；
+- **因果物理 + 尾帧接续**（21.5% / 6.8%）：动作写出起因-过程-结果，跨段连戏传上镜尾帧。
+- **预算纪律**：爆款中位重抽率 `38%`；低预算平台建议保留 **`15%–25%`** 机动额仅重抽 `0–3s` 钩子与高潮表情镜，后期仅对核心镜头做 Colab 超分。校验入口：`openedit prompt-craft lint --is-video --viral-discipline --strict-richness --prompt "..."`（案例基线见 [creative-cases](cases/creative-cases.md)）。
+- **大样本画布蓝图延伸**：基于 **6,011 部作品 / 340 份公开画布**的 7 套工业拓扑（音色锚定闭环、商业宫格 TVC、草稿转正漏斗、程序化拼图板、Kling 4.5 多镜切段、30s 表格 Vlog、极简高复刻流）及断链/BGM冲突/辅助板泄漏门禁见 [LibTV 创作精选画布工作流](libtv-canvas-workflows.md) 与 `openedit prompt-craft list --category blueprints`。

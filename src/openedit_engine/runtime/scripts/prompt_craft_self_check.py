@@ -20,8 +20,9 @@ def check(root):
     assert len(cat['phase']) == 4
     assert len(cat['scale']) == 12
     assert len(cat['lens']) == 6
-    assert len(cat['lighting']) == 7
-    assert len(cat['film_stock']) == 5
+    assert len(cat['lighting']) == 13
+    assert len(cat['film_stock']) == 11
+    assert len(cat['optical_filter']) == 6
     assert len(cat['workflows']) == 4
     assert len(cat['genres']) == 10
     assert cat['model_profiles']['sora']['status'] == 'discontinued_2026_09'
@@ -149,7 +150,25 @@ def check(root):
     ], genre='beauty_cosmetics')
     assert cos_stiff['status'] == 'passed'
     assert any('Stiff I2V overlock warning' in w for w in cos_stiff['warnings'])
-    checks.append('genre routing and commercial anti-stiff-I2V checks verified')
+    assert 'asset_pack_checklist' in cos_route and 'reference_routes' in cos_route
+    assert any('Camera-gear noun leakage' in w for w in prompt_guard.lint_prompt(
+        '三脚架固定广角全景', model='seedance-2.5', is_video=True,
+    ))
+    assert any('Reference role collision' in w for w in prompt_guard.lint_prompt(
+        '缓慢前推', refs=['look_scene.png', 'ref_hero_front.png'], model='seedance-2.6', is_video=True,
+    ))
+    assert any('Viral clean-audio discipline' in w for w in prompt_guard.lint_prompt(
+        '缓慢前推少女抬头', model='seedance-2.6', is_video=True, viral_discipline=True,
+    ))
+    viral_bad = prompt_guard.audit_storyboard_narrative([
+        {'id': 'V1', 'duration': 6, 'prompt': '黑屏淡入片名卡。'},
+        {'id': 'V2', 'duration': 6, 'prompt': '冷灰空景微风飘落。'},
+        {'id': 'V3', 'duration': 6, 'prompt': '黑场转场后空景静止。'},
+        {'id': 'V4', 'duration': 6, 'prompt': '远景两人站立沉默。'},
+    ], genre='short_drama', viral_gate=True)
+    assert any('black-card' in w for w in viral_bad['warnings']), viral_bad
+    assert any('concrete-anchor' in w for w in viral_bad['warnings']), viral_bad
+    checks.append('genre routing, asset_modular/keyframe_anchored gates, rig-noun guard, anti-stiff-I2V, and viral discipline/gate checks verified')
 
     return {'status': 'passed', 'checks': checks}
 

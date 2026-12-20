@@ -287,6 +287,256 @@ def _analyze_pacing_qc(v1_clips, plan=None):
     }
 
 
+def _load_speech_cues(transcript_path, plan):
+    """Load speech cues from transcript JSON/SRT, or fall back to plan['captions']."""
+    cues = []
+    source = 'none'
+    if transcript_path:
+        tp = Path(os.path.expanduser(os.path.expandvars(str(transcript_path)))).resolve()
+        if not tp.is_file():
+            raise ValueError(f'Transcript file does not exist: {tp}')
+        raw = tp.read_text(encoding='utf-8-sig')
+        if tp.suffix.lower() == '.json':
+            data = json.loads(raw)
+            items = data.get('segments', data) if isinstance(data, dict) else data
+            if isinstance(items, list):
+                for seg in items:
+                    if not isinstance(seg, dict):
+                        continue
+                    txt = str(seg.get('text') or '').strip()
+                    if not txt:
+                        continue
+                    s0 = float(seg.get('start') or 0.0)
+                    e0 = float(seg.get('end') or s0)
+                    cues.append({'start': max(0.0, s0), 'end': max(s0, e0), 'text': txt})
+            source = f'json:{tp.name}'
+        else:
+            def _ts(val):
+                h, m, rest = val.strip().replace(',', '.').split(':')
+                return int(h) * 3600.0 + int(m) * 60.0 + float(rest)
+            for block in re.split(r'\r?\n\s*\r?\n', raw.strip()):
+                lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+                ts_idx = next((i for i, ln in enumerate(lines) if '-->' in ln), -1)
+                if ts_idx < 0:
+                    continue
+                left, right = lines[ts_idx].split('-->', 1)
+                txt = ' '.join(lines[ts_idx + 1:]).strip()
+                if txt:
+                    s0 = _ts(left)
+                    e0 = _ts(right.split()[0])
+                    cues.append({'start': max(0.0, s0), 'end': max(s0, e0), 'text': txt})
+            source = f'srt:{tp.name}'
+    elif isinstance(plan, dict) and plan.get('captions'):
+        for cap in plan.get('captions') or []:
+            if not isinstance(cap, dict):
+                continue
+            txt = str(cap.get('text') or '').strip()
+            if not txt:
+                continue
+            s0 = float(cap.get('start') or 0.0)
+            d0 = float(cap.get('duration') or 0.0)
+            e0 = float(cap.get('end')) if cap.get('end') is not None else (s0 + max(0.0, d0))
+            cues.append({'start': max(0.0, s0), 'end': max(s0, e0), 'text': txt})
+        if cues:
+            source = 'plan:captions'
+    cues.sort(key=lambda c: c['start'])
+    return cues, source
+
+
+def _analyze_viral_pacing_qc(export_path, export_probe, plan, *, style_mode='viral_narrative', transcript_path=None):
+    """Empirical LibTV viral retention & pacing audit on a rendered export."""
+    dur = float((export_probe or {}).get('duration') or 0.0)
+    if dur <= 0.1 or not (export_probe or {}).get('has_video'):
+        return {
+            'style_mode': style_mode,
+            'metrics': {'duration_sec': round(dur, 2)},
+            'warnings': ['Export has no video stream or duration <= 0.1s; viral pacing check skipped.'],
+            'pass_qc': False,
+            'caveats': ['scdet=12 may undercount dark low-contrast cuts; verify visually on dark scenes.'],
+        }
+
+    ffmpeg = core.tool('ffmpeg')
+    scan_dur = min(dur, 300.0)
+
+    # 1. Opening 0-1s luma (black card detection)
+    lum = subprocess.run([
+        ffmpeg, '-hide_banner', '-nostats', '-t', f'{min(1.0, dur):.2f}', '-i', str(export_path),
+        '-vf', 'scale=64:36,signalstats,metadata=print',
+        '-an', '-f', 'null', '-',
+    ], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
+    yavgs = [float(x) for x in re.findall(r'YAVG=([\d.]+)', lum.stderr or '')]
+    opening_luma = round(statistics.mean(yavgs), 1) if yavgs else None
+    starts_black_card = bool(opening_luma is not None and opening_luma < 22.0)
+
+    # 2. Scene cuts via scdet=threshold=12
+    sc = subprocess.run([
+        ffmpeg, '-hide_banner', '-nostats', '-t', f'{scan_dur:.2f}', '-i', str(export_path),
+        '-vf', 'scale=320:-2,scdet=threshold=12:sc_pass=1',
+        '-an', '-f', 'null', '-',
+    ], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=180)
+    cuts = []
+    for m in re.finditer(r'lavfi\.scd\.time:\s*([\d.]+)', sc.stderr or ''):
+        t = float(m.group(1))
+        if 0.15 < t < scan_dur - 0.15:
+            if not cuts or (t - cuts[-1]) >= 0.25:
+                cuts.append(round(t, 3))
+
+    bounds = [0.0] + cuts + [scan_dur]
+    shot_lens = [round(bounds[i + 1] - bounds[i], 3) for i in range(len(bounds) - 1) if bounds[i + 1] - bounds[i] >= 0.15]
+    shot_count = len(shot_lens)
+    asl_sec = round(statistics.mean(shot_lens), 3) if shot_lens else round(scan_dur, 3)
+    med_sl = round(statistics.median(shot_lens), 3) if shot_lens else round(scan_dur, 3)
+    std_sl = statistics.pstdev(shot_lens) if len(shot_lens) > 1 else 0.0
+    cv_sl = round(std_sl / max(0.01, asl_sec), 3)
+    first_cut = cuts[0] if cuts else round(scan_dur, 3)
+    cuts_3s = sum(1 for c in cuts if c <= 3.0)
+    cuts_10s = sum(1 for c in cuts if c <= 10.0)
+    cpm = round(len(cuts) / (scan_dur / 60.0), 2) if scan_dur > 0 else 0.0
+
+    # 3. Audio telemetry (16kHz mono PCM, capped at 240s)
+    has_audio = bool((export_probe or {}).get('has_audio'))
+    open_3s_db = None
+    silence_pct = None
+    dyn_range_db = None
+    wav_dur = 0.0
+    if has_audio:
+        wh_cap = min(dur, 240.0)
+        with tempfile.TemporaryDirectory(prefix='oe-viral-aud-') as tmpd:
+            wav_p = Path(tmpd) / 'aud.wav'
+            subprocess.run([
+                ffmpeg, '-y', '-v', 'error', '-t', f'{wh_cap:.2f}', '-i', str(export_path),
+                '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', str(wav_p),
+            ], check=True, timeout=60)
+            with wave.open(str(wav_p), 'rb') as wf:
+                sr = wf.getframerate()
+                raw = wf.readframes(wf.getnframes())
+            arr = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+            wav_dur = len(arr) / float(max(1, sr))
+            if len(arr) > sr // 4:
+                n3 = min(len(arr), 3 * sr)
+                rms3 = float(np.sqrt(np.mean(arr[:n3] * arr[:n3])))
+                open_3s_db = round(20.0 * math.log10(max(1e-6, rms3)), 1)
+                win = int(0.1 * sr)
+                nfrm = len(arr) // win
+                if nfrm >= 1:
+                    frames = arr[:nfrm * win].reshape(nfrm, win)
+                    fdb = 20.0 * np.log10(np.maximum(1e-6, np.sqrt(np.mean(frames * frames, axis=1))))
+                    silence_pct = round(float(np.mean(fdb < -40.0) * 100.0), 1)
+                    dyn_range_db = round(float(np.percentile(fdb, 95) - np.percentile(fdb, 10)), 1)
+
+    # 4. Speech hook telemetry (mega-segment capped eff_speech_cov_pct)
+    cues, cue_source = _load_speech_cues(transcript_path, plan)
+    first_speech_sec = None
+    chars_per_min = None
+    eff_speech_cov_pct = None
+    total_chars = 0
+    if cues:
+        wd = max(1.0, wav_dur if wav_dur > 0 else scan_dur)
+        scoped = [c for c in cues if c['start'] < wd]
+        if scoped:
+            first_speech_sec = round(scoped[0]['start'], 2)
+            eff_sp = 0.0
+            for c in scoped:
+                nch = len(re.sub(r'[\s，。！？、；：…—,.!?;:\-\"\'“”‘’「」]', '', c['text']))
+                total_chars += nch
+                seg_d = max(0.0, min(wd, c['end']) - c['start'])
+                eff_sp += min(seg_d, max(0.4, nch / 3.0 + 0.5))
+            chars_per_min = round(total_chars / (wd / 60.0), 1)
+            eff_speech_cov_pct = round(min(100.0, 100.0 * eff_sp / wd), 1)
+
+    # 5. Threshold evaluation (viral_narrative vs art_festival)
+    is_viral = (style_mode != 'art_festival')
+    warnings = []
+    if starts_black_card:
+        warnings.append(
+            f'Opening black/near-black card detected (0–1s luma={opening_luma} < 22.0); '
+            'start directly on live motion (0.0% of LibTV 30w+ hits open black).'
+        )
+
+    fc_limit = 4.0 if is_viral else 10.0
+    pov_exception = bool(open_3s_db is not None and open_3s_db >= -20.0 and chars_per_min is not None and chars_per_min >= 90.0)
+    if first_cut > fc_limit and not pov_exception:
+        warnings.append(
+            f'Slow opening cut: first_cut_sec={first_cut:.2f}s exceeds {fc_limit:.1f}s '
+            f'({style_mode}; POV/long-take exception requires open_3s_db>=-20 and chars_per_min>=90).'
+        )
+
+    if is_viral and dur >= 12.0 and cuts_10s < 2 and not pov_exception:
+        warnings.append(
+            f'Low opening cut density: cuts_first_10s={cuts_10s} (<2 cuts in opening 10s; LibTV 30w+ median: 3).'
+        )
+
+    asl_limit = 5.0 if is_viral else 9.0
+    if asl_sec > asl_limit and not pov_exception:
+        warnings.append(
+            f'Slow average shot length: asl_sec={asl_sec:.2f}s exceeds {asl_limit:.1f}s ({style_mode}; LibTV 30w+ median: 3.26s).'
+        )
+
+    cv_limit = 0.72 if is_viral else 0.60
+    if shot_count >= 5 and cv_sl < cv_limit:
+        warnings.append(
+            f'Flat metronome shot-length rhythm: shot_len_cv={cv_sl:.3f} < {cv_limit:.2f} '
+            'across {n} shots; vary tight reaction inserts against longer holds.'.format(n=shot_count)
+        )
+
+    sil_limit = 5.0 if is_viral else 12.0
+    if silence_pct is not None and silence_pct > sil_limit:
+        warnings.append(
+            f'Excess dead-air silence: silence_pct={silence_pct:.1f}% (> {sil_limit:.1f}% below -40 dB; LibTV 30w+ median: 0.85%).'
+        )
+
+    if is_viral and has_audio and open_3s_db is not None and open_3s_db < -24.0:
+        warnings.append(
+            f'Weak opening 3s loudness: open_3s_db={open_3s_db:.1f} dB (< -24.0 dB; LibTV 30w+ median: -16.2 dB).'
+        )
+
+    if cues and first_speech_sec is not None:
+        fs_limit = 5.0 if is_viral else 18.0
+        if first_speech_sec > fs_limit:
+            warnings.append(
+                f'Late first dialogue/VO hook: first_speech_sec={first_speech_sec:.2f}s (> {fs_limit:.1f}s; LibTV 30w+ median: 0.19s).'
+            )
+    if cues and chars_per_min is not None:
+        cpm_limit = 60.0 if is_viral else 30.0
+        if chars_per_min < cpm_limit:
+            warnings.append(
+                f'Sparse dialogue/VO density: chars_per_min={chars_per_min:.1f} (< {cpm_limit:.1f}; LibTV 30w+ median: 122.9).'
+            )
+
+    return {
+        'style_mode': style_mode,
+        'cue_source': cue_source,
+        'metrics': {
+            'duration_sec': round(dur, 2),
+            'scanned_sec': round(scan_dur, 2),
+            'opening_luma_0_1s': opening_luma,
+            'starts_black_card': starts_black_card,
+            'cut_count': len(cuts),
+            'shot_count': shot_count,
+            'first_cut_sec': first_cut,
+            'cuts_first_3s': cuts_3s,
+            'cuts_first_10s': cuts_10s,
+            'asl_sec': asl_sec,
+            'median_shot_len': med_sl,
+            'shot_len_cv': cv_sl,
+            'cuts_per_min': cpm,
+            'open_3s_db': open_3s_db,
+            'silence_pct': silence_pct,
+            'dyn_range_db': dyn_range_db,
+            'first_speech_sec': first_speech_sec,
+            'total_chars': total_chars if cues else None,
+            'chars_per_min': chars_per_min,
+            'eff_speech_cov_pct': eff_speech_cov_pct,
+        },
+        'warnings': warnings,
+        'pass_qc': not warnings,
+        'caveats': [
+            'scdet=12 may undercount dark low-contrast cuts; verify visually on dark scenes.',
+            'eff_speech_cov_pct caps Whisper VAD mega-segments at min(seg_dur, chars/3.0+0.5) to prevent music/reverb inflation.',
+        ],
+    }
+
+
 # Overlay recipes that are themselves a shot-to-shot transition when they straddle a cut.
 _TRANSITION_RECIPES = frozenset({
     'whip_transition', 'wipe_transition', 'velocity_cut',
@@ -904,6 +1154,42 @@ def _analyze_motion_qc(export_path, v1_clips, total_dur, sample_fps=DEFAULT_REVI
     diffs = np.mean(np.abs(frames[1:].astype(np.float32) - frames[:-1].astype(np.float32)), axis=(1, 2))
     static_eps = 0.45
 
+    dur = max(0.1, float(total_dur))
+    # Detect unexpected mid-video / mid-transition black flash frames (excludes head fade-in & tail fade-out)
+    frame_luma = np.mean(frames, axis=(1, 2))
+    mid_lo = 0.60
+    mid_hi = max(mid_lo, dur - 1.50)
+    mid_black_flashes = []
+    b_start = None
+    b_min = 255.0
+    for idx in range(n_frames):
+        t_s = idx * dt
+        lv = float(frame_luma[idx])
+        is_mid_black = (mid_lo <= t_s <= mid_hi) and (lv < 8.0)
+        if is_mid_black:
+            if b_start is None:
+                b_start = idx
+                b_min = lv
+            else:
+                b_min = min(b_min, lv)
+        elif b_start is not None:
+            ts0, ts1 = b_start * dt, (idx - 1) * dt
+            mid_black_flashes.append({
+                'start': round(ts0, 3),
+                'end': round(ts1, 3),
+                'min_luma': round(b_min, 2),
+                'near_cut': any(abs(ts0 - float(c['start'])) <= 0.45 or abs(ts1 - float(c['start'])) <= 0.45 for c in v1_clips[1:]),
+            })
+            b_start = None
+    if b_start is not None:
+        ts0, ts1 = b_start * dt, (n_frames - 1) * dt
+        mid_black_flashes.append({
+            'start': round(ts0, 3),
+            'end': round(ts1, 3),
+            'min_luma': round(b_min, 2),
+            'near_cut': any(abs(ts0 - float(c['start'])) <= 0.45 or abs(ts1 - float(c['start'])) <= 0.45 for c in v1_clips[1:]),
+        })
+
     frozen = []
     run_start = None
     for idx, val in enumerate(diffs):
@@ -930,7 +1216,6 @@ def _analyze_motion_qc(export_path, v1_clips, total_dur, sample_fps=DEFAULT_REVI
                 'mean_diff': round(float(np.mean(diffs[run_start:])), 3),
             })
 
-    dur = max(0.1, float(total_dur))
     win = max(2, int(round(0.25 * sample_fps)))
     cut_continuity = []
     for clip in v1_clips[1:]:
@@ -960,6 +1245,8 @@ def _analyze_motion_qc(export_path, v1_clips, total_dur, sample_fps=DEFAULT_REVI
     notes = []
     if frozen:
         notes.append(f'{len(frozen)}_frozen_segment_over_0_8s')
+    if mid_black_flashes:
+        notes.append(f'{len(mid_black_flashes)}_mid_black_flash_detected')
     if any(c['flag'] != 'ok' for c in cut_continuity):
         notes.append('low_motion_continuity_around_cuts')
 
@@ -970,6 +1257,7 @@ def _analyze_motion_qc(export_path, v1_clips, total_dur, sample_fps=DEFAULT_REVI
         'p90_motion_energy': round(float(np.percentile(diffs, 90)), 3),
         'dynamic_ratio': round(float(np.mean(diffs >= static_eps)), 4),
         'frozen_segments': frozen,
+        'mid_black_flashes': mid_black_flashes,
         'cut_continuity': cut_continuity,
         'advisory_notes': notes,
     }
@@ -1816,6 +2104,10 @@ def _analyze_editorial_qc(plan, v1_clips, probes, visual_qc, pacing_qc, connecti
     dlg_qc = analyze_dialogue_boundary_qc(plan)
     warnings.extend(dlg_qc['warnings'])
 
+    advisory_notes = []
+    v1_span_dur = max((float(c.get('start', 0.0)) + float(c.get('duration', 0.0)) for c in (v1_clips or [])), default=0.0)
+    if len(v1_clips or []) == 1 and v1_span_dur >= 45.0:
+        advisory_notes.append('single_flattened_long_clip_check_native_fcproj_workflow')
     return {
         'fps_drift_risks': fps_drift_risks,
         'opening_hook_hygiene': {'heavy_transitions_first_30s': heavy_open, 'desynced_overlay_pairs': desynced_pairs},
@@ -1837,6 +2129,7 @@ def _analyze_editorial_qc(plan, v1_clips, probes, visual_qc, pacing_qc, connecti
         },
         'typography_qc': typo_qc,
         'dialogue_boundary_qc': dlg_qc,
+        'advisory_notes': advisory_notes,
         'warnings': warnings,
     }
 
@@ -2042,6 +2335,8 @@ def run_audit(args):
         raise ValueError('--inspect-frames requires --export <media_file>')
     if dense_step is not None and export_path is None:
         raise ValueError('--dense-step requires --export <media_file>')
+    if getattr(args, 'viral_pacing', False) and export_path is None:
+        raise ValueError('--viral-pacing requires --export <media_file>')
 
     out_cand = Path(args.out).resolve()
     if out_cand.exists() or out_cand.is_symlink():
@@ -2185,6 +2480,12 @@ def run_audit(args):
         if ai_residue_qc.get('half_black_frames'):
             h_times = ', '.join(f'{x["time_s"]:.2f}s({x["side"]})' for x in ai_residue_qc['half_black_frames'][:4])
             attention_reasons.append(f'Detected {len(ai_residue_qc["half_black_frames"])} half-black edge frame(s) at {h_times}.')
+        if motion_qc and motion_qc.get('mid_black_flashes'):
+            mb_times = ', '.join(f'{x["start"]:.2f}s' for x in motion_qc['mid_black_flashes'][:4])
+            attention_reasons.append(
+                f'Detected {len(motion_qc["mid_black_flashes"])} unexpected mid-video black flash frame(s) at {mb_times} '
+                '(check transition/xfade bugs such as FFmpeg 8 zoomin).'
+            )
         if args.contact_sheet:
             contact_sheet = _build_contact_sheet(
                 export_path, v1_clips, eff_dur,
@@ -2223,6 +2524,28 @@ def run_audit(args):
     if cut_boundaries and cut_boundaries.get('shocks'):
         c_times = ', '.join(f'{s["cut_time"]:.2f}s(dE={s["delta_oklab"]:.2f})' for s in cut_boundaries['shocks'][:4])
         vqc_warnings.append(f'Cut-boundary day/night or color jump detected at {c_times}; review cut_boundaries.jpg.')
+    # Audit referenced 3D .cube LUT files for zombie-lip split / corpse-desat / fried-orange skin
+    lut_skin_qc = []
+    seen_luts = set()
+    for clip in plan.get('clips', []):
+        gr = clip.get('grading')
+        if not isinstance(gr, dict):
+            continue
+        for key in ('lut', 'look', 'input_lut'):
+            spec = gr.get(key)
+            if not (isinstance(spec, str) and spec.lower().endswith('.cube')):
+                continue
+            cand = Path(spec)
+            if not cand.is_absolute():
+                cand = (plan_path.parent / cand).resolve()
+            if cand.is_file() and str(cand) not in seen_luts:
+                seen_luts.add(str(cand))
+                import motion_flow
+                res = motion_flow.audit_cube_lut(cand)
+                lut_skin_qc.append(res)
+                if not res['pass_qc']:
+                    for w_msg in res['warnings']:
+                        vqc_warnings.append(f'LUT skin safety warning ({cand.name}): {w_msg}')
     attention_reasons.extend(vqc_warnings)
 
     oklab_deltas = []
@@ -2251,7 +2574,8 @@ def run_audit(args):
         'black_frames': black_frames,
         'flat_frames': flat_frames,
         'font_glyphs': font_glyphs,
-        'pass_qc': not (blowout_frames or black_frames or font_glyphs['missing']),
+        'lut_skin_qc': lut_skin_qc,
+        'pass_qc': not (blowout_frames or black_frames or font_glyphs['missing'] or any(not r['pass_qc'] for r in lut_skin_qc)),
         'warnings': vqc_warnings,
     }
     pacing_qc = _analyze_pacing_qc(v1_clips, plan)
@@ -2280,6 +2604,9 @@ def run_audit(args):
             inspect_targets.append((m['time'], 'blowout'))
         for m in black_frames:
             inspect_targets.append((m['time'], 'near_black'))
+        if motion_qc:
+            for item in motion_qc.get('mid_black_flashes', []):
+                inspect_targets.append((item['start'], 'mid_black_flash'))
         if getattr(args, 'inspect_frames', False) or dense_step is not None:
             step = dense_step if dense_step is not None else 0.5
             t_cur = 0.0
@@ -2310,6 +2637,26 @@ def run_audit(args):
         editorial_qc['profile_qc'] = p_qc
         editorial_qc['warnings'].extend(p_qc['warnings'])
 
+    review_gate = _build_review_gate(
+        export_path, export_probe, review_sheets, ai_residue_qc, visual_qc, cut_boundaries, motion_qc,
+        profile_name=profile_name,
+        build_dir=Path(args.build_dir).resolve() if getattr(args, 'build_dir', None) else None,
+        out_dir=out_dir,
+        blooper_report=getattr(args, 'blooper_report', None),
+        vlm_report=getattr(args, 'vlm_report', None),
+        require_cloud_review=bool(getattr(args, 'require_cloud_review', False)),
+    )
+    attention_reasons.extend(review_gate['warnings'])
+
+    viral_pacing_qc = None
+    if getattr(args, 'viral_pacing', False) and export_path is not None:
+        viral_pacing_qc = _analyze_viral_pacing_qc(
+            export_path, export_probe, plan,
+            style_mode=str(getattr(args, 'viral_style', None) or 'viral_narrative'),
+            transcript_path=getattr(args, 'transcript', None),
+        )
+        attention_reasons.extend(viral_pacing_qc['warnings'])
+
     report = {
         'status': 'attention' if attention_reasons else 'passed',
         'operation': 'audit',
@@ -2325,6 +2672,7 @@ def run_audit(args):
         'audio_qc': audio_qc,
         'visual_qc': visual_qc,
         'pacing_qc': pacing_qc,
+        'viral_pacing_qc': viral_pacing_qc,
         'connection_qc': connection_qc,
         'caption_qc': caption_qc,
         'editorial_qc': editorial_qc,
@@ -2334,6 +2682,7 @@ def run_audit(args):
         'triage': triage,
         'motion_review': motion_review,
         'review_sheets': review_sheets,
+        'review_gate': review_gate,
         'rhythm_alignment': rhythm_alignment,
         'contact_sheet': contact_sheet,
         'cut_boundaries': cut_boundaries,
@@ -2342,6 +2691,151 @@ def run_audit(args):
     }
     core.write_json(out_dir / 'audit-report.json', report)
     return report
+
+
+def _probe_cloud_qa_ready():
+    """Read-only probe for Colab cloud QA readiness (never starts a VM)."""
+    try:
+        import cloud_runtime
+        st = cloud_runtime.probe_readiness()
+        if not isinstance(st, dict):
+            return False
+        if 'ready' in st:
+            return bool(st['ready'])
+        l1 = st.get('layer1') or {}
+        return bool(l1.get('ready'))
+    except Exception:
+        return False
+
+
+def _resolve_cloud_report(explicit_path, search_dirs, filenames):
+    candidates = []
+    if explicit_path:
+        p = Path(explicit_path).expanduser().resolve()
+        if p.is_file():
+            candidates.append(p)
+        elif p.is_dir():
+            for fn in filenames:
+                candidates.append(p / fn)
+                candidates.extend(sorted(p.glob(f'*/{fn}')))
+    else:
+        for d in search_dirs:
+            if d and d.is_dir():
+                for fn in filenames:
+                    candidates.append(d / fn)
+                    candidates.extend(sorted(d.glob(f'*/{fn}')))
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        try:
+            data = json.loads(cand.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        if isinstance(data, dict) and str(data.get('status') or '').lower() != 'failed':
+            return str(cand), data.get('status') or 'present'
+    return None, None
+
+
+def _build_review_gate(
+    export_path,
+    export_probe,
+    review_sheets,
+    ai_residue_qc,
+    visual_qc,
+    cut_boundaries,
+    motion_qc,
+    *,
+    profile_name=None,
+    build_dir=None,
+    out_dir=None,
+    blooper_report=None,
+    vlm_report=None,
+    require_cloud_review=False,
+):
+    """Map flagged timestamps to 1s/12f review_sheets and enforce cloud QA gate when applicable."""
+    flagged_secs = set()
+    if isinstance(ai_residue_qc, dict):
+        for key in ('residue_frames', 'blend_cut_frames', 'half_black_frames'):
+            for item in (ai_residue_qc.get(key) or []):
+                if isinstance(item, dict) and item.get('time_s') is not None:
+                    flagged_secs.add(max(0, int(float(item['time_s']))))
+    if isinstance(visual_qc, dict):
+        for key in ('blowout_frames', 'black_frames'):
+            for item in (visual_qc.get(key) or []):
+                if isinstance(item, dict) and item.get('time') is not None:
+                    flagged_secs.add(max(0, int(float(item['time']))))
+    if isinstance(cut_boundaries, dict):
+        for shock in (cut_boundaries.get('shocks') or []):
+            if isinstance(shock, dict) and shock.get('cut_time') is not None:
+                flagged_secs.add(max(0, int(float(shock['cut_time']))))
+    if isinstance(motion_qc, dict):
+        for seg in (motion_qc.get('frozen_segments') or []):
+            if isinstance(seg, dict) and seg.get('start') is not None:
+                flagged_secs.add(max(0, int(float(seg['start']))))
+
+    sheet_map = {}
+    sheet_count = 0
+    if isinstance(review_sheets, dict):
+        sheet_count = int(review_sheets.get('sheet_count') or 0)
+        for item in (review_sheets.get('sheets') or []):
+            if isinstance(item, dict) and item.get('second') is not None and item.get('path'):
+                sheet_map[int(item['second'])] = str(item['path'])
+
+    flagged_review_sheets = [
+        {'second': sec, 'path': sheet_map[sec]}
+        for sec in sorted(flagged_secs)
+        if sec in sheet_map
+    ]
+
+    search_dirs = []
+    if out_dir is not None:
+        search_dirs.append(Path(out_dir).parent)
+    if build_dir is not None:
+        search_dirs.append(Path(build_dir).parent)
+    blooper_path, blooper_status = _resolve_cloud_report(
+        blooper_report, search_dirs, ('blooper-report.json', 'blooper_qc_report.json'),
+    )
+    vlm_path, vlm_status = _resolve_cloud_report(
+        vlm_report, search_dirs, ('vlm-review-report.json', 'vlm_report.json'),
+    )
+
+    dur = float((export_probe or {}).get('duration') or 0.0) if export_path is not None else 0.0
+    cloud_ready = _probe_cloud_qa_ready() if (export_path is not None and dur >= 15.0 and profile_name == 'short_drama') else False
+    enforce_cloud_gate = bool(
+        require_cloud_review
+        or (export_path is not None and dur >= 15.0 and profile_name == 'short_drama' and cloud_ready)
+    )
+
+    warnings = []
+    if enforce_cloud_gate:
+        if sheet_count == 0:
+            warnings.append(
+                'Review gate: missing 1s/12f review_sheets; run audit with --motion-review or --review-sheets '
+                '(4-frame skim sheets are not sufficient for final sign-off).'
+            )
+        missing_cloud = []
+        if not blooper_path:
+            missing_cloud.append('blooper-qc')
+        if not vlm_path:
+            missing_cloud.append('vlm-review')
+        if missing_cloud:
+            warnings.append(
+                f'Review gate: missing cloud QA report(s) ({", ".join(missing_cloud)}); run ONE openedit cloud batch '
+                'with blooper-qc + vlm-review (never sign off from 4-frame contact sheets alone) and pass '
+                '--blooper-report / --vlm-report.'
+            )
+
+    return {
+        'enforce_cloud_gate': enforce_cloud_gate,
+        'cloud_qa_ready': cloud_ready,
+        'review_sheets_count': sheet_count,
+        'flagged_seconds': sorted(flagged_secs),
+        'flagged_review_sheets': flagged_review_sheets,
+        'blooper_report': {'path': blooper_path, 'status': blooper_status} if blooper_path else None,
+        'vlm_report': {'path': vlm_path, 'status': vlm_status} if vlm_path else None,
+        'warnings': warnings,
+        'pass_gate': not warnings,
+    }
 
 
 def main(argv=None):
@@ -2364,6 +2858,12 @@ def main(argv=None):
     parser.add_argument('--dense-step', type=float, default=None, help='Dense sampling step in seconds [0.05, 10.0] for 1:1 inspect_frames export (requires --export)')
     parser.add_argument('--inspect-max', type=int, default=24, help='Maximum 1:1 inspect PNG frames to export in [1, 360] (default 24)')
     parser.add_argument('--font-check', default=None, help='Optional TTF/OTF/TTC font path to check caption/overlay glyph coverage')
+    parser.add_argument('--blooper-report', default=None, help='Optional path to cloud blooper-qc report JSON or directory')
+    parser.add_argument('--vlm-report', default=None, help='Optional path to cloud vlm-review report JSON or directory')
+    parser.add_argument('--require-cloud-review', action='store_true', help='Enforce 1s/12f review_sheets plus cloud blooper-qc and vlm-review reports as an audit gate')
+    parser.add_argument('--viral-pacing', action='store_true', help='Run empirical LibTV viral pacing & retention audit (black open, first cut, ASL/CV, silence%%, open 3s loudness, transcript hooks) on --export')
+    parser.add_argument('--viral-style', choices=('viral_narrative', 'art_festival'), default='viral_narrative', help='Threshold profile for --viral-pacing (default viral_narrative)')
+    parser.add_argument('--transcript', default=None, help='Optional transcript JSON ([{start,end,text}]) or SRT path for --viral-pacing speech hook metrics')
     parser.add_argument('--sheet-frames', type=int, default=16, help='Target frames in [4, 120] for contact sheet (default 16)')
     parser.add_argument('--overlap-tolerance', type=float, default=0.01, help='Tolerance in seconds for source interval overlap check (default 0.01)')
     import style_profiles
