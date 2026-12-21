@@ -74,3 +74,19 @@
 - 有音乐与人声冲突先查独立音轨或调用 [`separate --gpu`](../capabilities.md#separation)、[`ducking`](../capabilities.md#ducking) 写明确 `audio.keyframes`，再用 [`audio-master`](../capabilities.md#audio-master) 统一响度；仅获波形或缺可靠转写时标注未核实，绝不从波形编造词或时码，密集节奏配合 [节拍卡点](../beat-marking.md) 人工复核。
 
 - **反馈与修订**：定位源片问题或本次操作，参考 [剪辑修订](../creative-review.md)；`audit` `connection_qc` 报无理由硬切或大跳变时逐切点回衔接表核改。实测案例如《Departures》全片复盘见 [创作案例库](../cases/creative-cases.md)。
+
+## 剧场版双极动漫与打击感配方（`theatrical_anime`）
+
+基于 11 段原片 5 维量化拉片（《空之境界》静谧/双极 6 段 + 《雾山五行》打戏 5 段）提炼的双轨决策标尺，**代码默认真值见 `style_profiles.py`、`shader_fx.py`、`speed_ramp.py`、`audio_master.py`**：
+
+| 轨道 / 阶段 | 核心量化标尺 | 声场 / 错位剪辑配方 |
+|---|---|---|
+| **文戏轨（`quiet_drama`）** | `ASL 6–9s`、中位 `2.5–6.6s`、`≤12 刀/分`、深暗部 `Y<38 ≥42%`、2–3 主色簇 | `DR ≥30dB`，静谧留白占比 `~50%`，建筑几何框 + 单一强动机光 |
+| **武戏轨（`action_burst`）** | `ASL 1.2–2.2s`、中位 `0.8–1.5s`、`25–35 刀/分`、`CV ≥1.1`、底色低饱和/高光高饱和 | `20–80Hz` 次低音峰段占 `40–62%`，重击前真空静音 `300–450ms` |
+| **四拍切换** | 压（`≤12 刀/分`）→ 窒息（`1–3s` 骤压 `-10~-18dB`）→ 炸（`28–48 刀/分` `+18~+25dB`）→ 坠静（`3s` 内回 `0–6 刀/分`） | 近 **85%** 切点错位：**J-cut `39–53%`（`-350 ~ -425ms`）** / **L-cut `35–46%`（`+288 ~ +425ms`）** |
+
+- **非破坏性一行配方**（全留 FilmCraft 工程，禁绕开工作台硬焊全片）：
+  - `style-profile scaffold --profile theatrical_anime`：自动写入 `style_profile`、预设 `knk_motivated_noir` 与 `streaming_aac`，并返回开工 `action_card`；
+  - 打击感片段：`speed_curve: {"preset": "hitstop"}`（默认 `3f` 顿帧）+ `shader_fx: [{"preset": "wushan_hitstop_impact"}]`（`1f 纯黑 → 1f 纯白 → 1f 黑白锯齿反相 + impact_shake`）；`audit` 自动豁免该片段窗内 `1–2f` 意图黑帧，窗外意外黑帧照抓；
+  - 重击声场：`openedit audio-master --input in.wav --out out_dir --preset streaming_aac --impact-dip <撞击秒> --sub-hit`（默认 `350ms / -18dB` 真空下潜 + `68→28Hz` 次低音重锤）。
+- **AI 与后期分工**：前期锁双轨氛围锚点、单视角高清出图再程序横拼、草稿档筛戏、重招用 `@视频` 切片、禁自带 BGM；后期用 `theatrical_anime` 预设 + Hitstop 组合拳 + J/L-cut 混音硬拉打击感与电影感。

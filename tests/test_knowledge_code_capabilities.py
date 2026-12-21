@@ -62,7 +62,7 @@ class KnowledgeCodeCapabilitiesTests(unittest.TestCase):
             {
                 'anime_mix', 'lyrical_mv', 'vlog', 'explainer_vertical', 'explainer_horizontal',
                 'commercial', 'product_promo', 'corporate_promo', 'short_drama', 'documentary',
-                'cinema_trailer', 'motion_showreel',
+                'cinema_trailer', 'motion_showreel', 'theatrical_anime',
             },
         )
         cfg = style_profiles.get_profile('lyrical_mv')
@@ -589,9 +589,43 @@ class KnowledgeCodeCapabilitiesTests(unittest.TestCase):
         self.assertEqual(set(schemas['style-profile']['subcommands']), {'list', 'show', 'scaffold'})
         self.assertIn('chain', schemas['shader-fx']['subcommands'])
         self.assertIn('profile', schemas['audit']['params'])
-        self.assertEqual(len(schemas['audit']['params']['profile']['choices']), 12)
+        self.assertEqual(len(schemas['audit']['params']['profile']['choices']), 13)
         self.assertIn('cinema_trailer', schemas['audit']['params']['profile']['choices'])
         self.assertIn('motion_showreel', schemas['audit']['params']['profile']['choices'])
+        self.assertIn('theatrical_anime', schemas['audit']['params']['profile']['choices'])
+
+        # theatrical_anime bipolar dual-track & action_card contract
+        ta_card = style_profiles.profile_action_card('theatrical_anime')
+        self.assertEqual(ta_card['grading_preset'], 'knk_motivated_noir')
+        self.assertTrue(ta_card['key_rules'])
+        flat_ta = {
+            'schema_version': 2, 'name': 'flat_ta', 'style_profile': 'theatrical_anime',
+            'canvas': {'width': 1920, 'height': 1080, 'fps': 24},
+            'clips': [{'path': 'c.mp4', 'start': i * 2.5, 'duration': 2.5, 'track': 'video'} for i in range(6)],
+            'overlays': [],
+        }
+        flat_res = style_profiles.evaluate_plan_against_profile(flat_ta, 'theatrical_anime')
+        self.assertIn('flat_bipolar_rhythm', {v['rule'] for v in flat_res['violations']})
+
+        dual_ta = {
+            'schema_version': 2, 'name': 'dual_ta', 'style_profile': 'theatrical_anime',
+            'canvas': {'width': 1920, 'height': 1080, 'fps': 24},
+            'clips': [
+                {'path': 'q1.mp4', 'start': 0.0, 'duration': 7.5, 'track': 'video', 'editorial': {'track_mode': 'quiet'}},
+                {'path': 'q2.mp4', 'start': 7.5, 'duration': 6.5, 'track': 'video', 'editorial': {'track_mode': 'quiet'}},
+                {'path': 'a1.mp4', 'start': 14.0, 'duration': 1.4, 'track': 'video', 'editorial': {'track_mode': 'action'}},
+                {'path': 'a2.mp4', 'start': 15.4, 'duration': 1.8, 'track': 'video', 'editorial': {'track_mode': 'action'}},
+                {'path': 'a3.mp4', 'start': 17.2, 'duration': 1.5, 'track': 'video', 'editorial': {'track_mode': 'action'}},
+                {'path': 'q3.mp4', 'start': 18.7, 'duration': 8.0, 'track': 'video', 'editorial': {'track_mode': 'quiet'}},
+            ],
+            'overlays': [],
+        }
+        dual_res = style_profiles.evaluate_plan_against_profile(dual_ta, 'theatrical_anime')
+        self.assertTrue(dual_res['pass_profile_qc'], dual_res)
+        bright_q = style_profiles.evaluate_plan_against_profile(
+            dual_ta, 'theatrical_anime', visual_qc={'scope_summary': {'median_p50': 178.0}},
+        )
+        self.assertIn('washed_out_quiet_drama', {v['rule'] for v in bright_q['violations']})
 
         for name in (
             'reference/layered-reveal', 'reference/subject-graphic-interleave',
@@ -602,6 +636,51 @@ class KnowledgeCodeCapabilitiesTests(unittest.TestCase):
             self.assertLess(len(read_guide(name).encode('utf-8')), 5000, f'{name} should stay compact')
         course = read_guide('reference/course-techniques-openedit')
         self.assertNotIn('未在纯开源主干中内置自动管线', course)
+
+    def test_action_burst_alias_uncut_guard_and_audit_attention_surfacing(self):
+        with tempfile.TemporaryDirectory(prefix='oe-action-qc-') as tmp:
+            root = Path(tmp)
+            c1 = root / 'fight.mp4'
+            _make_clip(c1, '#334155', width=1280, height=720, duration=6.5)
+            plan_path = root / 'plan_uncut_action.json'
+            core.write_json(plan_path, {
+                'schema_version': 2,
+                'name': 'uncut-action-test',
+                'style_profile': 'short_drama',
+                'canvas': {'width': 1280, 'height': 720, 'fps': 24},
+                'clips': [
+                    {'path': str(c1), 'start': 0.0, 'duration': 6.0, 'track': 'video', 'editorial': {'track_mode': 'action_burst'}},
+                ],
+                'emotion_curve': [
+                    {'time': 0.0, 'intensity': 2.0},
+                    {'time': 2.0, 'intensity': 1.5},
+                    {'time': 4.0, 'intensity': 5.0},
+                ],
+            })
+            # 1. action_burst alias works on any profile and catches uncut >4.5s fight take
+            pqc = style_profiles.evaluate_plan_against_profile(core.read_json(plan_path), 'short_drama')
+            self.assertIn('action_burst_under_cut', {v['rule'] for v in pqc['violations']})
+            # 2. audit_project surfaces profile_qc warnings directly into attention_reasons
+            rep = audit_project.run_audit(SimpleNamespace(
+                plan=str(plan_path), export=None, build_dir=None, beats=None, preset=None,
+                profile=None, contact_sheet=False, visual_qc=False, motion_review=False,
+                review_sheets=False, review_fps=12, inspect_frames=False, dense_step=None,
+                inspect_max=12, font_check=None, overlap_tolerance=0.05, sheet_frames=4,
+                out=str(root / 'audit_out'),
+            ))
+            self.assertEqual(rep['status'], 'attention')
+            self.assertTrue(any('action_burst clip' in r for r in rep['attention_reasons']), rep['attention_reasons'])
+            # 3. theatrical_anime accepts quiet_drama / action_burst aliases identically
+            alias_ta = {
+                'schema_version': 2, 'name': 'alias_ta', 'style_profile': 'theatrical_anime',
+                'canvas': {'width': 1920, 'height': 1080, 'fps': 24},
+                'clips': [
+                    {'path': 'q1.mp4', 'start': 0.0, 'duration': 7.0, 'track': 'video', 'editorial': {'track_mode': 'quiet_drama'}},
+                    {'path': 'a1.mp4', 'start': 7.0, 'duration': 1.5, 'track': 'video', 'editorial': {'track_mode': 'action_burst'}},
+                ],
+                'overlays': [],
+            }
+            self.assertTrue(style_profiles.evaluate_plan_against_profile(alias_ta, 'theatrical_anime')['pass_profile_qc'])
 
 
 if __name__ == '__main__':

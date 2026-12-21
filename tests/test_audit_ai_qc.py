@@ -591,6 +591,32 @@ class PromotedExperienceGuardTests(unittest.TestCase):
         self.assertIsNotNone(rep['inspect_frames'])
         self.assertGreaterEqual(rep['inspect_frames']['count'], 1)
 
+        # Intentional impact_flash_windows exempts planned 1-2f black hitstop frame & auto-loads plan.style_profile
+        plan_ok = self.root / 'mb_intent_plan.json'
+        plan_ok.write_text(json.dumps({
+            'schema_version': 2,
+            'name': 'intent-hitstop-test',
+            'style_profile': 'theatrical_anime',
+            'canvas': {'width': w, 'height': h, 'fps': fps},
+            'impact_flash_windows': [{'start': 1.45, 'end': 1.65, 'reason': 'wushan_hitstop'}],
+            'clips': [{'path': str(out_mp4), 'start': 0.0, 'duration': 4.0, 'source_in': 0.0, 'track': 'video'}],
+        }), encoding='utf-8')
+        args_ok = SimpleNamespace(
+            plan=str(plan_ok), out=str(self.root / 'out_mb_ok'), export=str(out_mp4),
+            build_dir=None, beats=None, preset='streaming_aac', profile=None,
+            contact_sheet=False, visual_qc=False, motion_review=False, review_sheets=False,
+            inspect_frames=False, dense_step=None, inspect_max=12, font_check=None,
+            blooper_report=None, vlm_report=None, require_cloud_review=False,
+            viral_pacing=False, viral_style='viral_narrative', transcript=None,
+            sheet_frames=8, overlap_tolerance=0.01,
+        )
+        rep_ok = audit_project.run_audit(args_ok)
+        self.assertEqual(rep_ok['effective_profile'], 'theatrical_anime')
+        self.assertIsNotNone(rep_ok['editorial_qc'].get('profile_qc'))
+        self.assertEqual(rep_ok['motion_qc']['mid_black_flashes'], [], rep_ok['motion_qc'])
+        self.assertTrue(rep_ok['motion_qc']['intentional_impact_flashes'], rep_ok['motion_qc'])
+        self.assertFalse(any('mid-video black flash' in w for w in rep_ok['attention_reasons']), rep_ok['attention_reasons'])
+
 
 if __name__ == '__main__':
     unittest.main()

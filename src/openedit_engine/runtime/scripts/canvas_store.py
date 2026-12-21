@@ -117,9 +117,9 @@ def _save_index(index: dict[str, Any], engine_dir=None) -> Path:
     return path
 
 
-def _empty_canvas(project_id: str, title: str) -> dict[str, Any]:
+def _empty_canvas(project_id: str, title: str, *, genre: str | None = None, style_profile: str | None = None) -> dict[str, Any]:
     now = _now_iso()
-    return {
+    doc: dict[str, Any] = {
         'version': 1,
         'project_id': project_id,
         'title': title,
@@ -127,6 +127,11 @@ def _empty_canvas(project_id: str, title: str) -> dict[str, Any]:
         'nodes': [],
         'edges': [],
     }
+    if genre:
+        doc['genre'] = genre
+    if style_profile:
+        doc['style_profile'] = style_profile
+    return doc
 
 
 def _canvas_path(project_dir: Path) -> Path:
@@ -263,11 +268,28 @@ def create_project(
     *,
     project_id: str | None = None,
     project_dir: str | Path | None = None,
+    genre: str | None = None,
+    style_profile: str | None = None,
     engine_dir=None,
 ) -> dict[str, Any]:
     clean_title = str(title or '').strip()
     if not clean_title:
         raise ValueError('Project title must not be empty')
+    norm_genre = str(genre).strip().lower() if genre and str(genre).strip() else None
+    norm_profile = str(style_profile).strip() if style_profile and str(style_profile).strip() else None
+    action_card = None
+    if norm_genre:
+        import prompt_craft
+        wf = prompt_craft.recommend_workflow(norm_genre)
+        action_card = wf.get('action_card')
+        if not norm_profile:
+            norm_profile = wf.get('style_profile')
+    if norm_profile:
+        import style_profiles
+        if norm_profile not in style_profiles.STYLE_PROFILES:
+            raise ValueError(f'Unknown style_profile: {norm_profile!r}')
+        if action_card is None:
+            action_card = style_profiles.profile_action_card(norm_profile)
     index = _load_index(engine_dir)
     if project_id:
         pid = _validate_project_id(project_id)
@@ -283,7 +305,10 @@ def create_project(
         doc = _annotate_canvas(_read_raw_canvas(record))
         index['active_project_id'] = pid
         _save_index(index, engine_dir)
-        return {'project': _summarize_project(record), 'canvas': doc, 'created': False}
+        out_existing: dict[str, Any] = {'project': _summarize_project(record), 'canvas': doc, 'created': False}
+        if action_card is not None:
+            out_existing['action_card'] = action_card
+        return out_existing
 
     root = projects_root(engine_dir).resolve()
     if project_dir is not None and str(project_dir).strip():
@@ -295,7 +320,7 @@ def create_project(
 
     (target_dir / 'assets').mkdir(parents=True, exist_ok=True)
     now = _now_iso()
-    record = {
+    record: dict[str, Any] = {
         'id': pid,
         'title': clean_title,
         'dir': str(target_dir),
@@ -303,12 +328,23 @@ def create_project(
         'created_at': now,
         'updated_at': now,
     }
-    doc = _empty_canvas(pid, clean_title)
+    if norm_genre:
+        record['genre'] = norm_genre
+    if norm_profile:
+        record['style_profile'] = norm_profile
+    doc = _empty_canvas(pid, clean_title, genre=norm_genre, style_profile=norm_profile)
     if _canvas_path(target_dir).is_file():
         doc = _read_raw_canvas(record)
         doc['title'] = clean_title
+        if norm_genre:
+            doc['genre'] = norm_genre
+        if norm_profile:
+            doc['style_profile'] = norm_profile
     _save_canvas(record, doc, index, engine_dir)
-    return {'project': _summarize_project(record), 'canvas': _annotate_canvas(doc), 'created': True}
+    out_created: dict[str, Any] = {'project': _summarize_project(record), 'canvas': _annotate_canvas(doc), 'created': True}
+    if action_card is not None:
+        out_created['action_card'] = action_card
+    return out_created
 
 
 def _get_project_record(project_id: str, engine_dir=None) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -601,13 +637,37 @@ def generate_to_canvas(
     edge_label: str | None = None,
     idempotency_key: str | None = None,
     auto_cfr: bool = False,
-    fps: int = 30,
+    fps: int = 24,
     dry_run: bool = False,
+    force: bool = False,
     project_title: str | None = None,
     engine_dir=None,
 ) -> dict[str, Any]:
     if kind not in ('image', 'video'):
         raise ValueError(f'Invalid generation kind: {kind!r}')
+    import prompt_guard
+    guard_refs = list(ref_images or []) + list(style_images or [])
+    guard_res = prompt_guard.lint_generation_blockers(
+        prompt,
+        refs=guard_refs,
+        is_video=(kind == 'video'),
+        model=model_id,
+        duration=duration,
+        has_initial_frame=bool(first_frame),
+        has_end_frame=bool(last_frame),
+    )
+    guard_report = {
+        'status': guard_res['status'],
+        'blockers': guard_res['blockers'],
+        'warnings': guard_res['warnings'],
+        'forced': bool(force and guard_res['blockers']),
+    }
+    if guard_res['blockers'] and not dry_run and not force:
+        raise ValueError(
+            'Blocked generation due to prompt guard error(s): '
+            + ' | '.join(guard_res['blockers'])
+            + ' (fix prompt/refs or pass --force to override)'
+        )
     prov_cfg, model_entry, offering = media_providers.resolve_model_offering(
         provider_id, model_id, offering_key, engine_dir=engine_dir,
     )
@@ -642,6 +702,7 @@ def generate_to_canvas(
             'protocol': proto,
             'endpoint': ep,
             'cost_estimate': media_providers.estimate_request_cost(offering, params),
+            'prompt_guard': guard_report,
             'payload_preview': payload,
         }
 
@@ -654,6 +715,35 @@ def generate_to_canvas(
     assets_dir = Path(record['dir']).resolve() / 'assets'
     assets_dir.mkdir(parents=True, exist_ok=True)
     source_label = str(prov_cfg.get('name') or provider_id)
+
+    proj_dir = Path(record['dir']).resolve()
+    uploader_cfg = media_providers.load_config(engine_dir).get('uploader')
+
+    def _stage_ref_url(item: str | None) -> str | None:
+        if item is None:
+            return None
+        raw = str(item).strip()
+        if not raw:
+            return None
+        if raw.startswith(('https://', 'http://')):
+            return raw
+        return media_providers.stage_reference_media(
+            raw,
+            project_dir=proj_dir,
+            uploader_config=uploader_cfg,
+        )['url']
+
+    def _stage_ref_list(items: list[str] | None) -> list[str] | None:
+        if not items:
+            return items
+        return [u for u in (_stage_ref_url(it) for it in items) if u]
+
+    staged_ref_images = _stage_ref_list(ref_images)
+    staged_style_images = _stage_ref_list(style_images)
+    staged_first_frame = _stage_ref_url(first_frame)
+    staged_last_frame = _stage_ref_url(last_frame)
+    staged_ref_videos = _stage_ref_list(ref_videos)
+    staged_ref_audios = _stage_ref_list(ref_audios)
 
     upsert_node(
         pid,
@@ -679,12 +769,12 @@ def generate_to_canvas(
             prompt=prompt,
             out_dir=assets_dir,
             params=params,
-            ref_images=ref_images,
-            style_images=style_images,
-            first_frame=first_frame,
-            last_frame=last_frame,
-            ref_videos=ref_videos,
-            ref_audios=ref_audios,
+            ref_images=staged_ref_images,
+            style_images=staged_style_images,
+            first_frame=staged_first_frame,
+            last_frame=staged_last_frame,
+            ref_videos=staged_ref_videos,
+            ref_audios=staged_ref_audios,
             idempotency_key=idempotency_key,
         )
         final_path = gen_res['primary_path']
@@ -721,6 +811,7 @@ def generate_to_canvas(
         )
         return {
             **updated,
+            'prompt_guard': guard_report,
             'generation': gen_res,
         }
     except Exception as exc:
@@ -737,6 +828,127 @@ def generate_to_canvas(
             engine_dir=engine_dir,
         )
         raise
+
+
+def extract_frame_to_canvas(
+    project_id: str,
+    source_node_id: str,
+    target_node_id: str,
+    *,
+    at_sec: float | None = None,
+    tail_offset: float = 0.1,
+    title: str | None = None,
+    engine_dir=None,
+) -> dict[str, Any]:
+    """Extract a tail or timestamp PNG frame from a canvas video node and link it onto the canvas (0 credits)."""
+    import subprocess
+    import runtime_core as core
+
+    pid = _validate_project_id(project_id)
+    src_nid = _validate_node_id(source_node_id)
+    tgt_nid = _validate_node_id(target_node_id)
+    _, record = _get_project_record(pid, engine_dir)
+    doc = _read_raw_canvas(record)
+    src_node = next((n for n in (doc.get('nodes') or []) if n.get('id') == src_nid), None)
+    if src_node is None:
+        raise KeyError(f'Unknown source node {src_nid!r} in project {pid!r}')
+    take = _active_take(src_node)
+    src_lp = str((take or {}).get('local_path') or '').strip()
+    src_path = Path(src_lp).expanduser().resolve() if src_lp else None
+    if src_path is None or not src_path.is_file():
+        raise FileNotFoundError(f'Source video file missing for node {src_nid!r}: {src_lp!r}')
+
+    info = core.probe(src_path)
+    dur = float(info.get('duration') or (take or {}).get('duration') or 0.0)
+    if at_sec is not None:
+        ts = max(0.0, min(float(at_sec), max(0.0, dur - 0.02)) if dur > 0.02 else float(at_sec))
+    else:
+        ts = max(0.0, dur - max(0.02, float(tail_offset)))
+
+    assets_dir = Path(record['dir']).resolve() / 'assets'
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    out_png = assets_dir / f'{tgt_nid}.png'
+    cmd = [
+        core.tool('ffmpeg'), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+        '-ss', f'{ts:.3f}', '-i', str(src_path), '-frames:v', '1', str(out_png),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace')
+    if proc.returncode != 0 or not out_png.is_file():
+        raise RuntimeError(f'ffmpeg frame extraction failed ({proc.returncode}): {proc.stderr.strip()}')
+
+    updated = upsert_node(
+        pid,
+        tgt_nid,
+        kind='image',
+        title=title or f'{src_nid} 截帧',
+        source='截帧',
+        file_path=str(out_png),
+        connect_from=[src_nid],
+        edge_label='截帧',
+        engine_dir=engine_dir,
+    )
+    return {**updated, 'extracted_at_sec': round(ts, 3), 'output_path': str(out_png)}
+
+
+def extract_voice_to_canvas(
+    project_id: str,
+    source_node_id: str,
+    target_node_id: str,
+    *,
+    start: float = 0.0,
+    duration: float = 4.0,
+    title: str | None = None,
+    engine_dir=None,
+) -> dict[str, Any]:
+    """Extract a clean mono 48kHz WAV voice anchor from a canvas video/audio node for --ref-audio reuse (0 credits)."""
+    import subprocess
+    import runtime_core as core
+
+    pid = _validate_project_id(project_id)
+    src_nid = _validate_node_id(source_node_id)
+    tgt_nid = _validate_node_id(target_node_id)
+    _, record = _get_project_record(pid, engine_dir)
+    doc = _read_raw_canvas(record)
+    src_node = next((n for n in (doc.get('nodes') or []) if n.get('id') == src_nid), None)
+    if src_node is None:
+        raise KeyError(f'Unknown source node {src_nid!r} in project {pid!r}')
+    take = _active_take(src_node)
+    src_lp = str((take or {}).get('local_path') or '').strip()
+    src_path = Path(src_lp).expanduser().resolve() if src_lp else None
+    if src_path is None or not src_path.is_file():
+        raise FileNotFoundError(f'Source media file missing for node {src_nid!r}: {src_lp!r}')
+
+    info = core.probe(src_path)
+    if not info.get('has_audio'):
+        raise ValueError(f'Source node {src_nid!r} has no audio stream: {src_path}')
+    start_s = max(0.0, float(start))
+    dur_s = max(0.2, float(duration))
+
+    assets_dir = Path(record['dir']).resolve() / 'assets'
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    out_wav = assets_dir / f'{tgt_nid}.wav'
+    cmd = [
+        core.tool('ffmpeg'), '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+        '-ss', f'{start_s:.3f}', '-t', f'{dur_s:.3f}', '-i', str(src_path),
+        '-vn', '-ar', '48000', '-ac', '1', '-c:a', 'pcm_s16le', str(out_wav),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace')
+    if proc.returncode != 0 or not out_wav.is_file():
+        raise RuntimeError(f'ffmpeg voice extraction failed ({proc.returncode}): {proc.stderr.strip()}')
+
+    updated = upsert_node(
+        pid,
+        tgt_nid,
+        kind='asset',
+        title=title or f'{src_nid} 音色锚',
+        source='音色抽样',
+        file_path=str(out_wav),
+        duration=dur_s,
+        connect_from=[src_nid],
+        edge_label='音色锚',
+        engine_dir=engine_dir,
+    )
+    return {**updated, 'start_sec': round(start_s, 3), 'duration_sec': round(dur_s, 3), 'output_path': str(out_wav)}
 
 
 def export_edit_plan(project_id: str, out_path: str | Path, *, engine_dir=None) -> dict[str, Any]:
@@ -780,9 +992,13 @@ def export_edit_plan(project_id: str, out_path: str | Path, *, engine_dir=None) 
         'timeline': timeline,
         'output': {
             'path': str(out_file.with_name(f'{record["id"]}_final.mp4')),
-            'fps': 30,
+            'fps': 24,
         },
     }
+    if doc.get('style_profile') or record.get('style_profile'):
+        plan['style_profile'] = doc.get('style_profile') or record.get('style_profile')
+    if doc.get('genre') or record.get('genre'):
+        plan['genre'] = doc.get('genre') or record.get('genre')
     runtime_common.write_json_atomic(out_file, plan)
     return {
         'status': 'ok',
@@ -807,6 +1023,8 @@ def main(argv=None):
     p_new.add_argument('--title', required=True)
     p_new.add_argument('--id')
     p_new.add_argument('--dir')
+    p_new.add_argument('--genre', help='Optional genre key to attach style_profile and emit action_card')
+    p_new.add_argument('--style-profile', help='Optional explicit style_profile override')
     p_new.add_argument('--engine-dir')
 
     p_del = sub.add_parser('delete-project', help='Unregister a project (optionally purge managed folder)')
@@ -872,9 +1090,29 @@ def main(argv=None):
     p_gen.add_argument('--edge-label')
     p_gen.add_argument('--idempotency-key')
     p_gen.add_argument('--dry-run', action='store_true')
-    p_gen.add_argument('--auto-cfr', action='store_true')
-    p_gen.add_argument('--fps', type=int, default=30)
+    p_gen.add_argument('--force', action='store_true', help='Override prompt_guard hard blockers before paid generation')
+    p_gen.add_argument('--auto-cfr', dest='auto_cfr', action='store_true', default=True, help='Automatically normalize generated video to CFR (default on)')
+    p_gen.add_argument('--no-auto-cfr', dest='auto_cfr', action='store_false', help='Skip automatic CFR normalization after video generation')
+    p_gen.add_argument('--fps', type=int, default=24)
     p_gen.add_argument('--engine-dir')
+
+    p_ef = sub.add_parser('extract-frame', help='Extract a tail or timestamp PNG frame from a video node onto canvas')
+    p_ef.add_argument('--project', required=True)
+    p_ef.add_argument('--from-node', dest='from_node', required=True)
+    p_ef.add_argument('--id', required=True)
+    p_ef.add_argument('--at-sec', dest='at_sec', type=float)
+    p_ef.add_argument('--tail-offset', dest='tail_offset', type=float, default=0.1)
+    p_ef.add_argument('--title')
+    p_ef.add_argument('--engine-dir')
+
+    p_ev = sub.add_parser('extract-voice', help='Extract a mono 48kHz WAV voice anchor from a canvas node for --ref-audio')
+    p_ev.add_argument('--project', required=True)
+    p_ev.add_argument('--from-node', dest='from_node', required=True)
+    p_ev.add_argument('--id', required=True)
+    p_ev.add_argument('--start', type=float, default=0.0)
+    p_ev.add_argument('--duration', type=float, default=4.0)
+    p_ev.add_argument('--title')
+    p_ev.add_argument('--engine-dir')
 
     p_exp = sub.add_parser('export-plan', help='Export approved video nodes to starter FilmCraft edit-plan.json')
     p_exp.add_argument('--project', required=True)
@@ -893,6 +1131,8 @@ def main(argv=None):
             args.title,
             project_id=args.id,
             project_dir=args.dir,
+            genre=args.genre,
+            style_profile=args.style_profile,
             engine_dir=args.engine_dir,
         )
     elif cmd == 'delete-project':
@@ -958,8 +1198,19 @@ def main(argv=None):
             auto_cfr=args.auto_cfr,
             fps=args.fps,
             dry_run=args.dry_run,
+            force=args.force,
             project_title=args.project_title,
             engine_dir=args.engine_dir,
+        )
+    elif cmd == 'extract-frame':
+        res = extract_frame_to_canvas(
+            args.project, args.from_node, args.id,
+            at_sec=args.at_sec, tail_offset=args.tail_offset, title=args.title, engine_dir=args.engine_dir,
+        )
+    elif cmd == 'extract-voice':
+        res = extract_voice_to_canvas(
+            args.project, args.from_node, args.id,
+            start=args.start, duration=args.duration, title=args.title, engine_dir=args.engine_dir,
         )
     elif cmd == 'export-plan':
         res = export_edit_plan(args.project, args.out, engine_dir=args.engine_dir)

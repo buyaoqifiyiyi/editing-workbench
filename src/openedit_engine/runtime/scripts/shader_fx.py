@@ -2346,6 +2346,64 @@ void main() {
     gl_FragColor = vec4(c, src.a);
 }
 """,
+    'impact_flash_invert': """/*{
+  "DESCRIPTION": "Action anime hitstop impact combo: pure-black frame -> pure-white flash -> high-contrast B&W jagged invert frame with subtle RGB split (MIT)",
+  "INPUTS": [
+    {"NAME": "at", "TYPE": "float", "DEFAULT": 0.125, "MIN": 0.0, "MAX": 30.0},
+    {"NAME": "fps", "TYPE": "float", "DEFAULT": 24.0, "MIN": 1.0, "MAX": 120.0},
+    {"NAME": "black_frames", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 3.0},
+    {"NAME": "white_frames", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 3.0},
+    {"NAME": "invert_frames", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 3.0},
+    {"NAME": "sawtooth_strength", "TYPE": "float", "DEFAULT": 0.75, "MIN": 0.0, "MAX": 1.0},
+    {"NAME": "chroma_split", "TYPE": "float", "DEFAULT": 0.012, "MIN": 0.0, "MAX": 0.05}
+  ]
+}*/
+void main() {
+    vec2 uv = isf_FragNormCoord;
+    vec4 src = IMG_NORM_PIXEL(inputImage, uv);
+    float ef = (TIME - at) * max(fps, 1.0);
+    float b_end = black_frames;
+    float w_end = b_end + white_frames;
+    float i_end = w_end + invert_frames;
+    if (ef >= 0.0 && ef < b_end) {
+        gl_FragColor = vec4(vec3(0.008), src.a);
+        return;
+    }
+    if (ef >= b_end && ef < w_end) {
+        gl_FragColor = vec4(vec3(0.996), src.a);
+        return;
+    }
+    if (ef >= w_end && ef < i_end) {
+        vec2 px = 1.0 / max(RENDERSIZE, vec2(1.0));
+        vec2 off = vec2(chroma_split, 0.0);
+        float cr = IMG_NORM_PIXEL(inputImage, uv + off).r;
+        float cg = src.g;
+        float cb = IMG_NORM_PIXEL(inputImage, uv - off).b;
+        float y = dot(vec3(cr, cg, cb), vec3(0.2126, 0.7152, 0.0722));
+        // Gamma-lift dark anime scenes before thresholding so silhouettes & sparks stay razor-crisp
+        float y_lift = pow(clamp(y, 0.0, 1.0), 0.52);
+        float y_r = pow(clamp(dot(IMG_NORM_PIXEL(inputImage, uv + vec2(px.x * 2.0, 0.0)).rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0), 0.52);
+        float y_u = pow(clamp(dot(IMG_NORM_PIXEL(inputImage, uv + vec2(0.0, px.y * 2.0)).rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0), 0.52);
+        float edge = smoothstep(0.06, 0.22, length(vec2(y_r - y_lift, y_u - y_lift)));
+        // Graphic B&W invert: bright sparks/backlight snap to stark black ink, silhouettes pop in white/black
+        float bw = 1.0 - smoothstep(0.22, 0.44, y_lift);
+        bw = mix(bw, 1.0 - bw, edge * 0.85);
+        // Straight irregular outer manga speed-lines only (ZERO spiral twist, clean center for characters)
+        vec2 d = (uv - 0.5) * vec2(RENDERSIZE.x / max(RENDERSIZE.y, 1.0), 1.0);
+        float ang = atan(d.y, abs(d.x) < 1e-5 ? 1e-5 : d.x);
+        float rad = length(d);
+        float burst = abs(sin(ang * 37.0) * sin(ang * 61.0 + 1.3) * sin(ang * 19.0 - 0.7));
+        float streak = smoothstep(0.26, 0.52, burst) * smoothstep(0.36, 0.68, rad);
+        float inv_v = mix(bw, bw * (1.0 - streak * 0.92), sawtooth_strength);
+        vec3 col = vec3(inv_v);
+        col.r = clamp(col.r + edge * chroma_split * 18.0, 0.0, 1.0);
+        col.b = clamp(col.b + edge * chroma_split * 14.0, 0.0, 1.0);
+        gl_FragColor = vec4(col, src.a);
+        return;
+    }
+    gl_FragColor = src;
+}
+""",
 }
 
 _DEEP_GLOW_PREFILTER_GLSL = """#version 330 core
@@ -3491,6 +3549,63 @@ CHAIN_PRESETS = {
                 'strength': 0.18,
                 'threshold': 0.68,
                 'radius': 10.0,
+            },
+        },
+    ],
+    'wushan_hitstop_impact': [
+        {
+            'preset': 'impact_flash_invert',
+            'params': {
+                'at': 0.125,
+                'fps': 24.0,
+                'black_frames': 1.0,
+                'white_frames': 1.0,
+                'invert_frames': 1.0,
+                'sawtooth_strength': 0.78,
+                'chroma_split': 0.012,
+            },
+        },
+        {
+            'preset': 'impact_shake',
+            'params': {
+                'amplitude': 32.0,
+                'frequency': 30.0,
+                'decay': 0.28,
+                'start': 0.16,
+                'rotation': 1.8,
+                'blur': 0.75,
+            },
+        },
+    ],
+    'knk_motivated_noir': [
+        {
+            'preset': 'film_print_grade',
+            'params': {
+                'toe_lift': 0.004,
+                'contrast': 1.24,
+                'saturation': 0.84,
+                'hi_desat': 0.26,
+                'shadow_tint': [0.008, 0.026, 0.044, 1.0],
+                'mid_tint': [0.492, 0.498, 0.506, 1.0],
+                'hi_tint': [0.995, 0.960, 0.910, 1.0],
+                'grain': 0.014,
+            },
+        },
+        {
+            'preset': 'black_pro_mist',
+            'params': {
+                'strength': 0.22,
+                'threshold': 0.68,
+                'radius': 10.0,
+            },
+        },
+        {
+            'preset': 'halation_bloom',
+            'params': {
+                'intensity': 0.20,
+                'threshold': 0.76,
+                'radius': 9.0,
+                'tint_red': 0.85,
             },
         },
     ],

@@ -12,6 +12,7 @@ export interface ProjectsListResponse {
   projects?: ProjectSummary[];
   media_origin?: string | null;
   error?: string;
+  aborted?: boolean;
 }
 
 export interface CanvasLoadResponse {
@@ -19,6 +20,7 @@ export interface CanvasLoadResponse {
   canvas?: CanvasDoc;
   media_origin?: string | null;
   error?: string;
+  aborted?: boolean;
 }
 
 export interface CreateProjectResponse {
@@ -85,4 +87,5 @@ export interface CanvasTransport {
   testProvider: (provider: string) => Promise<TestProviderResponse>;
   resolveMediaUrl: (projectId: string, take: CanvasTake | null) => string | null;
   readMediaFallback?: (projectId: string, localPath: string) => Promise<string | null>;
+  openMediaExternal?: (projectId: string, localPath: string) => Promise<{ status?: string; error?: string }>;
 }

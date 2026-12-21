@@ -20,6 +20,7 @@ LUT_PRESETS = (
     'agx_base', 'agx_punchy', 'aces_cinema', 'aces_filmic_warm',
     'opendrt_filmic', 'match_reference',
     'fuji_eterna_air', 'kodak_2383_d65', 'hk_wong_green_amber', 'minidv_2004_ccd', 'oriental_ink_gotham',
+    'knk_motivated_noir',
 )
 OCIO_LUT_PRESETS = {'agx_base', 'agx_punchy', 'aces_cinema', 'aces_filmic_warm'}
 _VIDEO_EXT = {'.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v', '.mxf', '.ts'}
@@ -599,6 +600,22 @@ def generate_cube_lut(preset, out_path, *, size=33, match_reference=None, match_
         lab[:, 2] = lab[:, 2] * chroma_scale - 0.014 * sh_w + 0.004 * hi_w
         rgb = np.clip(_linear_to_srgb(np.clip(_oklab_to_linear_rgb(lab), 0.0, 1.0)), 0.0, 1.0)
         engine = 'oklab_oriental_ink_gotham_numpy'
+    elif preset == 'knk_motivated_noir':
+        # MIT-original theatrical anime motivated-noir curve: deep clean shadows, restrained cool slate toe, protected warm skin & gentle practical glow roll-off.
+        lin = _srgb_to_linear(np.column_stack((r, g, b)))
+        toned = _opendrt_shoulder_tonemap(lin, shoulder=1.22, toe=0.006, hi_desat=0.26)
+        lab = _linear_rgb_to_oklab(toned)
+        L = np.clip(lab[:, 0], 0.0, 1.0)
+        sh_w = np.exp(-((L - 0.16) / 0.22) ** 2)
+        hi_w = np.exp(-((L - 0.84) / 0.22) ** 2)
+        # Deepen shadow mass without crushing midtone readability or clipping skin highlights
+        lab[:, 0] = np.clip(0.005 + 0.968 * L - 0.044 * np.sin(2.0 * math.pi * L), 0.0, 1.0)
+        skin_w = np.exp(-((lab[:, 1] - 0.062) / 0.078) ** 2) * np.exp(-((lab[:, 2] - 0.052) / 0.078) ** 2)
+        sat_scale = np.clip(0.84 + 0.12 * skin_w - 0.08 * hi_w, 0.72, 0.98)
+        lab[:, 1] = lab[:, 1] * sat_scale - 0.010 * sh_w + 0.004 * hi_w
+        lab[:, 2] = lab[:, 2] * sat_scale - 0.018 * sh_w + 0.010 * hi_w
+        rgb = np.clip(_linear_to_srgb(np.clip(_oklab_to_linear_rgb(lab), 0.0, 1.0)), 0.0, 1.0)
+        engine = 'oklab_knk_motivated_noir_numpy'
     elif preset == 'match_reference':
         if not match_reference or not str(match_reference).strip():
             raise ValueError('--match-reference <image_or_video> is required when --make-lut match_reference')

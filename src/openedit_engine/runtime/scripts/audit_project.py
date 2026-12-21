@@ -2470,6 +2470,44 @@ def run_audit(args):
     if export_path is not None and export_probe and export_probe.get('has_video'):
         eff_dur = export_probe.get('duration') or timeline_dur
         motion_qc = _analyze_motion_qc(export_path, v1_clips, eff_dur, sample_fps=review_fps)
+        if motion_qc and motion_qc.get('mid_black_flashes'):
+            intent_windows = []
+            for win in (plan.get('impact_flash_windows') or []):
+                if isinstance(win, dict) and 'start' in win and 'end' in win:
+                    intent_windows.append((float(win['start']), float(win['end'])))
+            for c in (plan.get('clips') or []):
+                if not isinstance(c, dict):
+                    continue
+                sfx_list = c.get('shader_fx') or []
+                if any(
+                    isinstance(fx, dict) and fx.get('preset') in ('wushan_hitstop_impact', 'impact_flash_invert')
+                    for fx in sfx_list
+                ):
+                    cs = float(c.get('start', 0.0))
+                    cd = float(c.get('duration', 0.0))
+                    intent_windows.append((cs, cs + cd))
+            kept_blacks = []
+            intentional_blacks = []
+            for mb in motion_qc['mid_black_flashes']:
+                mb_s = float(mb['start'])
+                mb_e = float(mb['end'])
+                mb_dur = max(0.0, mb_e - mb_s)
+                in_intent = mb_dur <= 0.25 and any(
+                    (ws - 0.12) <= mb_s and mb_e <= (we + 0.12)
+                    for ws, we in intent_windows
+                )
+                if in_intent:
+                    intentional_blacks.append(mb)
+                else:
+                    kept_blacks.append(mb)
+            motion_qc['mid_black_flashes'] = kept_blacks
+            motion_qc['intentional_impact_flashes'] = intentional_blacks
+            if intentional_blacks and 'advisory_notes' in motion_qc:
+                motion_qc['advisory_notes'] = [
+                    n for n in motion_qc['advisory_notes'] if not n.endswith('_mid_black_flash_detected')
+                ]
+                if kept_blacks:
+                    motion_qc['advisory_notes'].append(f'{len(kept_blacks)}_mid_black_flash_detected')
         ai_residue_qc = _filter_intentional_overlay_residue(media_qc.scan_ai_residue(export_path), plan)
         if ai_residue_qc.get('residue_frames'):
             r_times = ', '.join(f'{x["time_s"]:.2f}s' for x in ai_residue_qc['residue_frames'][:4])
@@ -2626,7 +2664,7 @@ def run_audit(args):
             f"Detected {len(editorial_qc['typography_qc']['web_ui_chrome_issues'])} AI web-UI overlay chrome issue(s); "
             'replace rounded bordered cards/accent-bar boxes/pills/cliche eyebrows with borderless print typography.'
         )
-    profile_name = getattr(args, 'profile', None)
+    profile_name = getattr(args, 'profile', None) or plan.get('style_profile')
     if profile_name:
         import style_profiles
         p_qc = style_profiles.evaluate_plan_against_profile(
@@ -2636,6 +2674,10 @@ def run_audit(args):
         )
         editorial_qc['profile_qc'] = p_qc
         editorial_qc['warnings'].extend(p_qc['warnings'])
+        if not p_qc.get('pass_profile_qc', True):
+            for w in p_qc.get('warnings') or []:
+                if w not in attention_reasons:
+                    attention_reasons.append(w)
 
     review_gate = _build_review_gate(
         export_path, export_probe, review_sheets, ai_residue_qc, visual_qc, cut_boundaries, motion_qc,
@@ -2660,6 +2702,7 @@ def run_audit(args):
     report = {
         'status': 'attention' if attention_reasons else 'passed',
         'operation': 'audit',
+        'effective_profile': profile_name,
         'plan': str(plan_path),
         'plan_warnings': plan_warnings,
         'plan_stats': plan_stats,

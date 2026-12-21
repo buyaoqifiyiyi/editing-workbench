@@ -18,6 +18,12 @@ const UI_TOKEN = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '';
 const INDEX_PATH = path.join(__dirname, 'index.html');
 const SAFE_PROJECT_RE = /^[a-z0-9][a-z0-9_-]{0,60}$/;
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const SCF_ORIGIN_RE = /^https:\/\/[a-z0-9-]+\.scf\.usercontent\.goog(?::\d+)?$/i;
+
+let loggedFirstUiHit = false;
+
+const INITIAL_STREAM_RANGE_CHUNK = 512 * 1024; // 512 KiB for initial open-ended Range: bytes=0-
+const STREAM_RANGE_CHUNK = 1024 * 1024; // 1 MiB max per 206 chunk for video/audio
 
 const ALLOWED_MEDIA_MIME = {
   '.png': 'image/png',
@@ -34,6 +40,10 @@ const ALLOWED_MEDIA_MIME = {
   '.m4a': 'audio/mp4',
   '.aac': 'audio/aac',
 };
+
+function isStreamedMediaMime(mime) {
+  return mime.startsWith('video/') || mime.startsWith('audio/');
+}
 
 const PRELOAD_CANDIDATES = [
   path.join(os.homedir(), '.gemini', 'antigravity', 'lib', 'node_modules', 'sidecar_sdk', 'preload.js'),
@@ -84,19 +94,23 @@ function loadPreloadJs() {
   return cachedPreloadJs;
 }
 
+function isTrustedOrigin(rawOrigin) {
+  const raw = String(rawOrigin || '').trim().toLowerCase();
+  return raw === 'null'
+    || raw.startsWith('plugin://')
+    || raw.startsWith('http://127.0.0.1')
+    || raw.startsWith('http://localhost')
+    || raw.startsWith('http://[::1]')
+    || SCF_ORIGIN_RE.test(raw);
+}
+
 function isAuthorizedRequest(req, url) {
   if (req.method === 'GET' || req.method === 'HEAD') return true;
+  const hasOrigin = req.headers.origin !== undefined;
+  const trustedOrigin = hasOrigin && isTrustedOrigin(req.headers.origin);
+  if (hasOrigin && !trustedOrigin) return false;
   const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
-  if (fetchSite === 'cross-site') return false;
-  if (req.headers.origin !== undefined) {
-    const raw = String(req.headers.origin).trim().toLowerCase();
-    const okOrigin = raw === 'null'
-      || raw.startsWith('plugin://')
-      || raw.startsWith('http://127.0.0.1')
-      || raw.startsWith('http://localhost')
-      || raw.startsWith('http://[::1]');
-    if (!okOrigin) return false;
-  }
+  if (fetchSite === 'cross-site' && !trustedOrigin) return false;
   if (!UI_TOKEN) return true;
   const provided = req.headers['x-sidecar-token'] || url.searchParams.get('token') || '';
   return provided === UI_TOKEN;
@@ -250,6 +264,24 @@ function resolveAuthorizedMedia(projectId, requestedPath) {
   return { filePath: resolved, mime };
 }
 
+function pipeFileStream(req, res, filePath, opts) {
+  const stream = opts ? createReadStream(filePath, opts) : createReadStream(filePath);
+  const cleanup = () => {
+    if (!stream.destroyed) stream.destroy();
+  };
+  req.on('close', cleanup);
+  res.on('close', cleanup);
+  stream.on('error', (err) => {
+    console.error(`[canvas-ui] media stream error for ${filePath}:`, err?.message || err);
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: 'Failed to read media file' });
+    } else if (!res.writableEnded) {
+      res.destroy(err);
+    }
+  });
+  stream.pipe(res);
+}
+
 function serveMedia(req, res, filePath, mime) {
   let stats;
   try {
@@ -272,19 +304,51 @@ function serveMedia(req, res, filePath, mime) {
     'Cross-Origin-Resource-Policy': 'cross-origin',
   };
 
+  if (total === 0) {
+    if (rangeHeader) {
+      res.writeHead(416, { 'Content-Range': 'bytes */0' });
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      ...baseHeaders,
+      'Content-Length': 0,
+    });
+    res.end();
+    return;
+  }
+
   if (rangeHeader) {
     const match = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHeader).trim());
-    if (!match) {
+    if (!match || (match[1] === '' && match[2] === '')) {
       res.writeHead(416, { 'Content-Range': `bytes */${total}` });
       res.end();
       return;
     }
-    const start = match[1] ? Number(match[1]) : 0;
-    const end = match[2] ? Math.min(Number(match[2]), total - 1) : total - 1;
+    let start;
+    let end;
+    if (match[1] === '' && match[2] !== '') {
+      const suffix = Number(match[2]);
+      if (!Number.isFinite(suffix) || suffix <= 0) {
+        res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+        res.end();
+        return;
+      }
+      start = Math.max(0, total - suffix);
+      end = total - 1;
+    } else {
+      start = Number(match[1]);
+      end = match[2] ? Math.min(Number(match[2]), total - 1) : total - 1;
+    }
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || start > end) {
       res.writeHead(416, { 'Content-Range': `bytes */${total}` });
       res.end();
       return;
+    }
+    if (isStreamedMediaMime(mime)) {
+      const isInitialProbe = match[1] === '0' && match[2] === '';
+      const maxChunk = isInitialProbe ? INITIAL_STREAM_RANGE_CHUNK : STREAM_RANGE_CHUNK;
+      end = Math.min(end, start + maxChunk - 1, total - 1);
     }
     res.writeHead(206, {
       ...baseHeaders,
@@ -295,9 +359,7 @@ function serveMedia(req, res, filePath, mime) {
       res.end();
       return;
     }
-    const stream = createReadStream(filePath, { start, end });
-    res.on('close', () => stream.destroy());
-    stream.pipe(res);
+    pipeFileStream(req, res, filePath, { start, end });
     return;
   }
 
@@ -309,27 +371,59 @@ function serveMedia(req, res, filePath, mime) {
     res.end();
     return;
   }
-  const stream = createReadStream(filePath);
-  res.on('close', () => stream.destroy());
-  stream.pipe(res);
+  pipeFileStream(req, res, filePath, null);
+}
+
+function openMediaInOsPlayer(filePath) {
+  const child = spawn(
+    PYTHON_EXE,
+    [
+      '-I',
+      '-c',
+      'import os, subprocess, sys; p = sys.argv[1]; os.startfile(p) if sys.platform == "win32" else subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", p])',
+      filePath,
+    ],
+    {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: process.env,
+    },
+  );
+  child.unref();
 }
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${BIND_HOST}:${PORT}`);
-  if (MUTATING_METHODS.has(req.method || '') && !isAuthorizedRequest(req, url)) {
-    sendJson(res, 403, { error: 'Forbidden request source' });
-    return;
-  }
-
   const pathname = url.pathname;
-  if (req.method === 'GET' && pathname === '/') {
-    res.writeHead(200, {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'no-store',
-    });
-    res.end(loadIndexHtml());
-    return;
-  }
+  res.on('finish', () => {
+    if (res.statusCode >= 400 && pathname !== '/favicon.ico') {
+      console.error(`[canvas-ui] ${req.method} ${pathname} -> ${res.statusCode}`);
+    }
+  });
+  try {
+    if (MUTATING_METHODS.has(req.method || '') && !isAuthorizedRequest(req, url)) {
+      sendJson(res, 403, { error: 'Forbidden request source' });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/') {
+      if (!loggedFirstUiHit) {
+        loggedFirstUiHit = true;
+        console.log('[canvas-ui] UI served (first hit)');
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(loadIndexHtml());
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/_sidecar/get-conversation-metadata') {
+      sendJson(res, 200, { response: {} });
+      return;
+    }
 
   if (req.method === 'GET' && pathname === '/preload.js') {
     res.writeHead(200, {
@@ -349,6 +443,30 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     serveMedia(req, res, check.filePath, check.mime);
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/media/open') {
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      sendJson(res, 400, { status: 'failed', error: err.message });
+      return;
+    }
+    const projectId = String(body?.project || '').trim().toLowerCase();
+    const targetPath = String(body?.path || '').trim();
+    const check = resolveAuthorizedMedia(projectId, targetPath);
+    if (check.error) {
+      sendJson(res, check.status, { status: 'failed', error: check.error });
+      return;
+    }
+    try {
+      openMediaInOsPlayer(check.filePath);
+      sendJson(res, 200, { status: 'launched', path: check.filePath });
+    } catch (err) {
+      sendJson(res, 500, { status: 'failed', error: err instanceof Error ? err.message : String(err) });
+    }
     return;
   }
 
@@ -488,6 +606,14 @@ const server = http.createServer(async (req, res) => {
   }
 
   sendJson(res, 404, { error: 'Not found' });
+  } catch (err) {
+    console.error(`[canvas-ui] request error on ${req.method} ${pathname}:`, err);
+    if (!res.headersSent) {
+      sendJson(res, 500, { status: 'failed', error: err instanceof Error ? err.message : String(err) });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  }
 });
 
 server.on('error', (err) => {

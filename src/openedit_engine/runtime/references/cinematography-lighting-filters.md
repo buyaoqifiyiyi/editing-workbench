@@ -26,6 +26,7 @@
 | **蓝调时刻 / 明亮阴天** | 无硬投影，蓝调 `9000–11000K` 配远景暖实用灯；阴天 `6500–7500K` 借屋檐/树荫顶部负补光 | 蓝调冷靛配点状暖灯；阴天中性微冷保肤色通透 | 离别、静思、过渡空镜；避免阴天完全无暗层变成平光 | `--lighting blue_hour_melancholy` 或 `overcast_translucent` |
 | **千禧复古 MiniDV** | 手持自然光，允许局部高光奶油溢出 | 轻抬青暖底灰、微降横向色度锐度、轻边缘色散与细噪点 | 私人记忆、家庭录像、双媒介叙事对撞；**AI 只出无字原片，OSD 后期叠** | `--film-stock minidv_2004_ccd` / LUT `minidv_2004_ccd` / Chain `vintage_minidv_memory` |
 | **东方水墨有限色谱**<br>张艺谋《影》/ SansanYe《缘》 | 冷天光、顶漫射、侧逆轮廓与纱幕透光，配极弱暖点光与轻体积雾 | **非纯黑白**：低饱和墨灰冷调、纸感亮部，仅保留极弱肤色/暖木/朱红生命感（拒亮粉平光） | 新中式古风悲剧、宿命美学大片；**AI 生视频禁烤胶片颗粒（写画面锐利清晰、无胶片颗粒），颗粒与冷沉调色留后期超分后施加** | `--lighting chinese_ink_limited_palette --film-stock red_helium_oriental_ink --optical-filter black_pro_mist_1_8` / LUT `oriental_ink_gotham` / Chain `oriental_ink_cinema` |
+| **剧场版暗部动机光**<br>《空之境界》静谧文戏 / 双极高潮 | **`4:1 ~ 12:1`**；每场只留 **1 个强动机光**（门缝/荧光管/打火机），深暗部 **`Y<38 ≥42%`**（夜谈可达 86%），建筑几何框分割主体 | 严格 **2–3 色有限色谱**，偏置留白 `24%–33%`，高光克制不爆死白 | 剧场版 2D 动画、悬疑心理文戏与双极高潮；**禁多向无理由平光/网页 UI 卡片盒** | `--lighting knk_motivated_noir` / `grading.preset: knk_motivated_noir` / LUT `knk_motivated_noir` / Chain `knk_motivated_noir` |
 
 ---
 

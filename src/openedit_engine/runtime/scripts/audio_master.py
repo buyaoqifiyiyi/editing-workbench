@@ -28,6 +28,7 @@ REVERB_PRESETS = {
     'tunnel': {'rt60': 1.65, 'lpf_hz': 2800.0, 'predelay_ms': 22.0, 'seed': 404},
     'plate': {'rt60': 0.95, 'lpf_hz': 8200.0, 'predelay_ms': 4.0, 'seed': 505},
 }
+EQ_ROLES = ('bgm_under_dialogue', 'dialogue_clarity')
 _NO_WIN = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
 _JSON_BLOCK_RE = re.compile(r'\{[^{}]*"input_i"[^{}]*\}', re.DOTALL)
 
@@ -97,6 +98,11 @@ def _apply_audio_fx(
     muffle_db=-5.0,
     delayed_bgm_start=None,
     bgm_fade_in=0.25,
+    impact_dip=None,
+    impact_dip_ms=350.0,
+    impact_dip_db=-18.0,
+    sub_hit=False,
+    eq_role=None,
 ):
     """Apply optional FFmpeg sidechaincompress ducking, afir reverb, tail-isolated stop, or drone bridge."""
     ffmpeg = core.tool('ffmpeg')
@@ -202,6 +208,24 @@ def _apply_audio_fx(
             'wet': float(tail_reverb_wet),
             'output_duration': round(src_duration, 4),
         }
+
+    if eq_role is not None:
+        if eq_role == 'bgm_under_dialogue':
+            eq_af = 'highpass=f=200'
+        elif eq_role == 'dialogue_clarity':
+            eq_af = 'highpass=f=80,equalizer=f=3000:t=q:w=1.2:g=2.5,acompressor=threshold=-20dB:ratio=2.5:attack=10:release=120'
+        else:
+            raise ValueError(f'Unknown eq_role {eq_role!r}; choose from {EQ_ROLES}')
+        eq_out = Path(work_dir) / f'eq_{eq_role}.wav'
+        _run_ffmpeg_capture([
+            ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-n',
+            '-protocol_whitelist', 'file,pipe',
+            '-i', str(cur),
+            '-af', f'aformat=sample_rates={sample_rate}:channel_layouts={layout},{eq_af}',
+            '-c:a', 'pcm_f32le', str(eq_out),
+        ])
+        cur = eq_out
+        fx_meta['eq_role'] = {'role': eq_role, 'filter': eq_af}
 
     if sidechain is not None:
         sc_path = Path(os.path.expanduser(os.path.expandvars(str(sidechain)))).resolve()
@@ -365,6 +389,70 @@ def _apply_audio_fx(
             'end_s': round(m_end, 4),
             'lowpass_hz': float(muffle_hz),
             'gain_db': float(muffle_db),
+        }
+
+    if impact_dip is not None:
+        imp_t = float(impact_dip)
+        dip_s = float(impact_dip_ms) * 0.001
+        dip_start = max(0.0, imp_t - dip_s)
+        dip_lin = 10.0 ** (float(impact_dip_db) / 20.0)
+        fade_dn = min(0.05, max(0.01, dip_s * 0.2))
+        fade_up = 0.015
+        vol_expr = (
+            f"if(lt(t,{dip_start:.6f}),1,"
+            f"if(lt(t,{dip_start + fade_dn:.6f}),1-(1-{dip_lin:.6f})*(t-{dip_start:.6f})/{fade_dn:.6f},"
+            f"if(lt(t,{imp_t:.6f}),{dip_lin:.6f},"
+            f"if(lt(t,{imp_t + fade_up:.6f}),{dip_lin:.6f}+(1-{dip_lin:.6f})*(t-{imp_t:.6f})/{fade_up:.6f},1))))"
+        )
+        imp_out = Path(work_dir) / 'impact_dip.wav'
+        if sub_hit:
+            # Synthesize phase-clean 68Hz -> 28Hz sub-bass drop (0.38s) aligned to impact_dip
+            sub_dur = 0.38
+            sub_n = max(64, int(round(sub_dur * sample_rate)))
+            tt = np.arange(sub_n, dtype=np.float64) / sample_rate
+            f0, f1 = 68.0, 28.0
+            phase = 2.0 * math.pi * (f0 * tt + (f1 - f0) * (tt ** 2) / (2.0 * sub_dur))
+            env = np.minimum(1.0, tt / 0.008) * np.exp(-tt / 0.14)
+            sig = np.clip(0.82 * env * np.sin(phase), -0.95, 0.95)
+            sub_wav = Path(work_dir) / 'sub_hit.wav'
+            stereo_sub = np.column_stack((sig, sig)) if channels == 2 else sig[:, None]
+            pcm_sub = (stereo_sub * 32767.0).astype('<i2')
+            with wave.open(str(sub_wav), 'wb') as wh:
+                wh.setnchannels(channels)
+                wh.setsampwidth(2)
+                wh.setframerate(int(sample_rate))
+                wh.writeframes(pcm_sub.tobytes())
+            imp_ms = int(round(imp_t * 1000.0))
+            fc = (
+                f"[0:a:0]aformat=sample_rates={sample_rate}:channel_layouts={layout},"
+                f"volume='{vol_expr}':eval=frame[dipped];"
+                f"[1:a:0]aformat=sample_rates={sample_rate}:channel_layouts={layout},"
+                f"adelay={imp_ms}|{imp_ms}[sub];"
+                f"[dipped][sub]amix=inputs=2:duration=first:normalize=0[out]"
+            )
+            _run_ffmpeg_capture([
+                ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-n',
+                '-protocol_whitelist', 'file,pipe', '-i', str(cur), '-i', str(sub_wav),
+                '-filter_complex', fc, '-map', '[out]', '-c:a', 'pcm_f32le', str(imp_out),
+            ])
+        else:
+            fc = (
+                f"[0:a:0]aformat=sample_rates={sample_rate}:channel_layouts={layout},"
+                f"volume='{vol_expr}':eval=frame[out]"
+            )
+            _run_ffmpeg_capture([
+                ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-n',
+                '-protocol_whitelist', 'file,pipe', '-i', str(cur),
+                '-filter_complex', fc, '-map', '[out]', '-c:a', 'pcm_f32le', str(imp_out),
+            ])
+        cur = imp_out
+        fx_meta['impact_dip'] = {
+            'impact_s': round(imp_t, 4),
+            'dip_start_s': round(dip_start, 4),
+            'dip_ms': round(float(impact_dip_ms), 1),
+            'dip_db': round(float(impact_dip_db), 2),
+            'sub_hit': bool(sub_hit),
+            'sub_band_hz': [28.0, 68.0] if sub_hit else None,
         }
 
     return cur, fx_meta
@@ -596,12 +684,23 @@ def run_audio_master(args):
     delayed_raw = getattr(args, 'delayed_bgm_start', None)
     delayed_bgm_start = core.number(delayed_raw, 'delayed_bgm_start', 0.0, 60.0) if delayed_raw is not None else None
     bgm_fade_in = core.number(getattr(args, 'bgm_fade_in', 0.25), 'bgm_fade_in', 0.01, 5.0)
+    impact_raw = getattr(args, 'impact_dip', None)
+    impact_dip = core.number(impact_raw, 'impact_dip', 0.05, 86400.0) if impact_raw is not None else None
+    impact_dip_ms = core.number(getattr(args, 'impact_dip_ms', 350.0), 'impact_dip_ms', 100.0, 900.0)
+    impact_dip_db = core.number(getattr(args, 'impact_dip_db', -18.0), 'impact_dip_db', -45.0, -4.0)
+    sub_hit = bool(getattr(args, 'sub_hit', False))
+    if sub_hit and impact_dip is None:
+        raise ValueError('--sub-hit requires --impact-dip <seconds>')
+    eq_role = getattr(args, 'eq_role', None)
+    if eq_role is not None and eq_role not in EQ_ROLES:
+        raise ValueError(f'Unknown --eq-role {eq_role!r}; choose from {EQ_ROLES}')
     has_fx = bool(
         reverb_ir is not None or sidechain is not None or tail_stop_at is not None or drone_bridge is not None
         or sfx_hinge_splice is not None or muffle_span is not None or delayed_bgm_start is not None
+        or impact_dip is not None or eq_role is not None
     )
     if args.measure_only and has_fx:
-        raise ValueError('--measure-only cannot be combined with FX options (--reverb-ir, --sidechain, --tail-stop-at, --drone-bridge, --sfx-hinge-splice, --muffle-span, --delayed-bgm-start)')
+        raise ValueError('--measure-only cannot be combined with FX options (--reverb-ir, --sidechain, --tail-stop-at, --drone-bridge, --sfx-hinge-splice, --muffle-span, --delayed-bgm-start, --impact-dip, --eq-role)')
 
     out_cand = Path(args.out).resolve()
     if out_cand.exists() or out_cand.is_symlink():
@@ -646,6 +745,8 @@ def run_audio_master(args):
                 sfx_hinge_splice=sfx_hinge_splice, splice_at=splice_at, hinge_sfx=hinge_sfx, splice_gap=splice_gap,
                 muffle_span=muffle_span, muffle_hz=muffle_hz, muffle_db=muffle_db,
                 delayed_bgm_start=delayed_bgm_start, bgm_fade_in=bgm_fade_in,
+                impact_dip=impact_dip, impact_dip_ms=impact_dip_ms, impact_dip_db=impact_dip_db, sub_hit=sub_hit,
+                eq_role=eq_role,
             )
             work_ebur = ebur_before if not fx_meta else _measure_ebur128(
                 work_source, i_target=target_i, tp_target=target_tp, lra_target=target_lra,
@@ -808,6 +909,11 @@ def main(argv=None):
     parser.add_argument('--muffle-db', type=float, default=-5.0, help='Gain dB during --muffle-span (default -5.0)')
     parser.add_argument('--delayed-bgm-start', type=float, default=None, help='Prepend cold-open silence (sec) before BGM fades in')
     parser.add_argument('--bgm-fade-in', type=float, default=0.25, help='Fade-in seconds for --delayed-bgm-start (default 0.25)')
+    parser.add_argument('--impact-dip', type=float, default=None, help='Impact timestamp (sec) for pre-hit vacuum silence dip')
+    parser.add_argument('--impact-dip-ms', type=float, default=350.0, help='Pre-hit vacuum dip duration in ms [100, 900] (default 350)')
+    parser.add_argument('--impact-dip-db', type=float, default=-18.0, help='Pre-hit vacuum dip attenuation dB [-45, -4] (default -18)')
+    parser.add_argument('--sub-hit', action='store_true', help='Mix clean 68->28Hz sub-bass drop at --impact-dip')
+    parser.add_argument('--eq-role', choices=EQ_ROLES, default=None, help='Optional drama mix EQ preset: bgm_under_dialogue (HPF 200Hz) or dialogue_clarity (HPF 80Hz + 3kHz presence + gentle compression)')
     parser.add_argument('--measure-only', action='store_true', help='Measure loudness & clipping QC without rendering mastered.wav')
     args = parser.parse_args(argv)
     try:

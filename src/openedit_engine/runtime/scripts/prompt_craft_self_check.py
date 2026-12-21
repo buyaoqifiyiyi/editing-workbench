@@ -20,11 +20,11 @@ def check(root):
     assert len(cat['phase']) == 4
     assert len(cat['scale']) == 12
     assert len(cat['lens']) == 6
-    assert len(cat['lighting']) == 13
+    assert len(cat['lighting']) == 14
     assert len(cat['film_stock']) == 11
     assert len(cat['optical_filter']) == 6
     assert len(cat['workflows']) == 4
-    assert len(cat['genres']) == 10
+    assert len(cat['genres']) == 11
     assert cat['model_profiles']['sora']['status'] == 'discontinued_2026_09'
     checks.append('catalog exposes full camera/phase/scale/lens/lighting/film_stock/models/workflows/genres taxonomy')
 

@@ -528,6 +528,16 @@ def _resolve_video_mode(args):
 def cmd_video(args, *, source_frames=None):
     out_dir = runtime_paths.external_directory(args.out, '--out')
     mode, init_frame, end_frame, refs = _resolve_video_mode(args)
+    guard_res = prompt_guard.lint_generation_blockers(
+        args.prompt, refs=refs, is_video=True, model=args.model,
+    )
+    force = bool(getattr(args, 'force', False))
+    if guard_res['blockers'] and not getattr(args, 'dry_run', False) and not force:
+        raise ValueError(
+            'Blocked gflow video generation due to prompt guard error(s): '
+            + ' | '.join(guard_res['blockers'])
+            + ' (fix prompt/refs or pass --force to override)'
+        )
     frame_qc = _inspect_frame_quality([x for x in (init_frame, end_frame, *refs) if x], getattr(args, 'aspect', None))
     env = _load_env_overrides()
     cli_path = runtime_paths.discover_gflow_cli(getattr(args, 'cli', None))
@@ -567,7 +577,16 @@ def cmd_video(args, *, source_frames=None):
             'command': [str(cli_path or 'gflow')] + preview_args,
             'normalize': bool(getattr(args, 'normalize', False)),
             'input_frame_qc': frame_qc['frames'],
-            'warnings': _model_warnings(args.model) + _proxy_status(env)['warnings'] + frame_qc['warnings'] + _prompt_hygiene_warnings(args.prompt, refs, is_video=True),
+            'prompt_guard': {
+                'status': guard_res['status'],
+                'blockers': guard_res['blockers'],
+                'warnings': guard_res['warnings'],
+                'forced': bool(force and guard_res['blockers']),
+            },
+            'warnings': list(dict.fromkeys(
+                _model_warnings(args.model) + _proxy_status(env)['warnings'] + frame_qc['warnings']
+                + _prompt_hygiene_warnings(args.prompt, refs, is_video=True) + guard_res['blockers']
+            )),
         }
 
     cli_path = _require_cli(getattr(args, 'cli', None))
@@ -814,6 +833,7 @@ def main():
     p_vid.add_argument('--max-credits', type=int)
     p_vid.add_argument('--normalize', action='store_true', help='Normalize output to CFR H.264/AAC for FilmCraft')
     p_vid.add_argument('--target-fps', type=int, default=30)
+    p_vid.add_argument('--force', action='store_true', help='Override prompt_guard hard blockers before generation')
     _add_common_gen_flags(p_vid)
 
     p_br = sub.add_parser('bridge', help='Extract clean frame(s) from local video and optionally generate i2v bridge')

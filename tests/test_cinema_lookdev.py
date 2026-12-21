@@ -24,7 +24,7 @@ class CinemaLookdevTests(unittest.TestCase):
     def test_cinema_luts_generate_lift_and_apply_to_still(self):
         with tempfile.TemporaryDirectory() as tmp:
             td = Path(tmp)
-            for preset in ('fuji_eterna_air', 'kodak_2383_d65', 'hk_wong_green_amber', 'minidv_2004_ccd', 'oriental_ink_gotham'):
+            for preset in ('fuji_eterna_air', 'kodak_2383_d65', 'hk_wong_green_amber', 'minidv_2004_ccd', 'oriental_ink_gotham', 'knk_motivated_noir'):
                 out_lut = td / f'{preset}.cube'
                 info = motion_flow.generate_cube_lut(preset, out_lut, size=17)
                 self.assertEqual(info['entries'], 17 ** 3)
@@ -78,7 +78,7 @@ class CinemaLookdevTests(unittest.TestCase):
             self.assertGreater(wm_adj, bpm_adj + 3.0, (wm_adj, bpm_adj))
             self.assertGreaterEqual(float(res['white_mist'][:, :160].mean()), float(res['black_pro_mist'][:, :160].mean()))
 
-            for chain in ('japanese_eterna_air', 'vintage_minidv_memory', 'kodak_2383_cinema', 'hk_neon_melancholy', 'oriental_ink_cinema'):
+            for chain in ('japanese_eterna_air', 'vintage_minidv_memory', 'kodak_2383_cinema', 'hk_neon_melancholy', 'oriental_ink_cinema', 'knk_motivated_noir', 'wushan_hitstop_impact'):
                 out_dir = td / f'ch_{chain}'
                 args = argparse.Namespace(
                     input=str(src), out=str(out_dir), preset=chain,
@@ -90,8 +90,14 @@ class CinemaLookdevTests(unittest.TestCase):
                 self.assertTrue(Path(rep['preview_png']).is_file())
 
     def test_filmcraft_presets_and_knowledge_guide_registered(self):
-        for name in ('japanese_eterna_air', 'kodak_2383_cinema', 'hk_neon_melancholy', 'vintage_minidv_2004'):
+        for name in ('japanese_eterna_air', 'kodak_2383_cinema', 'hk_neon_melancholy', 'vintage_minidv_2004', 'knk_motivated_noir'):
             self.assertIn(name, filmcraft_backend.GRADING_PRESETS)
+        import runtime_core
+        runtime_core._validate_grading({'preset': 'knk_motivated_noir'}, 'clips[0]')
+        runtime_core._validate_shader_fx(
+            [{'preset': 'wushan_hitstop_impact', 'params': {'impact_flash_invert': {'at': 0.125}}}],
+            Path('.'), 'clips[0].shader_fx',
+        )
 
         gname = 'reference/cinematography-lighting-filters'
         self.assertIn(gname, api.paths()['guides'])
@@ -113,7 +119,7 @@ class CinemaLookdevTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             td = Path(tmp)
             # All 5 official cinema LUT presets should pass skin safety without zombie lip split or fried orange skin
-            for preset in ('fuji_eterna_air', 'kodak_2383_d65', 'hk_wong_green_amber', 'minidv_2004_ccd', 'oriental_ink_gotham'):
+            for preset in ('fuji_eterna_air', 'kodak_2383_d65', 'hk_wong_green_amber', 'minidv_2004_ccd', 'oriental_ink_gotham', 'knk_motivated_noir'):
                 out_lut = td / f'{preset}.cube'
                 motion_flow.generate_cube_lut(preset, out_lut, size=17)
                 rep = motion_flow.audit_cube_lut(out_lut)

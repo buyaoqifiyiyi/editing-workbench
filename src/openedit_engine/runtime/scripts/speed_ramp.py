@@ -16,7 +16,7 @@ import subprocess
 
 import motion_curves
 
-PRESETS = ('freeze', 'rush_stop', 'burst', 'slow_hit')
+PRESETS = ('freeze', 'rush_stop', 'burst', 'slow_hit', 'hitstop')
 SEGMENT_CURVES = frozenset({'linear', 'hold', *motion_curves.CURVE_PRESETS})
 FRAME_BLENDS = ('auto', 'none')
 MAX_OUTPUT_FRAMES = 1800
@@ -24,7 +24,7 @@ MAX_SOURCE_SPAN = 120.0
 
 _ALLOWED = frozenset({
     'preset', 'at', 'rush_speed', 'tail_speed', 'lead_speed', 'burst_speed', 'burst_len',
-    'slow_speed', 'curve', 'keys', 'frame_blend',
+    'slow_speed', 'hold_sec', 'resume_speed', 'curve', 'keys', 'frame_blend',
 })
 
 
@@ -94,6 +94,20 @@ def _preset_keys(spec, duration, label):
             keys.append((at, at, 'linear'))
         if d - at > 1e-6:
             keys.append((d, at + slow * (d - at), 'linear'))
+        return keys
+    if preset == 'hitstop':
+        at = _num(spec, 'at', label, 0.0, d, round(d * 0.35, 6))
+        hold_sec = _num(spec, 'hold_sec', label, 0.04, 0.50, 0.125)
+        resume_speed = _num(spec, 'resume_speed', label, 0.5, 4.0, 1.0)
+        if at + hold_sec > d + 1e-6:
+            raise ValueError(f'{label}: at + hold_sec must not exceed clip duration {d:.3f}s')
+        keys = [(0.0, 0.0, 'linear')]
+        if at > 1e-6:
+            keys.append((at, at, 'linear'))
+        keys.append((at + hold_sec, at, 'hold'))
+        rest = d - at - hold_sec
+        if rest > 1e-6:
+            keys.append((d, at + resume_speed * rest, 'linear'))
         return keys
     raise ValueError(f'{label}.preset must be one of {list(PRESETS)}')
 
@@ -165,6 +179,7 @@ _PRESET_FIELDS = {
     'rush_stop': ('at', 'rush_speed', 'tail_speed', 'curve'),
     'burst': ('at', 'burst_len', 'lead_speed', 'burst_speed', 'tail_speed'),
     'slow_hit': ('at', 'slow_speed'),
+    'hitstop': ('at', 'hold_sec', 'resume_speed'),
 }
 
 

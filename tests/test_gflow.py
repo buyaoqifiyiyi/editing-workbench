@@ -294,6 +294,23 @@ class GflowTests(unittest.TestCase):
             self.assertEqual(res_lint['status'], 'passed', res_lint)
             self.assertEqual(res_lint['errors'], [])
 
+    def test_video_generation_blocks_hard_prompt_bugs_unless_forced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_prompt = '纯现场环境音，无背景音乐；高潮时刻鼓点骤停爆发。'
+            base_ns = dict(
+                mode='t2v', initial_frame=None, end_frame=None, ref=[],
+                model='veo-lite', aspect='16:9', duration=4, resolution='720p',
+                count=1, max_credits=None, normalize=False, target_fps=30,
+                project=None, profile=None, browser_visibility='auto',
+                review_note=None, name='test', cli=None, out=tmp, prompt=bad_prompt,
+            )
+            with self.assertRaises(ValueError) as ctx:
+                gflow.cmd_video(type('Args', (), {**base_ns, 'dry_run': False, 'force': False})())
+            self.assertIn('Blocked gflow video generation', str(ctx.exception))
+            dry = gflow.cmd_video(type('Args', (), {**base_ns, 'dry_run': True, 'force': False})())
+            self.assertEqual(dry['prompt_guard']['status'], 'blocked')
+            self.assertTrue(dry['prompt_guard']['blockers'])
+
 
 if __name__ == '__main__':
     unittest.main()

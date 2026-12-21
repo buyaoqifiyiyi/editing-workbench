@@ -25,7 +25,7 @@ class PromptCraftTests(unittest.TestCase):
         self.assertEqual(set(cat['phase']), {'preemptive', 'sync', 'delayed', 'refuse_follow'})
         self.assertEqual(len(cat['scale']), 12)
         self.assertEqual(len(cat['lens']), 6)
-        self.assertEqual(len(cat['lighting']), 13)
+        self.assertEqual(len(cat['lighting']), 14)
         self.assertEqual(len(cat['film_stock']), 11)
         self.assertEqual(len(cat['optical_filter']), 6)
         self.assertEqual(set(cat['models']['video']), {
@@ -38,7 +38,7 @@ class PromptCraftTests(unittest.TestCase):
         self.assertEqual(set(cat['workflows']), {
             'motion_first', 'hybrid_precision', 'continuity_first', 'performance_driven',
         })
-        self.assertEqual(len(cat['genres']), 10)
+        self.assertEqual(len(cat['genres']), 11)
         self.assertEqual(cat['model_profiles']['sora']['status'], 'discontinued_2026_09')
         self.assertEqual(prompt_craft.list_catalog('genres')['category'], 'genres')
         self.assertEqual(prompt_craft.list_catalog('workflows')['category'], 'workflows')
@@ -814,7 +814,7 @@ class PromptCraftTests(unittest.TestCase):
             sp = Path(tmp) / 'shots.json'
             sp.write_text(json.dumps({'genre': 'short_drama', 'shots': good_board}, ensure_ascii=False), encoding='utf-8')
             proc = subprocess.run(
-                [sys.executable, '-m', 'openedit_engine', 'prompt-craft', 'lint', '--shots', str(sp), '--audit-narrative', '--viral-gate', '--viral-discipline'],
+                [sys.executable, '-m', 'openedit_engine', 'prompt-craft', 'lint', '--shots', str(sp), '--audit-narrative', '--viral-gate', '--viral-discipline', '--quick'],
                 cwd=tmp, capture_output=True, text=True, encoding='utf-8',
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -981,6 +981,311 @@ class PromptCraftTests(unittest.TestCase):
             self.assertEqual(pe['summary']['total_shots'], 4)
             self.assertEqual(pe['timeline_beats'][0]['recommended_gen_duration_sec'], 4.0)
             self.assertEqual(pe['timeline_beats'][3]['end_sec'], 16.5)
+
+    def test_default_gates_action_card_and_generation_blockers(self):
+        # 1. route returns action_card & theatrical_anime blueprints
+        rt = prompt_craft.recommend_workflow('theatrical_anime')
+        self.assertEqual(rt['style_profile'], 'theatrical_anime')
+        self.assertEqual(rt['action_card']['presets']['grading_preset'], 'knk_motivated_noir')
+        self.assertEqual(rt['action_card']['presets']['shader_chain'], 'wushan_hitstop_impact')
+        self.assertIn('non_ai_asset_sheet_stitch', rt['action_card']['blueprints'])
+
+        # 2. lint --shots runs triad/richness/viral checks & emits action_card BY DEFAULT (no --triad-gate flag!)
+        weak_ta = [
+            {'id': 'A1', 'scene_id': 's1', 'duration': 3.0, 'scale': 'ms', 'prompt': '中景两人对话'},
+            {'id': 'A2', 'scene_id': 's2', 'duration': 3.0, 'scale': 'ms', 'prompt': '中景两人对话'},
+            {'id': 'A3', 'scene_id': 's3', 'duration': 3.0, 'scale': 'ms', 'prompt': '中景静止'},
+            {'id': 'A4', 'scene_id': 's4', 'duration': 3.0, 'scale': 'ms', 'prompt': '中景静止'},
+            {'id': 'A5', 'scene_id': 's5', 'duration': 3.0, 'scale': 'ms', 'prompt': '中景结尾'},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / 'ta_shots.json'
+            sp.write_text(json.dumps({'genre': 'theatrical_anime', 'shots': weak_ta}, ensure_ascii=False), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, '-m', 'openedit_engine', 'prompt-craft', 'lint', '--shots', str(sp)],
+                cwd=tmp, capture_output=True, text=True, encoding='utf-8',
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertIn('triad_audit', payload)
+            self.assertEqual(payload['action_card']['genre'], 'theatrical_anime')
+            self.assertTrue(any('bipolar rhythm warning' in w for w in payload['triad_audit']['warnings']), payload['triad_audit'])
+
+            # --quick explicitly skips default triad audit
+            proc_q = subprocess.run(
+                [sys.executable, '-m', 'openedit_engine', 'prompt-craft', 'lint', '--shots', str(sp), '--quick'],
+                cwd=tmp, capture_output=True, text=True, encoding='utf-8',
+            )
+            self.assertEqual(proc_q.returncode, 0, proc_q.stderr)
+            payload_q = json.loads(proc_q.stdout)
+            self.assertNotIn('triad_audit', payload_q)
+
+        # 3. compile_storyboard attaches triad_audit and action_card by default
+        comp = prompt_craft.compile_storyboard(
+            weak_ta, defaults={'model': 'veo', 'medium': '2d_anime'}, genre='theatrical_anime',
+        )
+        self.assertIn('triad_audit', comp)
+        self.assertEqual(comp['action_card']['genre'], 'theatrical_anime')
+
+        # 4. lint_generation_blockers catches deterministic spend bugs as blockers
+        blk = prompt_guard.lint_generation_blockers(
+            '纯现场环境音，无背景音乐；高潮时刻鼓点骤停。', is_video=True, model='seedance',
+        )
+        self.assertEqual(blk['status'], 'blocked')
+        self.assertTrue(blk['blockers'])
+        ok = prompt_guard.lint_generation_blockers(
+            '50mm 固定机位，雨夜冷蓝走廊门缝透出暖光，主角缓缓抬头，纯现场雨声与呼吸声（无背景音乐），洁净无字画面。',
+            is_video=True, model='veo',
+        )
+        self.assertEqual(ok['status'], 'passed')
+        self.assertEqual(ok['blockers'], [])
+
+    def test_midjourney_compiler_guard_and_action_card_pipeline(self):
+        # 1. Niji 2D anime compile with sref/sw/oref/ow/no_terms
+        niji_res = prompt_craft.compile_shot_prompt({
+            'model': 'midjourney', 'submodel': 'niji', 'medium': '2d_anime',
+            'lang': 'en', 'scale': 'ws', 'camera_move': 'static_hold',
+            'subject': 'empty rain-slicked concrete pedestrian underpass at midnight',
+            'environment': 'single cold cyan-green overhead fluorescent tube',
+            'aspect': '16:9',
+            'sref': '123456', 'sw': 300,
+            'oref': 'https://example.com/char.png', 'ow': 200,
+            'no_terms': 'people, text, watermark',
+        })
+        self.assertEqual(niji_res['warnings'], [], niji_res)
+        for token in ('--ar 16:9', '--niji 6', '--sref 123456', '--sw 300', '--oref https://example.com/char.png', '--ow 200', '--no people, text, watermark'):
+            self.assertIn(token, niji_res['prompt'], niji_res['prompt'])
+        self.assertNotIn('--raw', niji_res['prompt'])
+
+        # 2. Live-action MJ compile emits --raw and --ar
+        raw_res = prompt_craft.compile_shot_prompt({
+            'model': 'midjourney', 'medium': 'live_action', 'lang': 'en',
+            'scale': 'ms', 'lens': '50mm', 'camera_move': 'static_hold',
+            'subject': 'minimalist concrete lobby', 'aspect': '16:9',
+        })
+        self.assertIn('--ar 16:9', raw_res['prompt'])
+        self.assertIn('--raw', raw_res['prompt'])
+        self.assertEqual(raw_res['warnings'], [], raw_res)
+
+        # 3. MJ lint warns on prose negatives and long Chinese paragraphs, passes clean English + --no
+        mj_bad_neg = prompt_guard.lint_prompt(
+            'rainy alley without watermark, avoid text, 不要字幕',
+            model='midjourney',
+        )
+        self.assertTrue(any('Midjourney negative-clause warning' in w for w in mj_bad_neg), mj_bad_neg)
+        mj_bad_cjk = prompt_guard.lint_prompt('暴雨深夜' * 35, model='midjourney')
+        self.assertTrue(any('Midjourney prompt-language/length warning' in w for w in mj_bad_cjk), mj_bad_cjk)
+        mj_clean = prompt_guard.lint_prompt(
+            'rainy concrete underpass, cold cyan-green fluorescent light --ar 16:9 --niji 6 --no text, watermark',
+            model='midjourney',
+        )
+        self.assertFalse(any('Midjourney negative-clause warning' in w for w in mj_clean), mj_clean)
+        self.assertFalse(any('Midjourney prompt-language/length warning' in w for w in mj_clean), mj_clean)
+
+        # 4. Action card automatically surfaces MJ Art-Director pipeline and reference/midjourney
+        card = prompt_craft.recommend_workflow('theatrical_anime')['action_card']
+        self.assertIn('reference/midjourney', card['must_read_guides'])
+        self.assertIn('Midjourney', card['image_pipeline']['art_director'])
+
+    def test_dual_skill_action_combat_and_modern_casting_default_guards(self):
+        # 1. short_drama action card exposes libtv_dual_skill, audit_command, and action/casting rules
+        card = prompt_craft.recommend_workflow('short_drama')['action_card']
+        self.assertIn('film_skill_query', card['libtv_dual_skill'])
+        self.assertEqual(card['libtv_dual_skill']['lighting_skill_query'], '光影')
+        self.assertIn('--motion-review', card['audit_command'])
+        self.assertTrue(any('双 Skill' in r for r in card['rules']), card['rules'])
+        self.assertTrue(any('打戏四铁律' in r for r in card['rules']), card['rules'])
+
+        # 2. Default lint_prompt catches combat slow-mo risk, 1-plate stationary lock, and distant camera
+        bad_fight = prompt_guard.lint_prompt(
+            '中景武打劈砍对决，木屑与水雾爆散，[00:00-00:04]挥刀，[00:04-00:10]对砍。',
+            refs=['assets/env_teahouse_empty.png', 'assets/char_a.png'],
+            is_video=True,
+            model='seedance',
+            duration=12,
+        )
+        self.assertTrue(any('Action speed warning' in w for w in bad_fight), bad_fight)
+        self.assertTrue(any('Action blocking warning' in w for w in bad_fight), bad_fight)
+        self.assertTrue(any('Action camera warning' in w for w in bad_fight), bad_fight)
+
+        good_fight = prompt_guard.lint_prompt(
+            '35mm低角贴身手持跟冲，全程1×真实极速搏杀、无慢动作升格；[00:00-00:04]从酒桌撞进双柱窄道过柱前景遮挡，木屑爆散；[00:04-00:10]过肩急甩砸进后堂柜台震镜。',
+            refs=['assets/env_z1.png', 'assets/env_z2.png', 'assets/char_a.png'],
+            is_video=True,
+            model='seedance',
+            duration=10,
+        )
+        self.assertFalse(any(w.startswith('Action ') for w in good_fight), good_fight)
+
+        # 3. Default lint_prompt catches aged/grungy cliché unless script explicitly requires elderly/gritty
+        bad_cast = prompt_guard.lint_prompt(
+            '35mm真人古装武侠青年剑客，满脸胡茬、破烂草蓑衣。',
+            model='midjourney',
+            medium='live_action',
+        )
+        self.assertTrue(any('Modern casting aesthetic warning' in w for w in bad_cast), bad_cast)
+        ok_elder = prompt_guard.lint_prompt(
+            '35mm真人古装老者乞丐，满脸胡茬、破烂草蓑衣。',
+            model='midjourney',
+            medium='live_action',
+        )
+        self.assertFalse(any('Modern casting aesthetic warning' in w for w in ok_elder), ok_elder)
+
+    def test_director_prompt_architecture_templates_and_default_guards(self):
+        # 1. Catalog exposes all 3 director-bible templates
+        cat = prompt_craft.list_catalog('prompt_blueprints')
+        self.assertEqual(cat['category'], 'prompt_blueprints')
+        self.assertEqual(set(cat['prompt_blueprints']), {
+            'drama_script_supervisor', 'action_physics_choreography', 'micro_insert_bridge',
+        })
+
+        # 2. All 3 templates compile cleanly across major video models with 0 warnings (strict_camera + strict_richness + viral_discipline)
+        drama_tl = [
+            {'time': '00:00-00:06', 'scale': '四人全景', 'fov': '63° FOV', 'camera': '固定机位',
+             'subject': '父母与两名外星人', 'action': '外星人甲认真发问', 'dialogue': '假如您儿子遇到了问题'},
+            {'time': '00:06-00:12', 'scale': '近景', 'fov': '29° FOV', 'camera': '轻柔横移',
+             'subject': '父亲', 'action': '理所当然的神情停顿了一下', 'restraint': '眼神轻微变化，嘴微张', 'pause_sec': 0.5},
+            {'time': '00:12-00:20', 'scale': '近景', 'fov': '29° FOV', 'camera': '固定机位',
+             'subject': '外星人甲', 'action': '平静汇报调查结果', 'dialogue': '他说他挺好的', 'pause_sec': 0.5},
+        ]
+        for model, dur in (('seedance', 20), ('happywan', 20), ('omni', 15)):
+            with self.subTest(tpl='drama_script_supervisor', model=model):
+                res = prompt_craft.compile_shot_prompt({
+                    'model': model, 'lang': 'zh', 'duration': dur,
+                    'prompt_template': 'drama_script_supervisor',
+                    'refs': ['char_a.png', 'char_b.png', 'env_room.png'],
+                    'subject': '客厅四人对话', 'environment': '北方县城傍晚客厅',
+                    'shots_timeline': drama_tl, 'lighting': 'deakins_motivated_single',
+                })
+                self.assertEqual(res['status'], 'passed', res)
+                warns = prompt_guard.lint_prompt(
+                    res['prompt'], refs=['char_a.png', 'char_b.png', 'env_room.png'],
+                    is_video=True, model=model, duration=dur,
+                    strict_camera=True, strict_richness=True, viral_discipline=True,
+                )
+                self.assertEqual(warns, [], (model, warns, res['prompt']))
+                if model in ('happywan', 'omni'):
+                    self.assertEqual(res['negative_prompt'], '')
+
+        action_tl = [
+            {'time': '00:00-00:04', 'scale': '低角超广角', 'camera': '贴背手持跟冲',
+             'subject': '两人', 'action': '开场一秒内掀桌劈砍冲入双柱窄道', 'speed_device': '动态拖影', 'damage_state': '酒坛碎裂'},
+            {'time': '00:04-00:10', 'scale': '过肩近景', 'camera': '过柱前景遮挡急甩',
+             'subject': '两人', 'action': '撞进后堂柜台肘击夺刀震镜', 'speed_device': '甩镜模糊', 'damage_state': '柜台垮塌'},
+        ]
+        for model in ('seedance', 'kling'):
+            with self.subTest(tpl='action_physics_choreography', model=model):
+                res = prompt_craft.compile_shot_prompt({
+                    'model': model, 'lang': 'zh', 'duration': 15,
+                    'prompt_template': 'action_physics_choreography',
+                    'refs': ['env_z1.png', 'env_z2.png', 'char_a.png'],
+                    'subject': '两人雨夜茶肆搏杀', 'environment': '入口酒桌→双柱窄道→后堂柜台',
+                    'shots_timeline': action_tl, 'lighting': 'chiaroscuro',
+                })
+                self.assertEqual(res['status'], 'passed', res)
+                warns = prompt_guard.lint_prompt(
+                    res['prompt'], refs=['env_z1.png', 'env_z2.png', 'char_a.png'],
+                    is_video=True, model=model, duration=15,
+                    strict_camera=True, strict_richness=True, viral_discipline=True,
+                )
+                self.assertEqual(warns, [], (model, warns, res['prompt']))
+
+        micro_res = prompt_craft.compile_shot_prompt({
+            'model': 'seedance', 'lang': 'zh', 'duration': 4,
+            'prompt_template': 'micro_insert_bridge',
+            'refs': ['prev_tail.png'],
+            'subject': '手指轻压旧茶盏沿口', 'action': '指腹压停半秒茶水泛微纹',
+            'lighting': 'motivated_practical',
+        })
+        micro_warns = prompt_guard.lint_prompt(
+            micro_res['prompt'], refs=['prev_tail.png'],
+            is_video=True, model='seedance', duration=4,
+            strict_camera=True, strict_richness=True, viral_discipline=True,
+        )
+        self.assertEqual(micro_warns, [], (micro_warns, micro_res['prompt']))
+
+        # 3. Default lint_prompt catches all 4 director architecture gaps + extended combat physics gap
+        bare_long = (
+            '镜头1 [00:00-00:06] 两人聊天，母亲拿起油瓶问{你还好吗}。\n'
+            '镜头2 [00:06-00:12] 父亲回答{还行}。\n'
+            '镜头3 [00:12-00:20] 众人沉默看着茶杯。'
+        )
+        gap_warns = prompt_guard.lint_prompt(
+            bare_long, refs=['a.png', 'b.png', 'c.png'], is_video=True, model='seedance', duration=20,
+        )
+        gap_joined = '\n'.join(gap_warns)
+        self.assertIn('Director spatial-coordinate warning', gap_joined)
+        self.assertIn('Prop-ledger continuity warning', gap_joined)
+        self.assertIn('Speaker-lock warning', gap_joined)
+        self.assertIn('Reference-authority warning', gap_joined)
+
+        bad_ext_fight = (
+            '35mm低角贴身手持跟冲，全程1×真实极速搏杀；'
+            '[00:00-00:04] 从门口撞进双柱窄道；[00:04-00:09] 过柱挥刀；[00:09-00:15] 柜台对砍震镜。'
+        )
+        ext_fight_warns = prompt_guard.lint_prompt(
+            bad_ext_fight, refs=['env_1.png', 'env_2.png', 'c1.png'],
+            is_video=True, model='seedance', duration=15,
+        )
+        self.assertTrue(any('Action physics-discipline warning' in w for w in ext_fight_warns), ext_fight_warns)
+
+        # 4. Default triad audit catches premise_contrast, single-angle blocking lock, and missing short/micro-insert beats
+        flat_long_shots = [
+            {'id': 'L1', 'scene_id': 'room', 'duration': 10.0, 'scale': 'ms', 'camera_angle': 'front',
+             'beat_change': '进门坐下', 'dialogue': '你好', 'cut_motivation': 'enter', 'prompt': '中景两人对话'},
+            {'id': 'L2', 'scene_id': 'room', 'duration': 12.0, 'scale': 'ws', 'camera_angle': 'front',
+             'beat_change': '倒茶聊天', 'tail_chain': True, 'cut_motivation': 'talk', 'prompt': '全景两人坐着'},
+            {'id': 'L3', 'scene_id': 'room', 'duration': 10.0, 'scale': 'mcu', 'camera_angle': 'front',
+             'beat_change': '点头告别', 'tail_chain': True, 'cut_motivation': 'leave', 'prompt': '近景点头'},
+            {'id': 'L4', 'scene_id': 'hall', 'duration': 9.0, 'scale': 'ms', 'camera_angle': 'side',
+             'beat_change': '出门走开', 'cut_motivation': 'exit', 'prompt': '中景走出走廊'},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / 'flat_long.json'
+            pe_out = Path(tmp) / 'paper_edit_iter.json'
+            sp.write_text(json.dumps({'genre': 'short_drama', 'shots': flat_long_shots}, ensure_ascii=False), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, '-m', 'openedit_engine', 'prompt-craft', 'lint',
+                 '--shots', str(sp), '--paper-edit-out', str(pe_out)],
+                cwd=tmp, capture_output=True, text=True, encoding='utf-8',
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(proc.stdout)
+            t_joined = '\n'.join(payload['triad_audit']['warnings'])
+            self.assertIn('[Screenwriter] Premise-contrast warning', t_joined)
+            self.assertIn('[Director] Single-angle blocking lock warning', t_joined)
+            self.assertIn('[Editor] Missing short/micro-insert beats warning', t_joined)
+
+            pe = json.loads(pe_out.read_text(encoding='utf-8'))
+            self.assertIn('iteration_protocol', pe)
+            self.assertTrue(pe['iteration_protocol']['draft_probe_first'])
+            self.assertGreaterEqual(len(pe['iteration_protocol']['recommended_micro_inserts']), 1)
+            self.assertEqual(pe['timeline_beats'][1]['production_tier'], 'draft_then_flagship_multishot')
+
+        # 5. route action card exposes all 4 new director/low-budget fields
+        card = prompt_craft.recommend_workflow('short_drama')['action_card']
+        for key in ('prompt_blueprint', 'blocking_breakout', 'low_budget_iteration', 'premise_contrast_gate'):
+            self.assertIn(key, card, card)
+        self.assertIn('reference/director-prompt-architecture', card['must_read_guides'])
+        self.assertIn('extract-voice', card['low_budget_iteration'])
+        self.assertIn('extract-frame', card['low_budget_iteration'])
+
+        # 6. Reference overload (>=7 refs), AI-cliche dialogue, and lint_generation_blockers duration forwarding
+        overload_w = prompt_guard.lint_reference_overload(refs=[f'r{i}.png' for i in range(7)], is_video=True)
+        self.assertTrue(any('Reference overload warning' in w for w in overload_w), overload_w)
+        self.assertEqual(prompt_guard.lint_reference_overload(refs=[f'r{i}.png' for i in range(6)], is_video=True), [])
+
+        slop_dlg_w = prompt_guard.lint_ai_cliche_dialogue('她看着窗外轻声说：“命运的齿轮开始转动了。”', is_video=True)
+        self.assertTrue(any('AI-cliche dialogue warning' in w for w in slop_dlg_w), slop_dlg_w)
+        self.assertEqual(prompt_guard.lint_ai_cliche_dialogue('她低下头说：“……今天。”', is_video=True), [])
+
+        blk_fwd = prompt_guard.lint_generation_blockers(
+            '中景两人对坐，[00:00-00:06]甲说话，[00:06-00:12]乙点头，[00:12-00:20]沉默。',
+            refs=[f'r{i}.png' for i in range(7)], is_video=True, model='seedance', duration=20,
+        )
+        fwd_joined = '\n'.join(blk_fwd['warnings'])
+        self.assertIn('Reference overload warning', fwd_joined)
+        self.assertIn('Director spatial-coordinate warning', fwd_joined)
 
 
 if __name__ == '__main__':

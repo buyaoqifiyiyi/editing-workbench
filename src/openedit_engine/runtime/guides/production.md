@@ -12,23 +12,23 @@
 
 ### 第 0 阶段：LibTV 免费策划、独立改编与定调
 
-1. **自研原生主稿为主 × 已接 LibTV 0 积分 Skill 融合（第 3 阶段不绕 LibTV）**：先出《视听二次加工》明确动作替台词，**二创/改编必以原著设定与用户原作分镜为第一约束（禁按 BGM 歌词倒推剧情、禁擅自编造违背人设的奇观戏）**，并过 **`prompt-craft lint --shots <分镜.json> --triad-gate`**（编剧/导演/剪辑三脑前置门禁）。写生镜 Prompt 先由 Agent 自研 6 维主稿；已接 `LibTV` 时第 0–2 阶段默认走对应 0 积分 Skill（`autoGenerate: false`，`<=1250` 字分段）抽微控细节双线融合，经 [三步清洗](../references/prompt-compilation-craft.md) 过 `prompt-craft lint --model <模型> --is-video --strict-camera --strict-richness`（0 告警）。
+1. **自研主稿 × 0 积分双 Skill 融合**：先出《视听二次加工》，**二创以原著设定为第一约束**；`shots.json` 先过**立意反差自检**（`premise_contrast`）。`prompt-craft route --genre <片型>` 自动吐开工卡（含 [场记模板](../references/director-prompt-architecture.md) `prompt_blueprints`）；**`prompt-craft lint --shots` 默认全检三脑、丰富度、空间/道具/口型锁、动作物理与蓝图**（`--quick` 跳过）。已接 `LibTV` 时默认跑双 Skill（1 影片 + 1 光影，`autoGenerate: false` 各 `<=1250` 字）融合清洗后 [三步定稿](../references/prompt-compilation-craft.md)。
 2. **拉片定调**：`openedit reference --detector pyscenedetect` 读 `editing_rhythm`（`ASL`、`pacing_quarters_cpm`、`dominant_palette_hex`），结合 [产品宣传片](../references/product-promo.md) / [企业宣传片](../references/corporate-promo.md) / [短剧](../references/short-drama.md) / [剧本](../references/screenwriting-craft.md) / [分镜](../references/storyboard-blocking-camera.md)（案例见 [商业案例](../references/cases/commercial-cases.md)）定调。
 3. **先定音再定画**：优先 `openedit music-gen`（MIT `ACE-Step 1.5`）+ `music-gen score` 贴 `emotion_curve` 定 BPM 与留白，辅以 `stock` 拟音与 `music-structure`。
 
 <a id="第-1-阶段按片型选生镜轨母版锁相与预算门禁"></a>
 ### 第 1 阶段：选生镜轨、资产确认与预算门禁
 
-#### 通用 `ego` 网页 AI 接管协议（即梦 / 可灵 / 海螺 / Vidu / Runway / Flow / 自定义站点）
+#### 通用 `ego` 网页 AI 接管协议（MJ / 即梦 / 可灵 / 海螺 / Vidu / Runway / Flow）
 
-1. **入口发现顺序**：① 对话已说明登录某站点的先查 `ego-browser tab list` 附着；② 否则读 `config.env` 中 `OPENEDIT_EGO_AI_SITE`；③ 均未指定走默认 Flow / `LibTV`。
-2. **实时 `snapshot` + 原生主稿融合清洗后再填表**：严禁写死易失效 DOM 脚本；填表前先按目标站模型家族**自研原生主稿**，已接 `LibTV` 时默认走一遍 0 积分 Skill 融合微控细节并本地清洗，过 `openedit prompt-craft lint --model <目标模型> --is-video --strict-camera --strict-richness` 零告警再提交；登录/扫码/付费交 `handOff()` 由用户点完。
-3. **计费防过期与回流入轨**：提交前先核清**按条固定价（宜打包同场 12–15s，勿跨画幅；微电影每包尾部预留 1–2 个高潮走马灯专属新特写以保零重复）vs 按秒计费（宜拍短单镜）**分界及**服务器保留时限（如 12h 清理）**；出片立刻下载本地并经 `openedit normalize-media` 转为 24/30fps CFR 与 `48kHz` 音频（警惕 Seedance 等容器头虚标 `60fps`，以 `ffprobe -count_frames` 实数帧为准），抽帧核查后再入轨。
+1. **入口顺序**：① 已打开页先用 `ego-browser nodejs`（`listTaskSpaces()`/`tabs()`）附着（MJ 网页见 [Midjourney 指南](../references/midjourney.md)）；② 否则读 `OPENEDIT_EGO_AI_SITE`；③ 默认 Flow / `LibTV`。
+2. **现场 `snapshot` + 清洗填表**：禁写死 DOM；先自研主稿，已接 `LibTV` 走 0 积分 Skill 融合清洗，`canvas generate` / `gflow video` 默认拦截断链、BGM 冲突与辅助板漏声明（`--force` 应急）；登录/付费 `handOff()`。
+3. **计费与回流入轨**：核清按条固定价（宜打包同场 12–15s，尾部留 1–2 个新特写）vs 按秒计费（宜短单镜）及保留时限；出片即下并用 `openedit normalize-media` 转 24/30fps CFR + `48kHz`（`ffprobe -count_frames` 核帧），抽帧后入轨。
 
 0. **先路由范式再出图**：调 [AIGC 工作流](../references/aigc-production-workflows.md) 与 `openedit prompt-craft route --genre <片型>`：
    - **短剧/漫剧（`continuity_first`）**：建 `cast-bible.json` + 独立 `ref_*.jpg`（含兵种/时代服装转译），同场尾帧接力（`I2V`）+ `gflow lint --genre short_drama --is-video --strict-richness`；白模预演用 `openedit whitebox`。
    - **商业感官（`motion_first` / `hybrid_precision`）**：**严禁每段先画首帧跑 `I2V`**；流体/空镜走纯 **`T2V`**，产品/模特交互走资产 **`R2V`**，仅密字特写与片尾用 2K 母版+`I2V`/3D 或 `sam2`+`tracking` 回贴；过 `--strict-richness` 防 `Stiff I2V overlock`。
-1. **三大独立母版与中文包装 1:1 验真**：第 1 阶段拆齐**① 角色多视图板（`Seedance 2.5/2.6`、`HappyWan`、`MAGI-2` 必带不继承声明可直喂；`Veo/Flow/Kling/I2V` 与九宫格须拆单视角）② 纯净无人空景 `env_*` ③ 道具/产品净图**，视频参考二选一（`asset_modular` 为主，仅强光影/密字/尾帧接力走 `keyframe_anchored`，禁带人关键帧混喂定妆照，禁器材词）。无密字用 `nano2`/`nano3`；中文品名用 **`Qwen Image 3.0`** / **`Seedream 5.5`** 出 2K 母版写清接触影（[生图与编译规范](../references/prompt-compilation-craft.md)），拼 **`text_crops_qa.jpg`** `1:1` 核字；双人头纱 `1:1` 核穿帮。
+1. **母版、多角度破站桩与中文验真**：高审美片型先走 **MJ/Niji 网页**定 Look Frame/灵魂初脸/空景母版（现代选角，去塑料≠胡茬）；多机位/打戏先出**俯视图+3×3 拆单帧或 2–3 角度空景（`angle_plates`）破站桩**，低预算走 **Draft 试拍 → 旗舰多镜 + `3–5s` 微距补镜 + 局部重拍**。拆齐**① 角色多视图板（`Seedance 2.5/2.6`/`HappyWan`/`MAGI-2` 带不继承声明可直喂；`Veo/Flow/Kling/I2V` 与九宫格拆单视角）② 无人空景 `env_*` ③ 道具净图**，二选一（`asset_modular` 或 `keyframe_anchored`，禁混喂/器材词）。中文品名用 `Qwen Image 3.0`/`Seedream 5.5` 出 2K 母版拼 `text_crops_qa.jpg` `1:1` 核字；头纱核穿帮。
 2. **资产与预算双门禁**：从零制片产出的**人物、场景、环境、道具/产品资产**须先交**用户确认**，并查 `gflow credits` / `colab-3d usage` 报备预估费用；**双方拍板后再进第 2 阶段正式做片**。
 
 ### 第 2 阶段：并行三线资产制造
@@ -47,7 +47,7 @@
 
 ### 第 4 阶段：自检与归零交付
 
-1. `openedit validate --plan <edit-plan.json>`（`0` 警告，`source_overlaps_count == 0`）。
+1. `openedit validate --plan <edit-plan.json>`（`0` 警告，`source_overlaps_count == 0`）；`plan.style_profile` 自动生效（如 `theatrical_anime` 双轨标尺）。
 2. 全分辨率 `build --preview-times ... --export ...`，审 `review_grid.jpg` 1:1 接缝与标签点位。
-3. 终验：`ffmpeg -v error -xerror`、`audio-master --measure-only`、`cloud batch`（`blooper-qc`+`vlm-review`，就绪必跑）、`audit --contact-sheet --visual-qc --motion-review --blooper-report ... --vlm-report ...`（复检 `review_gate.flagged_review_sheets` `1s/12帧` 页）、`reference`，并核实 **`Active assignments: 0`**。
+3. 终验：`ffmpeg -v error -xerror`、`audio-master --measure-only`、`cloud batch`（`blooper-qc`+`vlm-review`，就绪必跑）、`audit --contact-sheet --visual-qc --motion-review --blooper-report ... --vlm-report ...`（未传 `--profile` 也自动套用 `plan.style_profile`；复检 `review_gate.flagged_review_sheets` `1s/12帧` 页）、`reference`，核实 **`Active assignments: 0`**。
 4. 写 `剪辑交付.md` 与 `素材来源.md` 交用户终审。

@@ -1,5 +1,18 @@
 # 更新日志
 
+## 1.6.1（2026-12-22）
+
+- **《空之境界》+《雾山五行》剧场版双极美学与 4 项引擎升级**：
+  - 新增 `theatrical_anime` 风格画像与开工行动卡，接入动作打击停帧与变速曲线（`speed_ramp.py`）、剧场版光学/国风滤镜链（`shader_fx.py`）、暗部冷暖 LUT 与调色预设（`motion_flow.py` / `filmcraft_backend.py`），并支持 `audit_project.py` 自动识别 `edit-plan.json` 画像质检。
+- **「学了必用上」第四层默认生效门禁、现代选角审美、双 Skill 联动与 Midjourney 专属工作流**：
+  - 在 `maintenance.md` 固化第四层默认生效门禁；`prompt_guard.py`、`prompt_craft.py`、`gflow.py`、`canvas_store.py` 必经路口默认开启 6 维丰富度、现代选角审美、动作物理与双 Skill 提示；新增 `midjourney.md` 美术定调/角色定妆指南与 `ego-browser` 接管流程。
+- **场记级导演提示词架构与 7 项低预算盲区收口**：
+  - 新增 `director-prompt-architecture.md` 以及 `drama_script_supervisor` / `action_physics_choreography` / `micro_insert_bridge` 3 套可执行模板；默认开启空间坐标、道具账本、`SPEAKER LOCK`、`REFERENCE AUTHORITY`、`>=7` 参考图过载与 AI 金句腔对白预警，升级三脑立意反差/破站桩/微距补镜检查与 `paper_edit.json` `iteration_protocol`。
+  - `canvas_store.py` 默认帧率调整为电影原生 `24fps`、补齐 `generate` 参数安检透传并新增 0 积分 `canvas extract-frame` / `canvas extract-voice`；`audio_master.py` 新增 `bgm_under_dialogue` 与 `dialogue_clarity` 短剧清澈混音 EQ 预设。
+- **「制片画布」影院全屏播放、SafeContentFrame 跨域鉴权与切项目卡死修复**：
+  - 新增影院全屏模式与系统播放器一键唤起（`POST /api/media/open`），兼容 `*.scf.usercontent.goog` 跨域鉴权。
+  - 修复多视频并发 `Range: bytes=0-` 占满 Chromium 6 连接导致永久卡在「正在切换项目…」的问题：`main.mjs` 对音视频 `206` 响应封顶 `512 KiB` / `1 MiB` 并补齐后缀 Range 与流回收；前端新增 GET/POST 超时取消、2 路并发视频元数据加载队列与 `switchSeq` 状态机防竞态。
+
 ## 1.6.0（2026-12-21）
 
 - **轻量内置多项目 API「制片画布」与可插拔第三方媒体 API（`media-api` / `canvas`）**：

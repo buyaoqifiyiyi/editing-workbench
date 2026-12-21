@@ -23,14 +23,16 @@ OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时�
 | **3C 硬件 / 产品商业片** | [产品宣传片实战](../references/product-promo.md) | [发布片编排](../references/launch-choreography.md) | [商业片案例](../references/cases/commercial-cases.md) |
 | **企业 / 工厂 / 消费品牌片** | [企业宣传片实战](../references/corporate-promo.md) | [商业展示规范](../references/styles/commercial.md) | [企宣案例](../references/cases/corporate-cases.md) |
 | **精品口播 / 知识解说** | [讲解与解说](../references/styles/explainer.md) | [半调拼贴 B-roll](../references/collage-broll.md) | [创作案例](../references/cases/creative-cases.md) |
-| **漫剪 / 情绪 MV** | [漫剪与节奏混剪](../references/styles/anime-mix.md) | [组合方法](../references/technique-combinations.md) | [创作案例](../references/cases/creative-cases.md) |
-| **AI 广告短剧 / 从零生镜** | [全链路制片](production.md) + [AIGC 全片型工作流](../references/aigc-production-workflows.md) | [AI 防穿帮](../references/ai-video-prompting-and-appeal.md) / [短剧](../references/short-drama.md) | [商业片案例](../references/cases/commercial-cases.md) |
+| **漫剪 / 剧场版双极** | [漫剪与节奏混剪](../references/styles/anime-mix.md) | [光影与滤镜](../references/cinematography-lighting-filters.md) | [创作案例](../references/cases/creative-cases.md) |
+| **AI 广告短剧 / 画布流** | [全链路制片](production.md) + [AIGC 工作流](../references/aigc-production-workflows.md) | [LibTV 画布流](../references/libtv-canvas-workflows.md) | [商业片案例](../references/cases/commercial-cases.md) |
 | **数学 / 公式 / 算法科普** | [讲解与解说](../references/styles/explainer.md) | [Manim 科普动画](../references/manim.md) | — |
 | **本机 3D 渲染 / Blender 技能** | [产品宣传片实战](../references/product-promo.md) | [本机 Blender 指南](../references/blender.md) | — |
 | **剧本开发 / 全类型策划** | [全片型剧本写作](../references/screenwriting-craft.md) | [全类型片呈现](../references/genre-playbooks.md) | — |
 | **分镜 / 2D / 编译** | [分镜调度](../references/storyboard-blocking-camera.md) | [提示词编译](../references/prompt-compilation-craft.md) | — |
 | **光影 / 滤镜 / 调色** | [光影与滤镜](../references/cinematography-lighting-filters.md) | [编译](../references/prompt-compilation-craft.md) | — |
 | **白模 / 白盒预演** | [白模与白盒](../references/whitebox-mannequin.md) | [Flow 指南](../references/gflow.md) | — |
+| **美学定调 / 生图分工** | [Midjourney 指南](../references/midjourney.md) | [Flow 指南](../references/gflow.md) | — |
+| **场记提示词架构** | [导演场记级模板](../references/director-prompt-architecture.md) | [编译手册](../references/prompt-compilation-craft.md) | — |
 
 ## 分流（唯一维护位置）
 
@@ -48,7 +50,7 @@ OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时�
 
 ## 每版同时设计剧情与剪辑
 
-每个制作版本同时落实两条思路：**剧情思路**决定观众获知什么与关系/情绪如何变化；**剪辑思路**决定镜头、切点、节奏、构图与声画关系如何让变化发生。第一版即需同时体现，不能只拼故事不作剪辑表达。从零制片生镜前须先过 `prompt-craft lint --shots <分镜.json> --triad-gate`（[三脑前置门禁](../references/screenwriting-craft.md#七编剧-导演-剪辑三脑前置门禁triad-gate)）。
+每个制作版本同时落实两条思路：**剧情思路**决定观众获知什么与关系/情绪如何变化；**剪辑思路**决定镜头、切点、节奏、构图与声画关系如何让变化发生。第一版即需同时体现，不能只拼故事不作剪辑表达。生镜前跑 `prompt-craft lint --shots <分镜.json>`（默认自动全检三脑、丰富度、洁净音画并附行动卡；见 [三脑门禁](../references/screenwriting-craft.md#七编剧-导演-剪辑三脑前置门禁triad-gate)）。
 
 **剪辑前先看同款作品。** 新建或整体重剪时主动搜索同题材可观看作品，拆看叙事推进、景别连接、节奏起伏、构图层次与声音参与；本地参考配合 `openedit reference --detector pyscenedetect` 读取切点、ASL 与四分位 `pacing_quarters_cpm`（仅作候选，不能代替观看运动与特效；标题/封面只标线索，复用已有近期参考，不授权外发用户素材）。
 
@@ -82,7 +84,7 @@ OpenEdit Engine 采用纯开源多核协同架构，无商业版分辨率、时�
 
 音乐主导先定实际 BGM 源段，配合 `music-structure`（下行拍/Drop）、`separate`（人声分离）、`sfx`/`sfx-search`（音效床与 CC0 拟音）与 `ducking`/`audio-master --sidechain`（闪避与母带）。**演唱 MV** 先分离人声 + `transcribe` 对歌词（乱码直接问用户），**纯音乐**跳过分离/转写/问歌词，由配器、能量起伏与旋律动机定落点（疑似无人声先看 `separate` 后 `vocals` RMS 是否静音，禁直接 `transcribe` 器乐出幻觉）；绝不直抄未经核对的平台 LRC 时码。原声主导保留因果、完整口型与反应（详见 [混剪声音策略](../references/styles/anime-mix.md#bgm-与原声并置)）。指定自动卡点需按 [原生视听与音乐编排](../references/music-edit.md) 核查授权与配置，严禁均匀每 N 拍切镜冒充内容匹配。
 
-**全流程借力与旁白红线**：从零制片/短剧时，先按目标模型原生语法与剪辑判断自研方案和提示词（不光靠 LibTV）；已接 `LibTV` 时默认走一遍 0 积分 Skill（`autoGenerate: false`，不用白不用）抽微控细节与自研主稿**双线融合**，但**不可盲目照搬**，须经本地去私货、去跨模型冲突与正向清洗并独立改编；**正式成片严禁私自用本机机械 TTS（Edge TTS / Piper `voiceover`）合成旁白**，优先真人干声或 `LibTV` `synthesize_speech` 并留足呼吸气口。
+**双 Skill 借力与旁白红线**：新片/重拍先自研 6 维主稿，已接 `LibTV` 时默认 0 积分跑**1 影片/导演 Skill + 1 光影 Skill**（`autoGenerate: false` 分两轮抽词）双线融合清洗，禁照搬；**禁本机机械 TTS（Edge/Piper `voiceover`）作旁白**，必用真人或 `LibTV` `synthesize_speech` 并留呼吸气口。
 
 完成条件：段落与声音变化对应合理，留足阅读与反应时长，未试听标清未核实。
 

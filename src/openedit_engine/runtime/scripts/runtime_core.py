@@ -372,6 +372,8 @@ def _validate_grading(grade, label):
         valid_presets = {
             'tone_first_bw_audit', 'sunset_warm', 'depressed_yellow_green',
             'high_key_dreamy', 'idol_stage_rosy',
+            'japanese_eterna_air', 'kodak_2383_cinema', 'hk_neon_melancholy',
+            'vintage_minidv_2004', 'knk_motivated_noir',
         }
         p_name = check_text(grade['preset'], f'{label}.grading.preset', 64)
         if p_name not in valid_presets:
@@ -748,8 +750,22 @@ def _validate_shader_fx(entries, base_dir, label):
                 elif isinstance(pv, list) and 2 <= len(pv) <= 4:
                     for j, v in enumerate(pv):
                         number(v, f'{elabel}.params.{pk}[{j}]', -1e6, 1e6)
+                elif isinstance(pv, dict):
+                    for sk, sv in pv.items():
+                        check_text(sk, f'{elabel}.params.{pk} key', 64)
+                        if isinstance(sv, bool):
+                            continue
+                        if isinstance(sv, (int, float)):
+                            number(sv, f'{elabel}.params.{pk}.{sk}', -1e6, 1e6)
+                        elif isinstance(sv, list) and 2 <= len(sv) <= 4:
+                            for j, v in enumerate(sv):
+                                number(v, f'{elabel}.params.{pk}.{sk}[{j}]', -1e6, 1e6)
+                        else:
+                            raise ValueError(
+                                f'{elabel}.params.{pk}.{sk} must be a number, boolean, or 2-4 number vector'
+                            )
                 else:
-                    raise ValueError(f'{elabel}.params.{pk} must be a number, boolean, or 2-4 number vector')
+                    raise ValueError(f'{elabel}.params.{pk} must be a number, boolean, 2-4 number vector, or step dict')
 
 
 def _validate_composites(composites, track_types, canvas):
@@ -1290,11 +1306,34 @@ def validate_plan(plan_path, user_data=None):
         'schema_version', 'name', 'mode', 'backend', 'canvas', 'clips', 'audio', 'captions',
         'overlays', 'motion_graphics', 'effects', 'filters', 'composites', 'layer_order',
         'notes', 'missing_assets', 'export', 'allow_vip_effects', 'main_track', 'emotion_curve',
+        'style_profile', 'impact_flash_windows',
     }
     fields(plan, allowed_root, 'edit-plan', ('schema_version', 'name', 'canvas', 'clips'))
     if type(plan['schema_version']) is not int or plan['schema_version'] not in (1, 2):
         raise ValueError('Edit plan requires integer schema_version 1 or 2')
     check_text(plan['name'], 'plan.name', 200)
+    if 'style_profile' in plan and plan['style_profile'] is not None:
+        sp = check_text(plan['style_profile'], 'plan.style_profile', 64)
+        import style_profiles
+        if sp not in style_profiles.STYLE_PROFILES:
+            raise ValueError(
+                f'plan.style_profile must be one of {sorted(style_profiles.STYLE_PROFILES)}, got {sp!r}'
+            )
+    if 'impact_flash_windows' in plan:
+        wins = plan['impact_flash_windows']
+        if not isinstance(wins, list) or len(wins) > 64:
+            raise ValueError('impact_flash_windows must be an array of at most 64 windows')
+        for idx, win in enumerate(wins):
+            wlabel = f'impact_flash_windows[{idx}]'
+            fields(win, {'start', 'end', 'reason'}, wlabel, ('start', 'end'))
+            ws = number(win['start'], f'{wlabel}.start', 0, 86400)
+            we = number(win['end'], f'{wlabel}.end', 0, 86400)
+            if we <= ws:
+                raise ValueError(f'{wlabel}.end must be > start ({ws})')
+            if we - ws > 0.35 + 1e-9:
+                raise ValueError(f'{wlabel} duration {we - ws:.3f}s exceeds 0.35s cap for intentional impact black flashes')
+            if 'reason' in win:
+                check_text(win['reason'], f'{wlabel}.reason', 120)
     plan.setdefault('notes', [])
     if not isinstance(plan['notes'], list):
         raise ValueError('notes must be an array')
@@ -1398,7 +1437,11 @@ def validate_plan(plan_path, user_data=None):
         if 'editorial' in clip:
             ed = clip['editorial']
             ed_label = f'{label}.editorial'
-            fields(ed, {'role', 'scene_id', 'shot_scale', 'camera_id', 'state_group', 'info_weight'}, ed_label)
+            fields(ed, {'role', 'scene_id', 'shot_scale', 'camera_id', 'state_group', 'info_weight', 'track_mode'}, ed_label)
+            if 'track_mode' in ed:
+                valid_track_modes = ('quiet_drama', 'action_burst')
+                if ed['track_mode'] not in valid_track_modes:
+                    raise ValueError(f'{ed_label}.track_mode must be one of {valid_track_modes}, got {ed["track_mode"]!r}')
             if 'role' in ed:
                 valid_roles = ('info', 'emotion', 'transit', 'prep', 'action', 'reaction', 'hook', 'finale')
                 if ed['role'] not in valid_roles:

@@ -113,6 +113,25 @@ def check(root):
         f'TP={rep_fx["after"]["true_peak_dbtp"]}, 0 clipped'
     )
 
+    # 4b. Hitstop pre-impact vacuum dip + 68->28Hz sub-bass drop
+    dip_out = root / 'master-impact-dip'
+    code_dip, rep_dip = _run_main([
+        '--input', quiet, '--out', dip_out, '--preset', 'streaming_aac',
+        '--impact-dip', '1.6', '--impact-dip-ms', '350', '--impact-dip-db', '-18', '--sub-hit',
+    ])
+    assert code_dip == 0 and rep_dip['status'] == 'passed' and rep_dip['fx']['impact_dip']['sub_hit'] is True, rep_dip
+    assert rep_dip['after']['pcm']['full_scale_clipped_samples'] == 0, rep_dip
+    checks.append(f'impact-dip + sub-hit: {rep_dip["fx"]["impact_dip"]}, TP={rep_dip["after"]["true_peak_dbtp"]}')
+
+    # 4c. Drama mix EQ role presets (bgm_under_dialogue / dialogue_clarity)
+    for eq_r in audio_master.EQ_ROLES:
+        eq_out = root / f'master-eq-{eq_r}'
+        code_eq, rep_eq = _run_main(['--input', quiet, '--out', eq_out, '--preset', 'streaming_aac', '--eq-role', eq_r])
+        assert code_eq == 0 and rep_eq['status'] == 'passed' and rep_eq['pass_qc'] is True, (eq_r, rep_eq)
+        assert rep_eq['fx']['eq_role']['role'] == eq_r, rep_eq['fx']
+        assert rep_eq['after']['pcm']['full_scale_clipped_samples'] == 0, rep_eq
+        checks.append(f'eq-role {eq_r}: LUFS={rep_eq["after"]["integrated_lufs"]}, 0 clipped')
+
     # 5. Silent & invalid refusals
     sq_out = root / 'measure-silent'
     code_sq, rep_sq = _run_main(['--input', silent, '--out', sq_out, '--measure-only'])

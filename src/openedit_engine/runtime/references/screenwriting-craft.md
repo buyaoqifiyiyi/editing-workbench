@@ -114,11 +114,11 @@
 
 单脑顺写易护短且剪辑介入太晚；从零制片花积分生片前，强制走**三脑对抗否决闭环**：**编剧账本（开场钩子/状态变化/情绪弧线）→ 导演转视听（删冗余台词、定景别轴线与生成策略）→ 剪辑脑纸面粗剪挑刺（切点动机、声桥 J/L-cut、AI 头尾余量与呼吸停顿）**，三方独立过关后才进第 1 阶段出图生视频。
 
-| 维度 | `shots.json` 三合一结构化字段 | 代码自动校验项（`--triad-gate`） |
+| 维度 | `shots.json` 三合一结构化字段 | 代码自动校验项（默认启用，无需额外开关） |
 |---|---|---|
-| **编剧脑** `screenwriter` | `beat_change` / `state_after` / `delete_loss` / `emotion_level` / `dialogue` | 复用 `audit_storyboard_narrative` + 状态变化占比 `<50%`、情绪跨度太平、台词估算超镜长 `>115%` |
-| **导演脑** `director` | `scale` / `camera_angle` / `camera_axis` / `camera_move` / `scene_id` | 连续 `>=3` 镜同景别站桩、同场相邻同景别缺 30° 角度/运镜变化（跳切）、全片单一景别 |
-| **剪辑脑** `editor_paper_edit` | `duration` / `cut_motivation` / `entry_bridge` / `audio_bridge` / `handles_sec` | 纸面节奏单调（`CV<0.25`）、零切点动机设计、缺 `J/L-cut` 或 `<0.5s` 余量、长片零呼吸/静默拍 |
+| **编剧脑** `screenwriter` | `premise_contrast` / `beat_change` / `state_after` / `delete_loss` / `emotion_level` / `dialogue` | 复用 `audit_storyboard_narrative` + **立意反差自检**（缺 `premise_contrast` 或反转/反差节拍）+ 状态变化 `<50%`、情绪太平、台词超镜长 `>115%` |
+| **导演脑** `director` | `top_down_plan` / `angle_plate` / `scale` / `camera_angle` / `camera_axis` / `camera_move` / `scene_id` | 连续 `>=3` 镜同景别站桩、同场 `>=3` 镜锁死单机位且缺 `top_down_plan`/多角度空景破站桩、30° 跳切、全片单一景别 |
+| **剪辑脑** `editor_paper_edit` | `duration` / `cut_motivation` / `entry_bridge` / `audio_bridge` / `handles_sec` | 纸面节奏单调（`CV<0.25`）、零切点动机、缺 `J/L-cut`/`<0.5s` 余量、全长镜缺 `3–5s` 微距补镜与 Draft 探路/局部重拍分层（详见 [导演场记级提示词架构](director-prompt-architecture.md)） |
 
 ```powershell
 # 生视频前一次跑齐三脑成绩单，并可选导出纸面粗剪时间轴骨架（openedit.paper_edit.v1）

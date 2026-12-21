@@ -73,7 +73,10 @@ def check(root):
     assert abs(bu['max_source'] - (1.7 * 0.6 + 10.0 * 0.3 + 0.1 * 1.1)) < 1e-6, bu
     sh = speed_ramp.validate_speed_curve({'preset': 'slow_hit', 'at': 1.0, 'slow_speed': 0.25}, 2.0)
     assert abs(sh['max_source'] - 1.25) < 1e-9
-    checks.append('freeze / rush_stop / burst / slow_hit produce the expected source mapping and are monotonic')
+    hs = speed_ramp.validate_speed_curve({'preset': 'hitstop', 'at': 0.5, 'hold_sec': 0.125, 'resume_speed': 1.0}, 2.0)
+    assert abs(speed_ramp.source_offset(hs['keys'], 0.56) - 0.5) < 1e-6 and abs(hs['max_source'] - 1.875) < 1e-6, hs
+    expect_error({'preset': 'hitstop', 'at': 1.9, 'hold_sec': 0.2}, 2.0, 'at + hold_sec')
+    checks.append('freeze / rush_stop / burst / slow_hit / hitstop produce the expected source mapping and are monotonic')
 
     # 3) real bake, frame accurate with frame_blend=none
     src = root / '编号测试 源.mp4'

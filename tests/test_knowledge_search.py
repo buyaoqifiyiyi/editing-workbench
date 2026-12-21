@@ -500,6 +500,54 @@ class KnowledgeInterfaceTests(unittest.TestCase):
         hints = [h['anchor'] for r in hits for h in r.get('capability_hints', [])]
         self.assertIn('prompt-craft', hints, hits)
 
+    def test_theatrical_anime_and_default_wiring_rule_searchable(self):
+        hits_ta = api.search_knowledge('剧场版双极 空之境界 雾山五行 wushan_hitstop_impact', 5)['results']
+        self.assertIn('reference/styles/anime-mix', {r['guide'] for r in hits_ta}, hits_ta)
+        hits_knk = api.search_knowledge('knk_motivated_noir 单一动机光源 空之境界', 5)['results']
+        self.assertIn('reference/cinematography-lighting-filters', {r['guide'] for r in hits_knk}, hits_knk)
+        hits_rule = api.search_knowledge('默认生效 必经路口 开工行动卡 防学了不用', 5)['results']
+        self.assertIn('maintenance', {r['guide'] for r in hits_rule}, hits_rule)
+
+    def test_midjourney_guide_registered_lean_and_searchable(self):
+        self.assertIn('reference/midjourney', api.paths()['guides'])
+        mj_text = api.read_guide('reference/midjourney')
+        self.assertTrue(mj_text.strip())
+        self.assertLess(len(mj_text.encode('utf-8')), 6000)
+        for q in (
+            'Midjourney ego-browser Niji 艺术总监 灵魂初脸',
+            '--sref --oref --raw midjourney.com',
+            '现代高审美选角 V9 写实人像 审核',
+        ):
+            with self.subTest(query=q):
+                hits = api.search_knowledge(q, 5)['results']
+                self.assertIn('reference/midjourney', {r['guide'] for r in hits}, (q, hits))
+
+    def test_dual_skill_and_live_action_combat_rules_searchable(self):
+        for q, expected in (
+            ('双 Skill 光影 autoGenerate', {'production', 'planning'}),
+            ('真人动作戏 第三名拳手 1× 极速', {'reference/storyboard-blocking-camera'}),
+        ):
+            with self.subTest(query=q):
+                hits = api.search_knowledge(q, 5)['results']
+                self.assertTrue(expected.intersection(r['guide'] for r in hits), (q, hits))
+
+    def test_director_prompt_architecture_guide_and_search(self):
+        self.assertIn('reference/director-prompt-architecture', api.paths()['guides'])
+        txt = api.read_guide('reference/director-prompt-architecture')
+        self.assertTrue(txt.strip())
+        self.assertLess(len(txt.encode('utf-8')), 12000)
+        for q, expected in (
+            ('空间坐标系 道具账本 SPEAKER LOCK', {'reference/director-prompt-architecture'}),
+            ('俯视 多角度分镜 破站桩', {'reference/director-prompt-architecture', 'reference/storyboard-blocking-camera'}),
+            ('微距补镜 局部重拍 草稿短镜', {'reference/director-prompt-architecture', 'reference/libtv-canvas-workflows'}),
+            ('立意反差 反轮流摆姿势', {'reference/director-prompt-architecture', 'reference/screenwriting-craft'}),
+        ):
+            with self.subTest(query=q):
+                hits = api.search_knowledge(q, 5)['results']
+                self.assertTrue(expected.intersection(r['guide'] for r in hits), (q, hits))
+                hints = [h['anchor'] for r in hits for h in r.get('capability_hints', [])]
+                self.assertIn('prompt-craft', hints, (q, hits))
+
 
 class KnowledgeMcpTests(unittest.IsolatedAsyncioTestCase):
     async def test_mcp_retrieves_knowledge_and_explains_endpoints(self):

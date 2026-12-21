@@ -297,6 +297,63 @@ STYLE_PROFILES = {
             'strip_trailing_periods': False,
         },
     },
+    'theatrical_anime': {
+        'label': '剧场版双极动漫（空之境界 / 雾山五行双轨）',
+        'source_doc': 'styles/anime-mix.md',
+        'canvas': {'width': 1920, 'height': 1080, 'fps': 24.0},
+        'loudness_preset': 'streaming_aac',
+        'theme': 'cinema_clean',
+        'grading_preset': 'knk_motivated_noir',
+        'preferred_transitions': [
+            'Cross Dissolve', 'luma_shadow', 'luma_highlight',
+            'velocity_cut', 'flash_white', 'burn',
+        ],
+        'preferred_recipes': ['cinematic_bars', 'impact_punch', 'beat_flash'],
+        'forbidden_recipes': [
+            'kpi_bar_chart', 'candlestick_chart', 'kpi_counter_banner',
+            'milestone_progress', 'ui_flow_stage', 'reaction_circle_pip',
+            'filmstrip_reel', 'title_card', 'fancy_callout',
+        ],
+        'track_benchmarks': {
+            'quiet_drama': {
+                'asl_range_s': [6.0, 9.0],
+                'median_s': [2.5, 6.6],
+                'max_cpm': 12.0,
+                'min_dark_ratio': 0.42,
+                'min_dr_db': 30.0,
+                'j_cut_ms': [-425, -350],
+                'l_cut_ms': [288, 425],
+            },
+            'action_burst': {
+                'asl_range_s': [1.2, 2.2],
+                'median_s': [0.8, 1.5],
+                'cpm_range': [25.0, 35.0],
+                'min_cv': 1.1,
+                'hitstop_frames': [3, 5],
+                'vacuum_dip_ms': [300, 450],
+                'sub_bass_hz': [20, 80],
+            },
+            'four_beat_thresholds': {
+                'quiet_cpm_max': 12.0,
+                'choke_s': [1.0, 3.0],
+                'choke_db_drop': [-18.0, -10.0],
+                'burst_cpm': [28.0, 48.0],
+                'drop_quiet_s': 3.0,
+            },
+        },
+        'audit_policy': {
+            'require_aspect': 'horizontal',
+            'require_bipolar_contrast': True,
+            'min_climax_hold_s': 3.5,
+            'allow_light_ui_blowout': False,
+            'max_concurrent_text': 2,
+            'require_delayed_bgm_open': False,
+            'strip_trailing_periods': True,
+            'forbid_web_ui_chrome': True,
+            'forbid_caption_stroke_swallow': True,
+            'forbid_dialogue_cutoff': True,
+        },
+    },
 }
 
 
@@ -320,6 +377,46 @@ def get_profile(name):
     if not isinstance(name, str) or name not in STYLE_PROFILES:
         raise ValueError(f'Unknown style profile: {name!r}; choose from {", ".join(sorted(STYLE_PROFILES))}')
     return STYLE_PROFILES[name]
+
+
+def profile_action_card(profile_name):
+    """Return a compact, ready-to-use开工 action card for a style profile."""
+    cfg = get_profile(profile_name)
+    policy = cfg['audit_policy']
+    key_rules = []
+    if policy.get('require_aspect'):
+        key_rules.append(f"画幅锁定 {policy['require_aspect']}（{cfg['canvas']['width']}x{cfg['canvas']['height']}@{cfg['canvas']['fps']:g}fps）")
+    if policy.get('require_bipolar_contrast'):
+        key_rules.append('文武双轨分治：文戏 ASL 6–9s / 暗部 ≥42% / DR ≥30dB，武戏 ASL 1.2–2.2s / 25–35 刀/分 / CV ≥1.1')
+        key_rules.append('打击感走非破坏配方：speed_curve=hitstop + shader_fx=wushan_hitstop_impact + audio-master --impact-dip --sub-hit')
+        key_rules.append('近 85% 切点错位：J-cut 提前 350–425ms / L-cut 延后 288–425ms')
+    if policy.get('max_opening_cut_s'):
+        key_rules.append(f"首切 ≤{policy['max_opening_cut_s']}s")
+    if policy.get('require_9_16_safe_zone'):
+        key_rules.append('字幕避开 9:16 平台上下遮挡区（建议 y=-0.48）')
+    if policy.get('require_emotion_curve'):
+        key_rules.append('填写 plan.emotion_curve 且情绪谷底配 ≥0.8s 音乐静默')
+    if policy.get('min_hard_cut_ratio'):
+        key_rules.append(f"硬切占比 ≥{int(float(policy['min_hard_cut_ratio']) * 100)}%")
+    if policy.get('forbid_duplicate_sources'):
+        key_rules.append('主轨零重复源片')
+    if policy.get('forbid_web_ui_chrome'):
+        key_rules.append('禁 AI 网页 UI 卡片盒/仪表盘角标，用无框排版')
+    if policy.get('strip_trailing_periods'):
+        key_rules.append('字幕清句末中文句号')
+    if cfg.get('grading_preset'):
+        key_rules.append(f"默认调色预设 {cfg['grading_preset']}，响度母带 {cfg['loudness_preset']}")
+    return {
+        'profile': profile_name,
+        'label': cfg['label'],
+        'canvas': dict(cfg['canvas']),
+        'grading_preset': cfg['grading_preset'],
+        'loudness_preset': cfg['loudness_preset'],
+        'preferred_recipes': list(cfg['preferred_recipes']),
+        'forbidden_recipes': list(cfg['forbidden_recipes']),
+        'key_rules': key_rules,
+        'source_doc': cfg['source_doc'],
+    }
 
 
 def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual_qc=None, editorial_qc=None, duplicate_sources=None, connection_qc=None, plan_dir=None):
@@ -436,6 +533,76 @@ def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual
             msg = f'Profile {profile_name} expects contrast between burst cuts and breathing holds (max/min duration < 2.0x across {len(v1)} clips).'
             violations.append({'rule': 'flat_rhythm_contrast', 'min_s': round(min(durs), 3), 'max_s': round(max(durs), 3)})
             warnings.append(msg)
+
+    if v1:
+        any_action_durs = []
+        for c in v1:
+            dur_c = float(c.get('duration', 0.0))
+            if dur_c <= 0.0:
+                continue
+            ed = c.get('editorial')
+            t_mode = str(ed.get('track_mode') or '').strip().lower() if isinstance(ed, dict) else ''
+            if t_mode in ('action', 'action_burst'):
+                any_action_durs.append(dur_c)
+        if any_action_durs and max(any_action_durs) > 4.5:
+            max_a = max(any_action_durs)
+            msg = (
+                f'Profile {profile_name} detected uncut action_burst clip ({max_a:.2f}s > 4.5s); '
+                'cut fight sequences into 0.6–2.2s action beats instead of pasting uncut long takes.'
+            )
+            violations.append({'rule': 'action_burst_under_cut', 'max_clip_s': round(max_a, 3), 'ceil_s': 4.5})
+            warnings.append(msg)
+
+    if policy.get('require_bipolar_contrast') and v1:
+        quiet_durs = []
+        action_durs = []
+        for c in v1:
+            dur_c = float(c.get('duration', 0.0))
+            if dur_c <= 0.0:
+                continue
+            ed = c.get('editorial')
+            t_mode = str(ed.get('track_mode') or '').strip().lower() if isinstance(ed, dict) else ''
+            if t_mode in ('quiet', 'quiet_drama'):
+                quiet_durs.append(dur_c)
+            elif t_mode in ('action', 'action_burst'):
+                action_durs.append(dur_c)
+        if quiet_durs:
+            q_asl = sum(quiet_durs) / len(quiet_durs)
+            if q_asl < 4.5:
+                msg = f'Profile {profile_name} quiet_drama track ASL {q_asl:.2f}s is too frantic (target 6.0–9.0s, floor >=4.5s).'
+                violations.append({'rule': 'quiet_track_too_fast', 'asl': round(q_asl, 3), 'min_asl': 4.5})
+                warnings.append(msg)
+        if action_durs:
+            a_asl = sum(action_durs) / len(action_durs)
+            if a_asl > 2.6:
+                msg = f'Profile {profile_name} action_burst track ASL {a_asl:.2f}s is too sluggish (target 1.2–2.2s, ceil <=2.6s).'
+                violations.append({'rule': 'action_track_too_slow', 'asl': round(a_asl, 3), 'max_asl': 2.6})
+                warnings.append(msg)
+        if len(v1) >= 6 and not (quiet_durs and action_durs):
+            durs = [float(c.get('duration', 0.0)) for c in v1 if float(c.get('duration', 0.0)) > 0.0]
+            if durs:
+                mean_d = sum(durs) / len(durs)
+                std_d = (sum((d - mean_d) ** 2 for d in durs) / len(durs)) ** 0.5
+                cv = std_d / max(mean_d, 1e-6)
+                if cv < 1.10:
+                    msg = (
+                        f'Profile {profile_name} detected flat rhythm (CV={cv:.2f} < 1.10 across {len(durs)} clips); '
+                        'separate quiet_drama (6–9s) and action_burst (1.2–2.2s) beats.'
+                    )
+                    violations.append({'rule': 'flat_bipolar_rhythm', 'cv': round(cv, 3), 'min_cv': 1.1})
+                    warnings.append(msg)
+        scope = (visual_qc or {}).get('scope_summary') if isinstance(visual_qc, dict) else None
+        if scope and scope.get('median_p50') is not None:
+            all_durs = [float(c.get('duration', 0.0)) for c in v1 if float(c.get('duration', 0.0)) > 0.0]
+            avg_all = (sum(all_durs) / len(all_durs)) if all_durs else 0.0
+            is_quiet_dominant = (len(quiet_durs) >= len(action_durs) and len(quiet_durs) > 0) or avg_all >= 5.0
+            if is_quiet_dominant and float(scope['median_p50']) > 155.0:
+                msg = (
+                    f'Profile {profile_name} quiet drama appears overly bright (median_p50={scope["median_p50"]:.1f} > 155); '
+                    'maintain motivated dark shadow mass (target Y<38 >= 42%).'
+                )
+                violations.append({'rule': 'washed_out_quiet_drama', 'median_p50': round(float(scope['median_p50']), 1), 'max_p50': 155.0})
+                warnings.append(msg)
 
     if policy.get('strip_trailing_periods') and caption_qc and int(caption_qc.get('trailing_period_count') or 0) > 0:
         msg = f'Profile {profile_name} recommends stripping trailing Chinese full-stop periods (found {caption_qc["trailing_period_count"]}).'
@@ -695,6 +862,7 @@ def scaffold_plan(profile_name, clips, out_path, *, audio=None, clip_duration=2.
     plan = {
         'schema_version': 2,
         'name': name or f'{profile_name}_starter',
+        'style_profile': profile_name,
         'canvas': dict(cfg['canvas']),
         'layer_order': layers,
         'clips': plan_clips,
@@ -719,6 +887,7 @@ def scaffold_plan(profile_name, clips, out_path, *, audio=None, clip_duration=2.
         'clip_count': len(norm_plan['clips']),
         'duration': round(cursor, 4),
         'plan': str(out_p),
+        'action_card': profile_action_card(profile_name),
         'warnings': warnings,
     }
 

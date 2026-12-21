@@ -72,6 +72,8 @@ interface AppState {
   };
   confirmDeleteProj: string | null;
   lightboxNodeId: string | null;
+  theaterNodeId: string | null;
+  theaterStartTime: number;
   zoom: number;
   panX: number;
   panY: number;
@@ -79,6 +81,7 @@ interface AppState {
   canvasSig: string;
   toast: string;
   newProjTitle: string;
+  bootError: string;
 }
 
 const state: AppState = {
@@ -104,6 +107,8 @@ const state: AppState = {
   },
   confirmDeleteProj: null,
   lightboxNodeId: null,
+  theaterNodeId: null,
+  theaterStartTime: 0,
   zoom: 1,
   panX: 36,
   panY: 36,
@@ -111,6 +116,7 @@ const state: AppState = {
   canvasSig: '',
   toast: '',
   newProjTitle: '',
+  bootError: '',
 };
 
 let toastTimer: number | null = null;
@@ -118,6 +124,85 @@ let pollTimer: number | null = null;
 let isDragging = false;
 let isPanning = false;
 let needsAutoFit = true;
+let canvasLoadSeq = 0;
+let isSwitchingProject = false;
+let switchSeq = 0;
+
+const MAX_CONCURRENT_VIDEO_LOADS = 2;
+let videoQueueGen = 0;
+let activeVideoLoads = 0;
+const pendingVideoLoads: Array<{ video: HTMLVideoElement; src: string; gen: number }> = [];
+
+function resetVideoLoadQueue() {
+  videoQueueGen += 1;
+  pendingVideoLoads.length = 0;
+  activeVideoLoads = 0;
+}
+
+function attachVideoSrcNow(video: HTMLVideoElement, src: string, onDone?: () => void) {
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    window.clearTimeout(timer);
+    video.removeEventListener('loadedmetadata', finish);
+    video.removeEventListener('loadeddata', finish);
+    video.removeEventListener('error', finish);
+    onDone?.();
+  };
+  if (video.getAttribute('src') === src) {
+    onDone?.();
+    return;
+  }
+  const timer = window.setTimeout(finish, 1500);
+  video.addEventListener('loadedmetadata', finish, { once: true });
+  video.addEventListener('loadeddata', finish, { once: true });
+  video.addEventListener('error', finish, { once: true });
+  video.src = src;
+}
+
+function pumpVideoLoadQueue() {
+  while (activeVideoLoads < MAX_CONCURRENT_VIDEO_LOADS && pendingVideoLoads.length > 0) {
+    const item = pendingVideoLoads.shift()!;
+    if (item.gen !== videoQueueGen || !item.video.isConnected) continue;
+    if (item.video.getAttribute('src') === item.src) continue;
+    activeVideoLoads += 1;
+    const itemGen = item.gen;
+    attachVideoSrcNow(item.video, item.src, () => {
+      if (itemGen !== videoQueueGen) return;
+      activeVideoLoads = Math.max(0, activeVideoLoads - 1);
+      pumpVideoLoadQueue();
+    });
+  }
+}
+
+function enqueueVideoLoad(video: HTMLVideoElement, src: string) {
+  const triggerNow = () => {
+    if (video.getAttribute('src') === src) return;
+    attachVideoSrcNow(video, src);
+  };
+  video.addEventListener('pointerdown', triggerNow, { once: true });
+  video.addEventListener('play', triggerNow, { once: true });
+  pendingVideoLoads.push({ video, src, gen: videoQueueGen });
+  if (video.isConnected) {
+    pumpVideoLoadQueue();
+  }
+}
+
+function pauseAllStageVideos() {
+  resetVideoLoadQueue();
+  const videos = document.querySelectorAll('video');
+  for (const node of videos) {
+    const v = node as HTMLVideoElement;
+    try {
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
+    } catch {
+      // ignore teardown errors
+    }
+  }
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -387,10 +472,14 @@ function buildNodeCard(node: CanvasNode, projectId: string): HTMLElement {
         controls: true,
         preload: 'metadata',
         playsinline: true,
-        src: srcUrl,
-      });
+      }) as HTMLVideoElement;
       video.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      video.addEventListener('dblclick', (ev) => {
+        ev.stopPropagation();
+        openTheater(node.id);
+      });
       box.append(video);
+      enqueueVideoLoad(video, srcUrl);
     } else if (srcUrl || (node.kind !== 'video' && take?.local_path && take.exists !== false && activeTransport?.readMediaFallback)) {
       const img = el('img', {
         ...(srcUrl ? { src: srcUrl } : {}),
@@ -446,6 +535,16 @@ function buildNodeCard(node: CanvasNode, projectId: string): HTMLElement {
   const right = el('div', { className: 'foot-right' });
   if (node.kind === 'video' && srcUrl) {
     right.append(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'ver-pill',
+          title: '影院全屏播放',
+          onclick: () => openTheater(node.id),
+        },
+        '全屏',
+      ),
       el(
         'button',
         {
@@ -518,7 +617,22 @@ async function switchTake(node: CanvasNode, takeIndex: number) {
   }
 }
 
+function pauseCardVideo(nodeId: string): number {
+  const cards = document.querySelectorAll('.card');
+  for (const card of cards) {
+    if (card.getAttribute('data-node-id') !== nodeId) continue;
+    const v = card.querySelector('video') as HTMLVideoElement | null;
+    if (v) {
+      const t = Number.isFinite(v.currentTime) ? v.currentTime : 0;
+      v.pause();
+      return t;
+    }
+  }
+  return 0;
+}
+
 function openLightbox(nodeId: string) {
+  pauseCardVideo(nodeId);
   state.lightboxNodeId = nodeId;
   renderOverlayOnly();
 }
@@ -526,6 +640,32 @@ function openLightbox(nodeId: string) {
 function closeLightbox() {
   state.lightboxNodeId = null;
   renderOverlayOnly();
+}
+
+function openTheater(nodeId: string, startTime?: number) {
+  const cardTime = pauseCardVideo(nodeId);
+  state.theaterStartTime = typeof startTime === 'number' && Number.isFinite(startTime) && startTime > 0
+    ? startTime
+    : cardTime;
+  state.lightboxNodeId = null;
+  state.theaterNodeId = nodeId;
+  renderOverlayOnly();
+}
+
+function closeTheater() {
+  state.theaterNodeId = null;
+  state.theaterStartTime = 0;
+  renderOverlayOnly();
+}
+
+async function handleOpenExternal(projectId: string, localPath: string) {
+  if (!activeTransport.openMediaExternal) return;
+  const res = await activeTransport.openMediaExternal(projectId, localPath);
+  if (res.error || res.status === 'failed') {
+    showToast(`唤起播放器失败：${res.error || '未知错误'}`, 3200);
+    return;
+  }
+  showToast('已用系统播放器打开', 2000);
 }
 
 function buildTopbar(): HTMLElement {
@@ -701,10 +841,18 @@ function buildViewport(): HTMLElement {
       stage.append(buildNodeCard(node, state.activeProjectId));
     }
   } else {
-    const title = state.activeProjectId ? '当前画布为空' : '还没有画布项目';
-    const desc = state.activeProjectId
-      ? '直接告诉 Agent 你想生成的角色图或镜头，结果会通过你配好的 API（或 MJ/Flow 网页）自动推到这张画布。'
-      : '在左侧输入片名新建项目，每个项目独立保存互不干扰。';
+    const title = isSwitchingProject
+      ? '正在切换项目...'
+      : (state.bootError
+        ? '画布加载失败'
+        : (state.activeProjectId ? '当前画布为空' : '还没有画布项目'));
+    const desc = isSwitchingProject
+      ? '正在读取该项目的节点与素材...'
+      : (state.bootError
+        ? `${state.bootError}（点击右上角「刷新」重试）`
+        : (state.activeProjectId
+          ? '直接告诉 Agent 你想生成的角色图或镜头，结果会通过你配好的 API（或 MJ/Flow 网页）自动推到这张画布。'
+          : '在左侧输入片名新建项目，每个项目独立保存互不干扰。'));
     vp.append(
       el(
         'div',
@@ -1009,13 +1157,53 @@ function buildLightbox(): HTMLElement | null {
   const srcUrl = mediaUrl(state.activeProjectId, take);
 
   const media = el('div', { className: 'modal-media' });
+  let lightboxVideo: HTMLVideoElement | null = null;
   if (node.kind === 'video' && srcUrl) {
-    media.append(el('video', { controls: true, autoplay: false, preload: 'metadata', src: srcUrl }));
+    lightboxVideo = el('video', { controls: true, autoplay: false, preload: 'metadata', playsinline: true, src: srcUrl }) as HTMLVideoElement;
+    media.append(lightboxVideo);
   } else if (node.kind !== 'prompt' && (srcUrl || (take?.local_path && take.exists !== false && activeTransport?.readMediaFallback))) {
     const img = el('img', { ...(srcUrl ? { src: srcUrl } : {}), alt: node.title || node.id }) as HTMLImageElement;
     attachImgFallback(img, state.activeProjectId, take);
     media.append(img);
   }
+
+  const headActions = el('div', { className: 'modal-head-actions' });
+  if (node.kind === 'video' && srcUrl) {
+    headActions.append(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn xs primary',
+          onclick: () => {
+            const t = lightboxVideo && Number.isFinite(lightboxVideo.currentTime) ? lightboxVideo.currentTime : 0;
+            lightboxVideo?.pause();
+            openTheater(node.id, t);
+          },
+        },
+        '影院全屏',
+      ),
+    );
+  }
+  if (take?.local_path && take.exists !== false && activeTransport.openMediaExternal) {
+    const pid = state.activeProjectId;
+    const lp = take.local_path;
+    headActions.append(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn xs',
+          onclick: () => {
+            lightboxVideo?.pause();
+            void handleOpenExternal(pid, lp);
+          },
+        },
+        '系统播放器',
+      ),
+    );
+  }
+  headActions.append(el('button', { type: 'button', className: 'btn xs ghost', onclick: () => closeLightbox() }, '关闭'));
 
   const meta = el('div', { className: 'meta-row' });
   if (take?.source || node.source) meta.append(el('span', { className: 'badge' }, take?.source || node.source));
@@ -1040,7 +1228,7 @@ function buildLightbox(): HTMLElement | null {
         'div',
         { className: 'modal-head' },
         el('strong', null, node.title || node.id),
-        el('button', { type: 'button', className: 'btn xs ghost', onclick: () => closeLightbox() }, '关闭'),
+        headActions,
       ),
       media.childNodes.length > 0 ? media : null,
       el(
@@ -1054,6 +1242,102 @@ function buildLightbox(): HTMLElement | null {
   return modal;
 }
 
+function buildTheater(): HTMLElement | null {
+  if (!state.theaterNodeId || !state.canvas || !state.activeProjectId) return null;
+  const node = state.canvas.nodes.find((n) => n.id === state.theaterNodeId);
+  if (!node || node.kind !== 'video') return null;
+  const take = activeTake(node);
+  const srcUrl = mediaUrl(state.activeProjectId, take);
+  if (!srcUrl) return null;
+
+  const video = el('video', {
+    controls: true,
+    autoplay: true,
+    playsinline: true,
+    src: srcUrl,
+  }) as HTMLVideoElement;
+  const resumeAt = state.theaterStartTime;
+  if (resumeAt > 0) {
+    video.addEventListener('loadedmetadata', () => {
+      try {
+        video.currentTime = Math.min(resumeAt, Math.max(0, (video.duration || resumeAt) - 0.1));
+      } catch {
+        // ignore seek before ready
+      }
+    }, { once: true });
+  }
+
+  const actions = el('div', { className: 'theater-actions' });
+  if (typeof document.fullscreenEnabled === 'boolean' && document.fullscreenEnabled) {
+    actions.append(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn xs',
+          onclick: () => {
+            void video.requestFullscreen?.().catch(() => {
+              showToast('当前面板不支持原生全屏，可点「系统播放器」', 2800);
+            });
+          },
+        },
+        '原生全屏',
+      ),
+    );
+  }
+  if (take?.local_path && take.exists !== false && activeTransport.openMediaExternal) {
+    const pid = state.activeProjectId;
+    const lp = take.local_path;
+    actions.append(
+      el(
+        'button',
+        {
+          type: 'button',
+          className: 'btn xs',
+          onclick: () => {
+            video.pause();
+            void handleOpenExternal(pid, lp);
+          },
+        },
+        '系统播放器',
+      ),
+    );
+  }
+  actions.append(
+    el(
+      'button',
+      {
+        type: 'button',
+        className: 'btn xs primary',
+        onclick: () => closeTheater(),
+      },
+      '退出 (Esc)',
+    ),
+  );
+
+  const stage = el('div', { className: 'theater-stage' }, video);
+  const overlay = el(
+    'div',
+    {
+      className: 'theater-overlay',
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': node.title || node.id,
+      onclick: (e: Event) => {
+        if (e.target === overlay || e.target === stage) closeTheater();
+      },
+    },
+    el(
+      'div',
+      { className: 'theater-bar' },
+      el('strong', { className: 'theater-title', title: node.title || node.id }, node.title || node.id),
+      actions,
+    ),
+    stage,
+  );
+  return overlay;
+}
+
 function renderOverlayOnly() {
   const host = document.getElementById('overlay-root');
   if (!host) return;
@@ -1061,6 +1345,8 @@ function renderOverlayOnly() {
   host.append(buildProviderDrawer());
   const lb = buildLightbox();
   if (lb) host.append(lb);
+  const theater = buildTheater();
+  if (theater) host.append(theater);
 }
 
 function renderToastOnly() {
@@ -1073,6 +1359,7 @@ function renderToastOnly() {
 function renderAll() {
   const app = document.getElementById('app');
   if (!app) return;
+  resetVideoLoadQueue();
   const focusedNew = document.activeElement?.getAttribute('aria-label') === '新项目名称';
   app.replaceChildren(
     el(
@@ -1083,6 +1370,7 @@ function renderAll() {
     ),
     el('div', { id: 'overlay-root' }),
   );
+  pumpVideoLoadQueue();
   renderOverlayOnly();
   renderToastOnly();
   if (focusedNew) {
@@ -1102,6 +1390,8 @@ async function handleCreateProject(title: string) {
     showToast(`创建失败：${res.error || '未知错误'}`);
     return;
   }
+  switchSeq += 1;
+  isSwitchingProject = false;
   state.newProjTitle = '';
   state.activeProjectId = res.project.id;
   state.canvas = res.canvas || null;
@@ -1119,6 +1409,8 @@ async function handleDeleteProject(projectId: string) {
     showToast(`移除失败：${res.error}`);
     return;
   }
+  switchSeq += 1;
+  isSwitchingProject = false;
   if (state.activeProjectId === projectId) {
     state.activeProjectId = res.active_project_id || null;
     state.canvas = null;
@@ -1129,16 +1421,44 @@ async function handleDeleteProject(projectId: string) {
 }
 
 async function selectProject(projectId: string) {
-  if (state.activeProjectId === projectId && state.canvas) return;
+  if (state.activeProjectId === projectId && state.canvas?.project_id === projectId && !isSwitchingProject) return;
+  const mySwitch = ++switchSeq;
+  pauseAllStageVideos();
+  isSwitchingProject = true;
   state.activeProjectId = projectId;
+  state.canvas = null;
+  state.canvasSig = '';
+  state.projectsSig = computeProjectsSig(state.projects, projectId);
+  state.bootError = '';
+  state.confirmDeleteProj = null;
+  state.lightboxNodeId = null;
+  state.theaterNodeId = null;
   needsAutoFit = true;
-  await loadCanvas(projectId, true);
+  saveBootCache();
   renderAll();
+  try {
+    const ok = await loadCanvas(projectId, true);
+    if (!ok && mySwitch === switchSeq && state.activeProjectId === projectId && state.bootError) {
+      showToast(`切换项目失败：${state.bootError}`, 3200);
+    }
+  } finally {
+    if (mySwitch === switchSeq) {
+      isSwitchingProject = false;
+      renderAll();
+    }
+  }
 }
 
 async function loadProjects(): Promise<boolean> {
   const res = await activeTransport.getProjects();
-  if (res.error || !Array.isArray(res.projects)) return false;
+  if (res.aborted) return false;
+  if (res.error || !Array.isArray(res.projects)) {
+    const msg = res.error || '项目列表响应异常';
+    const changed = state.bootError !== msg;
+    state.bootError = msg;
+    return changed;
+  }
+  state.bootError = '';
   const nextActive = state.activeProjectId && res.projects.some((p) => p.id === state.activeProjectId)
     ? state.activeProjectId
     : (res.active_project_id || res.projects[0]?.id || null);
@@ -1151,8 +1471,17 @@ async function loadProjects(): Promise<boolean> {
 }
 
 async function loadCanvas(projectId: string, force = false): Promise<boolean> {
+  const seq = ++canvasLoadSeq;
   const res = await activeTransport.getCanvas(projectId);
-  if (res.error || !res.canvas) return false;
+  if (res.aborted) return false;
+  if (seq !== canvasLoadSeq || projectId !== state.activeProjectId) return false;
+  if (res.error || !res.canvas) {
+    if (force) {
+      state.bootError = res.error || '画布加载失败';
+    }
+    return false;
+  }
+  state.bootError = '';
   const sig = computeCanvasSig(res.canvas);
   if (!force && sig === state.canvasSig) return false;
   state.canvas = res.canvas;
@@ -1275,27 +1604,37 @@ async function handleSaveUploader(mode: string, url: string) {
 }
 
 async function refreshAll(force = false) {
-  const projChanged = await loadProjects();
-  let canvasChanged = false;
-  if (state.activeProjectId) {
-    canvasChanged = await loadCanvas(state.activeProjectId, force);
-  }
-  if (force || !state.providers.length) {
-    await loadProviders();
-  }
-  if (force || projChanged || canvasChanged) {
-    renderAll();
+  const mySwitch = force ? ++switchSeq : switchSeq;
+  try {
+    const projChanged = await loadProjects();
+    let canvasChanged = false;
+    if (state.activeProjectId) {
+      canvasChanged = await loadCanvas(state.activeProjectId, force);
+    }
+    if (force || !state.providers.length) {
+      await loadProviders();
+    }
+    if (!force && (projChanged || canvasChanged)) {
+      renderAll();
+    }
+  } finally {
+    if (force && mySwitch === switchSeq) {
+      isSwitchingProject = false;
+      renderAll();
+    }
   }
 }
 
 function schedulePoll() {
   if (pollTimer !== null) window.clearTimeout(pollTimer);
   pollTimer = window.setTimeout(async () => {
-    if (!isDragging && !isPanning && !state.drawerOpen && !state.lightboxNodeId && !document.hidden) {
+    if (!isDragging && !isPanning && !isSwitchingProject && !state.drawerOpen && !state.lightboxNodeId && !state.theaterNodeId && !document.hidden) {
       const projChanged = await loadProjects();
-      const canvasChanged = state.activeProjectId ? await loadCanvas(state.activeProjectId, false) : false;
-      if (projChanged || canvasChanged) {
-        renderAll();
+      if (!isDragging && !isPanning && !isSwitchingProject && !state.drawerOpen && !state.lightboxNodeId && !state.theaterNodeId && !document.hidden) {
+        const canvasChanged = state.activeProjectId ? await loadCanvas(state.activeProjectId, false) : false;
+        if (!isSwitchingProject && (projChanged || canvasChanged)) {
+          renderAll();
+        }
       }
     }
     schedulePoll();
@@ -1304,7 +1643,8 @@ function schedulePoll() {
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    if (state.lightboxNodeId) closeLightbox();
+    if (state.theaterNodeId) closeTheater();
+    else if (state.lightboxNodeId) closeLightbox();
     else if (state.drawerOpen) {
       state.drawerOpen = false;
       renderOverlayOnly();
@@ -1446,13 +1786,20 @@ export function mountCanvasApp(transport: CanvasTransport) {
     }
   } else {
     void (async () => {
-      await Promise.all([loadProjects(), loadProviders()]);
-      if (state.activeProjectId) {
-        await loadCanvas(state.activeProjectId, true);
+      try {
+        await Promise.all([loadProjects(), loadProviders()]);
+        if (state.activeProjectId) {
+          await loadCanvas(state.activeProjectId, true);
+        }
+        saveBootCache();
+        renderAll();
+      } catch (err) {
+        state.bootError = err instanceof Error ? err.message : String(err);
+        renderAll();
+        showToast(`加载画布失败：${state.bootError}`, 4000);
+      } finally {
+        ensurePoll();
       }
-      saveBootCache();
-      renderAll();
-      ensurePoll();
     })();
   }
 }

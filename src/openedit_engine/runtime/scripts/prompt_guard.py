@@ -14,6 +14,7 @@ GENRE_TO_WORKFLOW_MODE = {
     'corporate_promo': 'hybrid_precision',
     'short_drama': 'continuity_first',
     'ai_comic_drama': 'continuity_first',
+    'theatrical_anime': 'continuity_first',
     'ecommerce_ugc': 'performance_driven',
     'explainer_mv_trailer': 'performance_driven',
 }
@@ -893,7 +894,7 @@ def _is_valid_pos_num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and float(v) > 0
 
 
-def audit_triad_storyboard(shots, *, genre=None, workflow_mode=None, viral_gate=False):
+def audit_triad_storyboard(shots, *, genre=None, workflow_mode=None, viral_gate=False, board_meta=None):
     """Run pre-shoot Screenwriter + Director + Editor (paper-edit) triad audit on storyboard shots."""
     shot_list = [s for s in (shots or []) if isinstance(s, dict)]
     if not shot_list:
@@ -914,6 +915,8 @@ def audit_triad_storyboard(shots, *, genre=None, workflow_mode=None, viral_gate=
                 'distinct_scales': 0,
                 'connected_cuts': 0,
                 'total_cuts': 0,
+                'has_premise_contrast': False,
+                'short_insert_shots': 0,
             },
         }
 
@@ -968,6 +971,29 @@ def audit_triad_storyboard(shots, *, genre=None, workflow_mode=None, viral_gate=
                 f'[Screenwriter] Flat emotion-curve warning: emotion_level span is only {span_ev:.2f} '
                 f'across {len(emotion_vals)} shots; add tension/valley contrast before shooting.'
             )
+
+    meta = board_meta if isinstance(board_meta, dict) else {}
+    has_premise_contrast = (
+        any(bool(str(meta.get(k) or '').strip()) for k in ('premise_contrast', 'hook_irony', 'creative_twist', 'logline_contrast'))
+        or any(bool(str(s.get(k) or '').strip()) for s in shot_list for k in ('contrast_hook', 'twist', 'irony', 'reversal'))
+        or any(
+            _PREMISE_CONTRAST_RE.search(
+                f"{s.get('act', '')} {s.get('narrative_beat', '')} {s.get('beat_change', '')} {s.get('title', '')} {s.get('prompt', '')}"
+            )
+            for s in shot_list
+        )
+    )
+    norm_genre_triad = str(genre or '').strip().lower()
+    if (
+        len(shot_list) >= 4
+        and norm_genre_triad in ('', 'short_drama', 'ai_comic_drama', 'theatrical_anime', 'explainer_mv_trailer', 'corporate_promo')
+        and not has_premise_contrast
+    ):
+        sw_warnings.append(
+            '[Screenwriter] Premise-contrast warning: storyboard shows no declared premise_contrast / hook_irony '
+            'or visible reversal/contrast beat across >=4 shots; verify the story has an unexpected contrast or '
+            'emotional hook rather than a flat textbook sequence.'
+        )
 
     # --- 2. Director Brain ---
     dir_warnings = []
@@ -1029,6 +1055,39 @@ def audit_triad_storyboard(shots, *, genre=None, workflow_mode=None, viral_gate=
             f'[Director] Visual-variety warning: all {len(non_none_scales)} labeled shots stay on one scale '
             f'("{non_none_scales[0]}"); diversify framing before generating video.'
         )
+
+    # Top-down / multi-angle blocking breakout check per scene
+    meta_has_multiview = bool(meta.get('top_down_plan') or meta.get('multi_angle_plates'))
+    scene_groups = {}
+    for s in shot_list:
+        if s.get('montage'):
+            continue
+        sc_id = str(s.get('scene_id') or '').strip()
+        if sc_id:
+            scene_groups.setdefault(sc_id, []).append(s)
+    for sc_id, sc_shots in scene_groups.items():
+        if len(sc_shots) < 3:
+            continue
+        sc_has_multiview = meta_has_multiview or any(
+            bool(s.get(k)) for s in sc_shots for k in ('top_down_plan', 'angle_plate', 'multi_angle_grid')
+        )
+        distinct_angles = {
+            str(s.get('camera_angle') or s.get('camera_axis') or '').strip().lower()
+            for s in sc_shots
+            if str(s.get('camera_angle') or s.get('camera_axis') or '').strip()
+        }
+        distinct_env_refs = set()
+        for s in sc_shots:
+            for r in (s.get('refs') or []):
+                rp, _ = _parse_ref_entry(r)
+                if rp and re.search(r'(?:^|[\\/])(?:env|scene)_', rp, re.IGNORECASE):
+                    distinct_env_refs.add(rp.lower())
+        if not sc_has_multiview and len(distinct_angles) <= 1 and len(distinct_env_refs) <= 1:
+            dir_warnings.append(
+                f'[Director] Single-angle blocking lock warning (scene "{sc_id}", {len(sc_shots)} shots): '
+                '>=3 same-scene shots share <=1 camera angle/empty plate without top_down_plan or multi-angle '
+                'breakdown; prepare a top-down layout + 3x3/multi-angle plates (2–3 env angles) to break stationary tripod staging.'
+            )
 
     # --- 3. Editor Paper-Edit Brain ---
     ed_warnings = []
@@ -1110,6 +1169,27 @@ def audit_triad_storyboard(shots, *, genre=None, workflow_mode=None, viral_gate=
             'are <2.5s with no silence/hold beat reserved; plant at least one emotional valley or pause.'
         )
 
+    if str(genre or '').strip().lower() == 'theatrical_anime':
+        if len(timed_durs) >= 5 and paper_cv is not None and paper_cv < 1.10:
+            ed_warnings.append(
+                f'[Editor] Theatrical anime bipolar rhythm warning: planned CV={paper_cv:.2f} (<1.10); '
+                'contrast quiet_drama holds (6–9s) against action_burst cuts (1.2–2.2s).'
+            )
+        if len(shot_list) >= 4 and not has_audio_bridge:
+            ed_warnings.append(
+                '[Editor] Theatrical J/L-cut advisory: declare audio_bridge (j_cut -350~-425ms / l_cut +288~+425ms) '
+                'on dramatic scene cuts (~85% of theatrical anime cuts stagger sound and picture).'
+            )
+
+    short_insert_shots = sum(1 for d in timed_durs if d <= 5.0)
+    if len(timed_durs) >= 4 and all(d >= 8.0 for d in timed_durs) and multi_cnt < (len(shot_list) / 2.0):
+        ed_warnings.append(
+            f'[Editor] Missing short/micro-insert beats warning: all {len(timed_durs)} timed shots are >=8.0s '
+            'with zero 3–5s micro-insert/detail bridge shots (and <50% multi-shot timestamps); mix 3–5s '
+            'close-up/frame-extracted micro-inserts + Draft-first probes & targeted single-shot reshoots instead '
+            'of betting everything on monolithic long takes.'
+        )
+
     all_warnings = sw_warnings + dir_warnings + ed_warnings
     return {
         'status': 'attention' if all_warnings else 'passed',
@@ -1127,6 +1207,8 @@ def audit_triad_storyboard(shots, *, genre=None, workflow_mode=None, viral_gate=
             'distinct_scales': distinct_scales,
             'connected_cuts': connected_cuts,
             'total_cuts': total_cuts,
+            'has_premise_contrast': has_premise_contrast,
+            'short_insert_shots': short_insert_shots,
         },
     }
 
@@ -1531,6 +1613,27 @@ def lint_physics_and_model_rules(
             elif not (3.0 <= dur <= 45.0):
                 warnings.append(f'Kling duration warning: duration={duration} should be within 3–45 seconds.')
 
+    if norm_model in ('midjourney', 'mj', 'niji', 'niji6', 'niji7', 'niji8'):
+        stripped_mj = re.sub(r'--no\s+[^-][^-\n]*?(?=\s--|$)', '', text, flags=re.IGNORECASE)
+        if (
+            re.search(
+                r'(?:严禁|禁止|绝不|绝无|别画|勿画|不要|\bwithout\b|\bavoid\b|\bnever\b|\bdo\s+not\b|\bno\s+(?:text|watermark|subtitles?|people|crowd|border|frame|blur|cgi|3d)\b)',
+                stripped_mj,
+                re.IGNORECASE,
+            )
+            or _INLINE_NOT_BAN_RE.search(stripped_mj)
+            or _NEG_BLOCK_LEAK_RE.search(stripped_mj)
+        ):
+            warnings.append(
+                'Midjourney negative-clause warning: avoid prose negative words (without/avoid/不要/严禁) '
+                'inside the main prompt; move exclusions into --no <item>.'
+            )
+        if len(re.findall(r'[\u4e00-\u9fff]', text)) > 120:
+            warnings.append(
+                'Midjourney prompt-language/length warning: long Chinese narrative paragraphs dilute '
+                'Midjourney token weights; condense into front-loaded English visual phrases + --ar/--raw/--sref/--oref flags.'
+            )
+
     if (str(aspect or '').strip() == '21:9' and (is_video or norm_model)
             and _HANDHELD_CLOSEUP_RE.search(text) and _HANDHELD_PROP_RE.search(text)
             and not _HEADROOM_GUARD_RE.search(text)):
@@ -1580,6 +1683,245 @@ def score_video_prompt_richness(prompt, *, medium=None):
     }
 
 
+_COMBAT_CUE_RE = re.compile(
+    r'(打斗|对打|搏杀|格斗|过招|缠斗|劈砍|扫堂|对砍|武打|动作戏|夺刀|拳脚|'
+    r'\bmartial arts\b|\bsword fight\b|\bcombat\b|\bfight scene\b|\bbrawl\b)',
+    re.IGNORECASE,
+)
+_ACTION_SPEED_ANCHOR_RE = re.compile(
+    r'(1\s*[x×]|原速|极速|真实速率|real-?time|刻意升格|艺术慢动作|intentional slow)',
+    re.IGNORECASE,
+)
+_SLOWMO_TRIGGER_RE = re.compile(
+    r'(爆散|飞溅|碎屑|水雾|火星四溅|慢动作|慢放|升格|slow[\s-]?motion|bullet[\s-]?time)',
+    re.IGNORECASE,
+)
+_MULTI_ZONE_TRAVEL_RE = re.compile(
+    r'(柜台|茶架|窄道|双柱|走廊|楼梯|后堂|门廊|战区|跨区|穿行|撞进|一路逼入|'
+    r'\bhallway\b|\bcorridor\b|\bcounter\b|across the room|multi-zone)',
+    re.IGNORECASE,
+)
+_KINETIC_CAMERA_RE = re.compile(
+    r'(手持|贴身|贴背|过肩|前景遮挡|过柱|低角广角|急甩|震镜|第三名拳手|'
+    r'\bhandheld\b|over-the-shoulder|foreground wipe|whip[\s-]?pan|camera shake|tight tracking)',
+    re.IGNORECASE,
+)
+_COMBAT_SEG_RE = re.compile(
+    r'(?:\[\d{1,2}:\d{2}|(?:^|[。\n；;])\s*\d+(?:\.\d+)?\s*[-–至]\s*\d+(?:\.\d+)?\s*[s秒])'
+)
+_COMBAT_PHYSICS_LOCK_RE = re.compile(
+    r'(连续攻防|不轮流|非轮流|不摆姿势|不重复|不可[^\n，。]{0,10}打飞|重心|失衡|卸力|不复位|只增不减|'
+    r'伤势|持续影响|第一拳[^\n，。]{0,8}一秒|开场[^\n，。]{0,8}一秒|生理左手|生理右手|'
+    r'武器[^\n，。]{0,8}锁定|速度装置|动态拖影|甩镜模糊|'
+    r'continuous\s+exchange|no\s+turn-taking|persistent\s+damage|weapon\s+hand\s+lock|weight-grounded)',
+    re.IGNORECASE,
+)
+_SPATIAL_COORD_RE = re.compile(
+    r'(空间基准|LOCATION\s*MAP|东西南北|画左|画右|画面左|画面右|左侧|右侧|中央|距[^\n，。]{0,6}米|'
+    r'位置参考|座位|方位|朝东|朝西|朝南|朝北|战区|层空间|镜头换向只改|'
+    r'left\s+side|right\s+side|spatial\s+map|compass|meters?\s+away)',
+    re.IGNORECASE,
+)
+_TRANSFERRABLE_PROP_RE = re.compile(
+    r'(油瓶|酒坛|茶杯|酒杯|茶壶|瓶子|玻璃瓶|重剑|巨盾|长刀|短刀|绣春刀|转轮枪|手枪|工具箱|箱子|'
+    r'信封|典契|契书|磁带|手机|灯笼|油灯|手杖|陶碗|瓷杯|'
+    r'\bbottle\b|\bsword\b|\bgun\b|\bshield\b|\btoolbox\b|\bletter\b|\bphone\b|\blantern\b)',
+    re.IGNORECASE,
+)
+_PROP_LEDGER_LOCK_RE = re.compile(
+    r'(道具账本|PROP\s*LEDGER|左手|右手|口袋|持握|握在|攥着|塞进|放在|始终.*手|'
+    r'不复位|不消失|不复原|不会掉|维持损毁|只增不减|接触与受力|'
+    r'right\s+hand|left\s+hand|pocket|prop\s+ledger|persistent\s+damage)',
+    re.IGNORECASE,
+)
+_MULTI_SPEAKER_GROUP_RE = re.compile(
+    r'(四人|三人|两人|双方|父母|母亲.*父亲|父亲.*母亲|众人|伴舞|侍从|群演|混混|对手|甲.*乙|乙.*甲|多角色|'
+    r'both\s+characters|four\s+people|group|listeners|background\s+actors)',
+    re.IGNORECASE,
+)
+_SPEAKER_LOCK_RE = re.compile(
+    r'(SPEAKER\s*LOCK|口型锁|只有[^\n，。]{0,16}口型|产生口型|独占口型|保持[^\n，。]{0,10}闭口|'
+    r'其余[^\n，。]{0,12}闭口|非说话[^\n，。]{0,8}闭口|'
+    r'natural\s+closed\s+mouth|only\s+[^\n,.]{1,24}\s+moves?\s+lips|speaker\s+lock)',
+    re.IGNORECASE,
+)
+_REF_AUTHORITY_RE = re.compile(
+    r'(参考素材职责|参考图权限|REFERENCE\s*AUTHORITY|只允许变化|唯一权威|唯一外景|唯一内景|'
+    r'单职责|单素材单职责|只认|仅保留|仅取|reference\s+authority|sole\s+authority|only\s+allow)',
+    re.IGNORECASE,
+)
+_PREMISE_CONTRAST_RE = re.compile(
+    r'(反差|反转|真相|原来|其实|误以为|却|竟然|打破|颠覆|意外|揭示|揭晓|悬念|代价|荒诞|错位|'
+    r'秘密|假象|背叛|卧底|contrast|twist|irony|reveal|reversal|unexpected|subvert)',
+    re.IGNORECASE,
+)
+_AI_SLOP_DIALOGUE_RE = re.compile(
+    r'(命运的齿轮|岁月的长河|时间的尽头|灵魂的深处|世界从未温柔|光芒万丈|星辰大海|逆天改命|'
+    r'终将照亮|深渊凝视|破茧成蝶|不负韶华|宇宙的尽头|'
+    r'gears\s+of\s+destiny|river\s+of\s+time|depths\s+of\s+my\s+soul)',
+    re.IGNORECASE,
+)
+_AI_SLOP_HARD_RE = re.compile(
+    r'(命运的齿轮|岁月的长河|时间的尽头|灵魂的深处|星辰大海|逆天改命|'
+    r'gears\s+of\s+destiny|river\s+of\s+time)',
+    re.IGNORECASE,
+)
+_ANIME_MEDIUM_RE = re.compile(r'(2d\s*anime|cel[\s-]?shaded|动漫|漫画)', re.IGNORECASE)
+_LIVE_CASTING_RE = re.compile(
+    r'(真人|实拍|35mm|film still|portrait|武侠|短剧|青年|剑客|\bactor\b|male lead|female lead)',
+    re.IGNORECASE,
+)
+_AGED_GRUNGE_RE = re.compile(
+    r'(胡茬|满脸沧桑|破烂草蓑衣|草蓑衣|粗糙糙汉|糙汉|蓬头垢面|grizzled|stubble beard|tattered straw cloak)',
+    re.IGNORECASE,
+)
+_SCRIPT_AGED_ALLOW_RE = re.compile(
+    r'(老年|老者|乞丐|中年大叔|沧桑大叔|\belderly\b|\bold man\b|\bbeggar\b|script_requires_aged)',
+    re.IGNORECASE,
+)
+
+
+def lint_action_combat_craft(prompt, refs=None, *, is_video=False, model=None, duration=None):
+    """Catch unintended slow-mo, 1-plate stationary fights, and distant spectator camera on combat video prompts."""
+    text = str(prompt or '').strip()
+    norm_model = str(model or '').strip().lower()
+    if not text or not (is_video or norm_model in VIDEO_MODEL_IDS):
+        return []
+    if not _COMBAT_CUE_RE.search(text):
+        return []
+    warnings = []
+    if not _ACTION_SPEED_ANCHOR_RE.search(text) and _SLOWMO_TRIGGER_RE.search(text):
+        warnings.append(
+            'Action speed warning: combat prompt risks unintended AI slow-motion/bullet-time; '
+            'explicitly lock 1x real-time high-speed combat ("全程1×真实极速搏杀、无慢动作升格") unless intentional slow-mo is required.'
+        )
+    seg_count = len(_COMBAT_SEG_RE.findall(text))
+    is_long_combat = (duration is not None and float(duration) >= 8.0) or seg_count >= 2
+    ref_list = [str(r) for r in (refs or []) if str(r).strip()]
+    env_refs = [r for r in ref_list if re.search(r'(?:^|[\\/])(?:env|scene)_', r, re.IGNORECASE)]
+    if is_long_combat and ref_list and len(env_refs) <= 1 and not _MULTI_ZONE_TRAVEL_RE.search(text):
+        warnings.append(
+            'Action blocking warning: long combat clip anchored to <=1 empty plate risks a 2m stationary stage fight; '
+            'supply 2–3 angle env_* plates and block multi-zone spatial movement + persistent prop damage.'
+        )
+    if not _KINETIC_CAMERA_RE.search(text):
+        warnings.append(
+            'Action camera warning: combat prompt lacks close kinetic camera choreography '
+            '("摄影机当第三名拳手": 35mm low-angle handheld, foreground pillar wipes, OTS whip-pans, impact shake) '
+            'and risks falling back to a distant static wide shot.'
+        )
+    is_extended_combat = (duration is not None and float(duration) >= 12.0) or seg_count >= 3
+    if is_extended_combat and not _COMBAT_PHYSICS_LOCK_RE.search(text):
+        warnings.append(
+            'Action physics-discipline warning: extended combat prompt (>=12s or >=3 beats) lacks anti-slop '
+            'physics locks (continuous non-turn-taking exchange, weight-grounded impacts, persistent prop damage '
+            '& injury fatigue, left/right weapon hand lock, 1st strike within 1s, per-shot speed device).'
+        )
+    return warnings
+
+
+def lint_reference_overload(refs=None, *, is_video=False, model=None):
+    """Warn when >=7 references are attached to one video generation (empirical #1 reroll cause)."""
+    norm_model = str(model or '').strip().lower()
+    if not (is_video or norm_model in VIDEO_MODEL_IDS):
+        return []
+    count = len([r for r in (refs or []) if str(_parse_ref_entry(r)[0] or '').strip()])
+    if count >= 7:
+        return [(
+            f'Reference overload warning: {count} references attached (>=7); empirical reroll data shows '
+            'removing extra/conflicting references is the #1 fix—trim to <=4–6 clean high-res refs or drop redundant framing refs.'
+        )]
+    return []
+
+
+def lint_ai_cliche_dialogue(prompt, *, is_video=False, model=None):
+    """Warn when quoted dialogue reads like fortune-cookie/slogan AI speech rather than natural spoken lines."""
+    text = str(prompt or '').strip()
+    norm_model = str(model or '').strip().lower()
+    if not text or not (is_video or norm_model in VIDEO_MODEL_IDS):
+        return []
+    spans = []
+    for g1, g2, g3 in _DIALOGUE_QUOTE_RE.findall(text):
+        spans.append((g1 or g2 or g3).strip())
+    for m in re.findall(r'\{([^}\n]{2,120})\}', text):
+        spans.append(m.strip())
+    if not spans:
+        return []
+    joined = ' '.join(spans)
+    hits = {m.lower() for m in _AI_SLOP_DIALOGUE_RE.findall(joined)}
+    if len(hits) >= 2 or _AI_SLOP_HARD_RE.search(joined):
+        return [(
+            'AI-cliche dialogue warning: quoted line reads like staged aphorism/slogan speech; '
+            'rewrite as natural spoken wording with pauses, half-sentences, or mundane phrasing.'
+        )]
+    return []
+
+
+def lint_director_prompt_architecture(prompt, refs=None, *, is_video=False, model=None, duration=None, director_strict=False):
+    """Catch missing spatial coordinates, prop ledger, SPEAKER LOCK, and REFERENCE AUTHORITY on long/multi-shot prompts."""
+    text = str(prompt or '').strip()
+    norm_model = str(model or '').strip().lower()
+    if not text or not (is_video or norm_model in VIDEO_MODEL_IDS):
+        return []
+    shot_marker_count = len(_MULTI_SHOT_MARKER_RE.findall(text)) + len(re.findall(r'(?:^|\n)\s*#?\s*镜头\s*\d+', text))
+    ref_list = [str(r) for r in (refs or []) if str(r).strip()]
+    is_long_multi = bool(
+        director_strict
+        or shot_marker_count >= 3
+        or (duration is not None and float(duration) >= 15.0 and len(ref_list) >= 2)
+    )
+    warnings = []
+    if is_long_multi and not _SPATIAL_COORD_RE.search(text):
+        warnings.append(
+            'Director spatial-coordinate warning: long/multi-shot video prompt lacks explicit spatial coordinates '
+            '(【空间基准】/LOCATION MAP: left/right seating, compass/distance, "镜头换向只改画面左右不改实际位置"); '
+            'add spatial anchors to prevent axis flips and teleporting.'
+        )
+    if is_long_multi and _TRANSFERRABLE_PROP_RE.search(text) and not _PROP_LEDGER_LOCK_RE.search(text):
+        warnings.append(
+            'Prop-ledger continuity warning: long/multi-shot prompt handles key props without explicit hand/pocket '
+            'ownership or state ledger (【道具账本】+【接触与受力】); track per-beat prop ownership and persistent '
+            'state so items never teleport or reset.'
+        )
+    if (
+        _DIALOGUE_CUE_RE.search(text)
+        and _MULTI_SPEAKER_GROUP_RE.search(text)
+        and (director_strict or shot_marker_count >= 2 or (duration is not None and float(duration) >= 12.0))
+        and not _SPEAKER_LOCK_RE.search(text)
+    ):
+        warnings.append(
+            'Speaker-lock warning: multi-character dialogue prompt lacks SPEAKER LOCK (explicitly stating only '
+            'the active speaker moves lips while other present characters keep natural closed mouths) to prevent '
+            'background NPC lip-flapping.'
+        )
+    if is_long_multi and len(ref_list) >= 3 and not _REF_AUTHORITY_RE.search(text):
+        warnings.append(
+            'Reference-authority warning: >=3 references attached to a long/multi-shot clip without declaring '
+            'REFERENCE AUTHORITY (each ref sole role + what may change vs stay locked); add explicit per-ref '
+            'authority boundaries to stop identity/wardrobe drift.'
+        )
+    return warnings
+
+
+def lint_casting_aesthetic(prompt, *, is_video=False, model=None, medium=None):
+    """Warn against equating anti-AI-plastic realism with aged/bearded/grungy leads on live-action casting prompts."""
+    _ = (is_video, model)
+    text = str(prompt or '').strip()
+    if not text or str(medium or '').strip().lower() == '2d_anime':
+        return []
+    if _ANIME_MEDIUM_RE.search(text):
+        return []
+    if not _LIVE_CASTING_RE.search(text):
+        return []
+    if _AGED_GRUNGE_RE.search(text) and not _SCRIPT_AGED_ALLOW_RE.search(text):
+        return [(
+            'Modern casting aesthetic warning: avoid equating anti-AI-plastic with aged/bearded/grungy leads; '
+            'default to 23–28yo sharp bone structure, clean-shaven natural 100mm skin texture, and tailored modern silhouettes '
+            'unless the script explicitly requires an aged/gritty character.'
+        )]
+    return []
+
+
 def lint_video_prompt_richness(prompt, *, is_video=False, model=None, medium=None):
     """Warn when a video prompt is sparse/dry and lacks concrete directorial detail."""
     text = str(prompt or '').strip()
@@ -1593,7 +1935,7 @@ def lint_video_prompt_richness(prompt, *, is_video=False, model=None, medium=Non
     return [(
         f"Sparse video prompt warning (richness {rep['score']}/{rep['max_score']}, effective={rep['effective_units']}): "
         f"missing {missing_desc}; author/expand all 6 director dimensions in target-model native syntax first "
-        "(prompt-craft compile), and when LibTV is connected run a 0-credit Skill by default to fuse micro-details + local 3-step cleanup."
+        "(prompt-craft compile), and when LibTV is connected run 0-credit 双 Skill（1 影片 + 1 光影）by default to fuse micro-details + local 3-step cleanup."
     )]
 
 
@@ -1634,9 +1976,14 @@ def lint_prompt(
         model=model,
         back_to_front_reveal=back_to_front_reveal,
     ))
+    warnings.extend(lint_reference_overload(refs=refs, is_video=is_video, model=model))
     warnings.extend(lint_crowd_and_motion(prompt, refs))
     warnings.extend(lint_vague_buzzwords(prompt))
     warnings.extend(lint_camera_motion_prompt(prompt, model=model, is_video=is_video, strict_camera=strict_camera))
+    warnings.extend(lint_action_combat_craft(prompt, refs=refs, is_video=is_video, model=model, duration=duration))
+    warnings.extend(lint_casting_aesthetic(prompt, is_video=is_video, model=model, medium=medium))
+    warnings.extend(lint_director_prompt_architecture(prompt, refs=refs, is_video=is_video, model=model, duration=duration))
+    warnings.extend(lint_ai_cliche_dialogue(prompt, is_video=is_video, model=model))
     warnings.extend(lint_medium_leakage(prompt, medium=medium))
     warnings.extend(lint_lighting_consistency(prompt, medium=medium))
     warnings.extend(lint_physics_and_model_rules(
@@ -1657,6 +2004,44 @@ def lint_prompt(
             prompt, is_video=is_video, model=model, medium=medium, on_screen_text=on_screen_text,
         ))
     return warnings
+
+
+def lint_generation_blockers(
+    prompt,
+    *,
+    refs=None,
+    is_video=False,
+    model=None,
+    duration=None,
+    aspect=None,
+    has_initial_frame=False,
+    has_end_frame=False,
+):
+    """Classify deterministic spend-blocking prompt bugs vs soft advisory warnings before AI generation."""
+    blockers = list(dict.fromkeys(
+        lint_dangling_ref_slots(prompt, refs=refs)
+        + lint_audio_bgm_conflict(prompt, is_video=is_video, model=model)
+        + lint_reference_board_leak(prompt, refs=refs, is_video=is_video, model=model)
+    ))
+    blocker_set = set(blockers)
+    all_warns = lint_prompt(
+        prompt,
+        refs=refs,
+        is_video=is_video,
+        model=model,
+        duration=duration,
+        aspect=aspect,
+        has_initial_frame=has_initial_frame,
+        has_end_frame=has_end_frame,
+        strict_richness=is_video,
+        viral_discipline=is_video,
+    )
+    warnings = [w for w in dict.fromkeys(all_warns) if w not in blocker_set]
+    return {
+        'status': 'blocked' if blockers else 'passed',
+        'blockers': blockers,
+        'warnings': warnings,
+    }
 
 
 def _resolve_workflow_mode(bible, *, workflow_mode=None, genre=None):
@@ -1790,16 +2175,25 @@ def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None, wo
                 env_entry = envs[env_id]
                 env_path = str(env_entry.get('empty_plate_path') or env_entry.get('ref_path') or '').strip()
                 if not env_path:
+                    angle_plates = env_entry.get('angle_plates')
+                    if isinstance(angle_plates, dict):
+                        vals = [str(v).strip() for v in angle_plates.values() if str(v).strip()]
+                        env_path = vals[0] if vals else ''
+                    elif isinstance(angle_plates, list):
+                        vals = [str(v).strip() for v in angle_plates if str(v).strip()]
+                        env_path = vals[0] if vals else ''
+                has_top_down = bool(str(env_entry.get('top_down_plan') or '').strip())
+                if not env_path and not has_top_down:
                     warnings.append(
                         f'{sid}: environment "{env_id}" lacks empty_plate_path; generate a clean unpeopled '
                         'environment plate (env_*.png) for modular R2V consistency.'
                     )
-                elif ref_strategy == 'asset_modular' and _KEYFRAME_REF_RE.search(env_path):
+                elif env_path and ref_strategy == 'asset_modular' and _KEYFRAME_REF_RE.search(env_path):
                     warnings.append(
                         f'{sid}: environment "{env_id}" points to "{env_path}" which looks like a character-bearing '
                         'keyframe (look_/keyframe_*); use a clean unpeopled empty plate (env_*.png) in asset_modular mode.'
                     )
-                elif env_path not in existing_paths and ref_strategy == 'asset_modular':
+                elif env_path and env_path not in existing_paths and ref_strategy == 'asset_modular':
                     shot_refs.append({'path': env_path, 'role': 'environment_plate'})
                     existing_paths.add(env_path)
 

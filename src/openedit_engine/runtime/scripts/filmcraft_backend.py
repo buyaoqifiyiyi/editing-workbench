@@ -90,6 +90,16 @@ GRADING_PRESETS = {
         'tint': -5.0,
         'saturation': 90.0,
     },
+    'knk_motivated_noir': {
+        'exposure': -0.05,
+        'contrast': 10.0,
+        'highlights': 8.0,
+        'shadows': -6.0,
+        'blacks': -3.0,
+        'temperature': -5.0,
+        'tint': -3.0,
+        'saturation': 90.0,
+    },
 }
 
 
@@ -866,25 +876,38 @@ def _prerender_clip_shaders(plan, out, probe_map):
         passes = []
         for n, entry in enumerate(clip['shader_fx']):
             preset = entry.get('preset')
-            if preset is not None:
-                if preset not in shader_fx.ISF_PRESETS:
-                    raise ValueError(f'clips[{idx}].shader_fx[{n}]: unknown preset {preset!r}; '
-                                     f'available: {sorted(set(shader_fx.ISF_PRESETS) - SHADER_CLIP_UNSUPPORTED)}')
-                if preset in SHADER_CLIP_UNSUPPORTED:
-                    raise ValueError(f'clips[{idx}].shader_fx[{n}]: {preset} needs an alpha foreground/background plate; '
-                                     'run shader-fx effect separately')
-            rep = shader_fx.run_effect(SimpleNamespace(
-                input=str(current),
-                out=str(work / f'pass{n:02d}'),
-                preset=preset or 'halation_bloom',
-                shader=entry.get('shader'),
-                duration=max(0.1, min(render_dur, 30.0)),
-                fps=canvas_fps,
-                max_frames=SHADER_CLIP_MAX_FRAMES,
-                params=json.dumps(entry['params']) if entry.get('params') else None,
-                bg=None,
-                alpha=False,
-            ))
+            if preset is not None and preset in shader_fx.CHAIN_PRESETS:
+                rep = shader_fx.run_chain(SimpleNamespace(
+                    input=str(current),
+                    out=str(work / f'pass{n:02d}'),
+                    preset=preset,
+                    duration=max(0.1, min(render_dur, 30.0)),
+                    fps=canvas_fps,
+                    max_frames=SHADER_CLIP_MAX_FRAMES,
+                    params=json.dumps(entry['params']) if entry.get('params') else None,
+                    bg=None,
+                    alpha=False,
+                ))
+            else:
+                if preset is not None:
+                    if preset not in shader_fx.ISF_PRESETS:
+                        raise ValueError(f'clips[{idx}].shader_fx[{n}]: unknown preset {preset!r}; '
+                                         f'available: {sorted((set(shader_fx.ISF_PRESETS) | set(shader_fx.CHAIN_PRESETS)) - SHADER_CLIP_UNSUPPORTED)}')
+                    if preset in SHADER_CLIP_UNSUPPORTED:
+                        raise ValueError(f'clips[{idx}].shader_fx[{n}]: {preset} needs an alpha foreground/background plate; '
+                                         'run shader-fx effect separately')
+                rep = shader_fx.run_effect(SimpleNamespace(
+                    input=str(current),
+                    out=str(work / f'pass{n:02d}'),
+                    preset=preset or 'halation_bloom',
+                    shader=entry.get('shader'),
+                    duration=max(0.1, min(render_dur, 30.0)),
+                    fps=canvas_fps,
+                    max_frames=SHADER_CLIP_MAX_FRAMES,
+                    params=json.dumps(entry['params']) if entry.get('params') else None,
+                    bg=None,
+                    alpha=False,
+                ))
             current = Path(rep['output'])
             passes.append({'preset': rep['preset'], 'output': rep['output'], 'frames': rep['frames']})
         baked = str(current.resolve())

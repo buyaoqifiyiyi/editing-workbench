@@ -19,7 +19,7 @@ const outMcpHtml = path.resolve(
 
 const css = await fs.readFile(path.join(__dirname, 'src/styles.css'), 'utf8');
 
-async function buildTarget(entryRel, outFile) {
+async function buildTarget(entryRel, outFile, { includePreload = false } = {}) {
   const result = await esbuild.build({
     entryPoints: [path.join(__dirname, entryRel)],
     bundle: true,
@@ -30,12 +30,13 @@ async function buildTarget(entryRel, outFile) {
     nodePaths: [sharedNodeModules],
   });
   const js = result.outputFiles[0].text;
+  const preloadTag = includePreload ? '\n<script src="/preload.js"></script>' : '';
   const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>制片画布</title>
+<title>制片画布</title>${preloadTag}
 <style>${css}</style>
 </head>
 <body>
@@ -50,8 +51,8 @@ async function buildTarget(entryRel, outFile) {
 }
 
 const [sidecarBytes, mcpBytes] = await Promise.all([
-  buildTarget('src/entry-sidecar.ts', outSidecarHtml),
-  buildTarget('src/entry-mcp.ts', outMcpHtml),
+  buildTarget('src/entry-sidecar.ts', outSidecarHtml, { includePreload: true }),
+  buildTarget('src/entry-mcp.ts', outMcpHtml, { includePreload: false }),
 ]);
 
 console.log(`Built ${outSidecarHtml} (${sidecarBytes} bytes) & ${outMcpHtml} (${mcpBytes} bytes)`);

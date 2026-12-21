@@ -26,6 +26,11 @@ MODEL_ALIASES = {
     'kling-v4-5': ('kling', 'kling_45'),
     'kling-motion': ('kling', 'kling_motion'),
     'kling-v3-motion-control': ('kling', 'kling_motion'),
+    'mj': ('midjourney', None),
+    'niji': ('midjourney', 'niji'),
+    'niji6': ('midjourney', 'niji6'),
+    'niji7': ('midjourney', 'niji7'),
+    'niji8': ('midjourney', 'niji8'),
 }
 IMAGE_MODELS = ('flux', 'midjourney', 'gpt_image', 'seedream', 'nano3', 'qwen_image')
 SUPPORTED_MODELS = VIDEO_MODELS + IMAGE_MODELS
@@ -78,7 +83,7 @@ GENRE_WORKFLOW_MATRIX = {
         'style_profile': 'product_promo',
         'mode_mix': {'t2v': '45%', 'r2v': '40%', 'i2v_or_3d': '15%'},
         'recommended_video_models': ['veo', 'seedance', 'kling', 'happywan', 'wan', 'omni'],
-        'recommended_image_models': ['seedream', 'qwen_image', 'nano3', 'flux'],
+        'recommended_image_models': ['midjourney', 'seedream', 'qwen_image', 'nano3', 'flux'],
         'keyframe_policy': '仅密集中文瓶身特写与片尾 Hero 定版用 2K+I2V/3D；流体/精华/水雾/肤质动态全走 T2V 或资产参考 R2V。',
         'anti_stiffness_rules': [
             '严禁为每个分镜先画静态关键帧再强锁 I2V（必成动图 PPT）',
@@ -173,7 +178,7 @@ GENRE_WORKFLOW_MATRIX = {
         'style_profile': 'short_drama',
         'mode_mix': {'i2v_tail_chain': '55%', 'r2v_multishot': '35%', 't2v': '10%'},
         'recommended_video_models': ['seedance', 'vidu', 'kling', 'happywan', 'veo'],
-        'recommended_image_models': ['nano3', 'seedream', 'midjourney'],
+        'recommended_image_models': ['midjourney', 'nano3', 'seedream'],
         'keyframe_policy': '强制建 cast-bible.json（含群演兵种 ref_*.jpg）与时代服装转译；同场连续镜必走尾帧接力（start_frame_from / tail_chain）。',
         'anti_stiffness_rules': [
             '前 3 秒进强情绪/视觉钩子，拒绝站桩念旁白；正反打声画错位 + 情绪谷底 >=0.8s 音乐静默',
@@ -191,7 +196,7 @@ GENRE_WORKFLOW_MATRIX = {
         'style_profile': 'anime_mix',
         'mode_mix': {'i2v_or_r2v': '70%', 'v2v_motion': '20%', 't2v': '10%'},
         'recommended_video_models': ['kling', 'vidu', 'seedance', 'hailuo', 'happywan'],
-        'recommended_image_models': ['nano3', 'midjourney', 'qwen_image'],
+        'recommended_image_models': ['midjourney', 'nano3', 'qwen_image'],
         'keyframe_policy': '2D 动漫严防实拍光学词泄漏（用版面占比/层间视差）；3D 动漫禁写 photorealistic；角色三视图定妆后走 R2V+尾帧接力或 Kling 4.5 动漫精控。',
         'anti_stiffness_rules': [
             '打斗/复杂位移优先用白模 V2V（openedit whitebox）或 Kling Motion Control 迁移真动态',
@@ -201,6 +206,25 @@ GENRE_WORKFLOW_MATRIX = {
         'shot_role_overrides': {
             'dialogue_continuity': 'cast-bible 锁定画风/时代/非人解剖（如蟹螯禁写五指动词），同场串行尾帧接力。',
             'complex_vfx': '用 openedit whitebox 先出动作白模，再 Stage-2 换皮生成。',
+        },
+    },
+    'theatrical_anime': {
+        'name_zh': '剧场版双极动漫（《空之境界》静谧文戏 × 《雾山五行》爆发打戏）',
+        'workflow_mode': 'continuity_first',
+        'style_profile': 'theatrical_anime',
+        'mode_mix': {'i2v_or_r2v': '65%', 'v2v_motion': '25%', 't2v': '10%'},
+        'recommended_video_models': ['kling', 'seedance', 'happywan', 'vidu', 'veo'],
+        'recommended_image_models': ['midjourney', 'nano3', 'seedream'],
+        'keyframe_policy': '文戏锁单一强动机光 + 建筑几何框 + 2–3 色有限色谱（深暗部 Y<38 ≥42%）；武戏单视角高清出图再程序横拼，重招用 @视频 真实动作切片驱动，严禁自带 BGM。',
+        'anti_stiffness_rules': [
+            '同一部片分文戏轨（ASL 6–9s / DR ≥30dB）与武戏轨（ASL 1.2–2.2s / 25–35 刀/分 / CV ≥1.1），严禁全程平切',
+            '重击统一走 OpenEdit 后期非破坏配方（speed_curve=hitstop + wushan_hitstop_impact + audio-master --impact-dip --sub-hit）',
+            '近 85% 切点错位（J-cut -350~-425ms / L-cut +288~+425ms），文戏留足窒息停顿与坠静收束',
+        ],
+        'post_rescue_tools': ['shader-fx', 'audio-master', 'motion-analyze', 'colab-sr'],
+        'shot_role_overrides': {
+            'dialogue_continuity': '单一动机光源 + 门框/窗棂几何分割，优先 J/L-cut 声桥与 35mm 暗部压黑柔辉。',
+            'complex_vfx': '高难贴身打斗用真实动作视频切片驱动或白模 V2V，后期叠 3–5f Hitstop 与反相冲击帧。',
         },
     },
     'ecommerce_ugc': {
@@ -398,6 +422,7 @@ GENRE_TO_BLUEPRINTS = {
     'automotive_brand': ['commercial_grid_tvc', 'kling45_packed_multishot'],
     'short_drama': ['voice_anchored_drama', 'non_ai_asset_sheet_stitch', 'draft_to_upscale_funnel', 'minimal_high_remix_flow'],
     'ai_comic_drama': ['voice_anchored_drama', 'kling45_packed_multishot', 'non_ai_asset_sheet_stitch', 'draft_to_upscale_funnel'],
+    'theatrical_anime': ['non_ai_asset_sheet_stitch', 'draft_to_upscale_funnel', 'kling45_packed_multishot', 'voice_anchored_drama'],
     'ecommerce_ugc': ['table_driven_30s_vlog', 'minimal_high_remix_flow'],
     'corporate_promo': ['commercial_grid_tvc', 'draft_to_upscale_funnel', 'non_ai_asset_sheet_stitch'],
     'explainer_mv_trailer': ['minimal_high_remix_flow', 'kling45_packed_multishot', 'table_driven_30s_vlog', 'draft_to_upscale_funnel'],
@@ -507,10 +532,11 @@ MODEL_PROFILES = {
         'pitfalls': '官方不支持 Negative Prompt（写 without/no 易反向激活），全改为正向画面描述。',
     },
     'midjourney': {
-        'kind': 'image', 'status': 'active', 'local_channel': 'LibTV (Style Image V7 / V8.2 / Niji 8)',
-        'supported_modes': ['t2i', 'oref', 'sref', 'storyboard_grid'],
-        'strengths': '时尚大片、电影美学氛围、--oref/--sref 跨镜锁风格与 Niji 8 高速多格动漫创作。',
-        'pitfalls': '前缀权重高；需写 --style raw 抑制过度 AI 甜腻磨皮；精字包装不作主力。',
+        'kind': 'image', 'status': 'active',
+        'local_channel': 'Midjourney Web (ego-browser on midjourney.com) / LibTV (MJ V7-V8 / Niji)',
+        'supported_modes': ['t2i', 'oref', 'sref', 'niji', 'raw'],
+        'strengths': '艺术总监定位：定全片 Look Frame、主角灵魂初脸、核心无人空景母版与 --sref 光色氛围探索；Niji 专精 2D 剧场版与动漫。',
+        'pitfalls': '英文短句权重词前置；用 --raw 抑制甜腻磨皮、用 --no 集中排除（勿在正文堆不要/without）；不做严格三视图对齐或中文密字包装（母图过审后交 Nano Banana 3 / Seedream 拆单视角）。',
     },
     'gpt_image': {
         'kind': 'image', 'status': 'active', 'local_channel': 'OpenAI / LibTV (General Image 3)',
@@ -923,6 +949,12 @@ LIGHTING_PRESETS = {
         'anime_2d_en': 'muted ink-wash cool skylight cel script with delicate directional side-rear rim, translucent mist layers, and restrained tiny warm accents',
         'anime_2d_zh': '克制东方水墨冷天光色指定，配侧逆轮廓光、轻薄雾气与极弱暖点光',
     },
+    'knk_motivated_noir': {
+        'en': 'single motivated practical light beam (slit doorway, cold fluorescent tube, or lighter flame) carving deep shadow mass (>=42% dark frame) inside architectural geometric framing with a restrained 2-3 color palette and generous negative space',
+        'zh': '《空之境界》式单一强动机光源（窄门光缝/冷绿荧光管/打火机火苗），大面积深暗部（Y<38 ≥42%），建筑门框窗棂几何分割主体，2–3 色有限色谱与偏置留白',
+        'anime_2d_en': 'theatrical 2D anime single motivated practical light cutting deep cool shadow blocks inside rigid architectural doorway/corridor frames, limited 2-3 hue color script, crisp negative space',
+        'anime_2d_zh': '剧场版 2D 动画单一动机光源切出大面积冷暗部，门框/走廊/窗棂几何分割主体，2–3 色有限色指定与大面积偏置留白',
+    },
 }
 
 FILM_STOCK_PRESETS = {
@@ -1102,9 +1134,55 @@ REFERENCE_ROUTE_SPECS = {
     },
 }
 
+# Empirically distilled from top low-budget & high-craft LibTV canvases (2026-12-22 prompt forensics)
+PROMPT_BLUEPRINTS = {
+    'drama_script_supervisor': {
+        'title_zh': '文戏场记级多镜模板（《挺好的》/《没唱完的歌》/《长安异闻录》范式）',
+        'best_for': '20–30s 高性价比单场 8–15 镜正反打文戏、强反转对话与微表情叙事（0 积分写透剧本）',
+        'required_blocks': [
+            '【剧情目标与立意反差】',
+            '【参考素材职责与权限】（REFERENCE AUTHORITY：每张图唯一职责 + 仅允许动作/表情/衣料随风变化）',
+            '【空间基准与坐标系】（画左/画右座位、朝向距离、镜头换向只改画面左右不改实际位置）',
+            '【起始状态与道具账本】（精确到谁的手/口袋 + 接触与受力反馈）',
+            '【SPEAKER LOCK 口型锁】（说话人独占口型，其余在场角色保持自然闭口）',
+            '【光学与运镜纪律】（固定档 FOV / 物理推进速度 + 克制微摇）',
+            '【逐镜微表演与停顿】（克制演法、无对白停顿半秒让台词落定、显式 HARD CUT）',
+        ],
+        'default_model_fit': ['seedance', 'happywan', 'kling', 'veo', 'omni'],
+        'budget_note': '3,000+ 字精密分镜花 0 积分，把 1 条 20–30s 镜头当成一场完整 8–15 镜小戏拍透。',
+    },
+    'action_physics_choreography': {
+        'title_zh': '硬核动作物理级多镜模板（《最后一击》/《你不要过来啊！》范式）',
+        'best_for': '12–45s 真人近身搏杀、武侠对决、多战区追逐与反过家家动作戏',
+        'required_blocks': [
+            '【剧情定位与开场零废戏】（全程 1× 真实极速搏杀，开场一秒内落下首招）',
+            '【参考图权限与武器手别锁】（生理左手/右手武器锁定，唯一武器保持稳定）',
+            '【反轮流摆姿势物理锁】（真实连续攻防、体重重心驱动、受击失衡与伤势持续影响呼吸和重心）',
+            '【多战区空间推进与持久破坏】（3–4 层战区纵深移动，环境破坏只增不减维持损毁态）',
+            '【贴身动态摄影与速度装置】（35mm/超广角贴背手持、前景遮挡擦镜、过肩急甩与冲击震镜）',
+            '【逐镜动接动与纯物理音】（撞击、呼吸、衣料撕裂同期声，洁净无字无背景音乐）',
+        ],
+        'default_model_fit': ['seedance', 'kling', 'happywan', 'veo'],
+        'budget_note': '配合 2–3 角度无人空景破站桩，按段交接伤情与家具损毁退出态，避免原地 2 平米重抽。',
+    },
+    'micro_insert_bridge': {
+        'title_zh': '3–5 秒微距补镜 / 局部外科重拍模板（《长安异闻录》截帧桥接范式）',
+        'best_for': '长镜之间的手部/道具/眼神 3–5s 因果过场补镜，或仅针对失误单镜的 Draft-first 外科重拍',
+        'required_blocks': [
+            '【补镜因果职责】（承接前镜截帧状态，桥接至下一镜动势/情绪入口）',
+            '【参考图权限与道具状态】（仅承接前镜截帧与当前道具损毁态，保持外貌与环境光温一致）',
+            '【空间微坐标与物理接触】（手部/物件落点距离、指腹受力与接触阴影）',
+            '【光学聚焦与微动态】（固定机位或轻柔拉焦，保留 0.3–0.8s 动作后情绪余韵）',
+            '【纯现场细节拟音】（器皿轻碰、衣料摩擦或呼吸声，洁净无字无背景音乐）',
+        ],
+        'default_model_fit': ['seedance', 'happywan', 'omni', 'veo', 'kling'],
+        'budget_note': '低预算救场利器：先用 Draft/Fast 档试拍单镜补桥，避免整幕 30s 推倒重来。',
+    },
+}
+
 
 def list_catalog(category='all'):
-    """Return structured cinematic camera, phase, scale, lens, lighting, film_stock, workflows, genres, and model catalogs."""
+    """Return structured cinematic camera, phase, scale, lens, lighting, film_stock, workflows, genres, blueprints, and model catalogs."""
     cat = str(category or 'all').strip().lower()
     full = {
         'camera': CINEMATIC_CAMERA_MOVES,
@@ -1126,12 +1204,125 @@ def list_catalog(category='all'):
         'genres': GENRE_WORKFLOW_MATRIX,
         'model_profiles': MODEL_PROFILES,
         'blueprints': CANVAS_WORKFLOW_BLUEPRINTS,
+        'prompt_blueprints': PROMPT_BLUEPRINTS,
     }
     if cat == 'all':
         return {'status': 'passed', 'category': 'all', **full}
     if cat not in full:
         raise ValueError(f'Unknown catalog category: {category!r}; choose from all, {", ".join(full)}')
     return {'status': 'passed', 'category': cat, cat: full[cat]}
+
+
+_MJ_ART_DIRECTOR_GENRES = frozenset((
+    'theatrical_anime', 'ai_comic_drama', 'short_drama',
+    'fashion_luxury', 'beauty_cosmetics', 'automotive_brand',
+))
+
+
+def build_genre_action_card(genre):
+    """Build a compact开工 action card surfacing hot rules, presets, blueprints, and must-read guides."""
+    g = str(genre or '').strip().lower()
+    if g not in GENRE_WORKFLOW_MATRIX:
+        return None
+    entry = GENRE_WORKFLOW_MATRIX[g]
+    wf_mode = entry['workflow_mode']
+    bp_ids = list(GENRE_TO_BLUEPRINTS.get(g, ()))
+    is_theatrical = (g == 'theatrical_anime')
+    uses_mj_master = (g in _MJ_ART_DIRECTOR_GENRES)
+    must_read = (
+        ['reference/styles/anime-mix', 'reference/cinematography-lighting-filters']
+        if is_theatrical
+        else (
+            ['reference/short-drama', 'reference/libtv-canvas-workflows']
+            if g in ('short_drama', 'ai_comic_drama')
+            else ['reference/aigc-production-workflows', 'reference/libtv-canvas-workflows']
+        )
+    )
+    if uses_mj_master and 'reference/midjourney' not in must_read:
+        must_read.append('reference/midjourney')
+    if g in ('short_drama', 'ai_comic_drama', 'theatrical_anime', 'explainer_mv_trailer', 'corporate_promo'):
+        if 'reference/director-prompt-architecture' not in must_read:
+            must_read.append('reference/director-prompt-architecture')
+    rec_template = (
+        'action_physics_choreography'
+        if g == 'theatrical_anime'
+        else ('drama_script_supervisor' if g in ('short_drama', 'ai_comic_drama', 'explainer_mv_trailer', 'corporate_promo') else 'micro_insert_bridge')
+    )
+    prompt_blueprint = {
+        'recommended_template': rec_template,
+        'available_templates': list(PROMPT_BLUEPRINTS),
+        'required_blocks': '空间基准 + 道具账本 + 参考图权限 + SPEAKER LOCK / 动作物理锁',
+        'compile_command': f'openedit prompt-craft compile --model seedance-2.6 --prompt-template {rec_template}',
+    }
+    blocking_breakout = '复杂室内/多机位/打戏先出俯视平面图 + 3×3 多角度拆单帧或 2–3 角度无人空景（cast_bible.environments[].angle_plates），彻底破除单机位三脚架站桩。'
+    low_budget_iteration = '草稿短镜 + 微距补镜 + 局部重拍机制：先用 Draft/Fast 档试拍验走位与构图 → 过审主力段打包 20–30s 旗舰多镜 → 首条过关后用 canvas extract-voice 抽干声通过 --ref-audio 锁全片音色，用 canvas extract-frame 截尾帧补 3–5s 微距过场，仅做局部单镜外科重拍（预留 15–25% 机动额，禁整幕返工）。'
+    premise_contrast_gate = '立意反差自检：开机前在 shots.json 写清 premise_contrast（核心反差/反转钩子/情绪错位），拒绝平铺直叙教科书流程。'
+    film_skill_map = {
+        'short_drama': '动作 / 武侠 / 短剧',
+        'theatrical_anime': '打斗 / 动漫分镜',
+        'ai_comic_drama': '漫剧 / 分镜',
+        'product_promo': '产品 / 广告',
+        'beauty_cosmetics': '产品 / 广告',
+        'food_beverage': '产品 / 广告',
+        'hardware_3c': '产品 / 广告',
+        'automotive_brand': '产品 / 广告',
+        'fashion_luxury': '产品 / 广告',
+        'corporate_promo': '宣传片',
+    }
+    libtv_dual_skill = {
+        'film_skill_query': film_skill_map.get(g, '分镜 / 导演'),
+        'lighting_skill_query': '光影',
+        'mode': 'autoGenerate=false（0 积分纯文本，分两轮各选 1 模板 <=1250 字，与自研 6 维主稿双线融合并本地三步清洗）',
+    }
+    presets = {
+        'style_profile': entry['style_profile'],
+        'lighting': 'knk_motivated_noir' if is_theatrical else ('deakins_motivated_single' if wf_mode == 'continuity_first' else 'soft_natural'),
+        'grading_preset': 'knk_motivated_noir' if is_theatrical else None,
+        'shader_chain': 'wushan_hitstop_impact' if is_theatrical else None,
+        'audio_master': 'streaming_aac' + (' --impact-dip <t> --sub-hit' if is_theatrical else ''),
+    }
+    image_pipeline = {
+        'art_director': (
+            'Midjourney / Niji (ego-browser 操 midjourney.com) — 定全片 Look Frame / 主角灵魂初脸 / 核心空景母版'
+            if uses_mj_master
+            else '按需跳过 MJ，直用 Nano Banana 3 / FLUX 出底图'
+        ),
+        'engineering_artist': 'Nano Banana 3 (内置/Flow) & Seedream 5.5 — 照母图拆单视角、换装局改、道具净图与 2K/4K 拆层',
+        'cjk_typography': 'Qwen Image 3.0 / Seedream 5.5 — 中文密字包装/门头/屏显并 1:1 裁切核字',
+    }
+    rules = []
+    if uses_mj_master:
+        rules.append('生图职责分工：Midjourney/Niji (ego-browser 操 midjourney.com) 定审美母图（Look Frame/灵魂初脸/空景）→ Nano Banana 3/Seedream 拆单视角与局改')
+    rules.extend([
+        f"工作流范式：{wf_mode}；核心资产先单视角高清出图再程序横拼（禁 AI 二次重融）",
+        '草稿筛戏漏斗：先用 Draft/Flash 档试拍，仅过审高光镜切旗舰/超分',
+        '若已接 LibTV MCP：开工必走 0 积分双 Skill（1 影片/类型导演 Skill + 1 光影 Skill，autoGenerate=false 分两轮抽词融合清洗）',
+        '场记级提示词架构：长段/多镜必写【空间基准 + 道具账本 + 参考图权限 + SPEAKER LOCK / 反轮流摆姿势物理锁】（openedit prompt-craft list --category prompt_blueprints）',
+        '穷拍出大片闭环：先过立意反差自检 → 俯视/多角度空景破站桩 → Draft 试拍 + 3–5s 微距补镜 + 局部外科重拍',
+        '阶段 1 资产与预算双门禁：人物/多角度空景/道具拼 assets_signoff_grid.jpg 交用户确认并报备预估费用后再批量生片',
+        '视频提示词禁自带 BGM / 禁烧录字幕；断链槽位与辅助板漏声明会被生片前安检默认拦截',
+    ])
+    if g in ('short_drama', 'theatrical_anime', 'cinema_trailer'):
+        rules.append('现代高审美选角（去塑料≠显老胡茬/脏土）与打戏四铁律（2–3 角度空景全空间移动 / 1×极速禁莫名慢放 / 贴身手持第三名拳手运镜 / 后期 0.6–2.2s 高密短切）')
+    rules.extend(entry.get('anti_stiffness_rules') or [])
+    return {
+        'genre': g,
+        'name_zh': entry['name_zh'],
+        'style_profile': entry['style_profile'],
+        'workflow_mode': wf_mode,
+        'blueprints': bp_ids,
+        'presets': presets,
+        'image_pipeline': image_pipeline,
+        'libtv_dual_skill': libtv_dual_skill,
+        'prompt_blueprint': prompt_blueprint,
+        'blocking_breakout': blocking_breakout,
+        'low_budget_iteration': low_budget_iteration,
+        'premise_contrast_gate': premise_contrast_gate,
+        'rules': rules[:13],
+        'must_read_guides': must_read,
+        'next_command': f'openedit prompt-craft lint --shots shots.json --genre {g}',
+        'audit_command': 'openedit audit --plan edit-plan.json --export out.mp4 --out audit --contact-sheet --visual-qc --motion-review',
+    }
 
 
 def recommend_workflow(genre, shot_role=None):
@@ -1167,7 +1358,7 @@ def recommend_workflow(genre, shot_role=None):
         'keyframe_policy': entry['keyframe_policy'],
         'asset_pack_checklist': {
             'character_views': '按模型分流：① Seedance 2.5/2.6、HappyWan、MAGI-2（mixed2video）支持直喂角色多视图设定板（优选「上部高清正脸 + 下部无头/弱脸全身正背」程序化无损横拼），正文必写「仅取外貌与服装，不继承分栏边框/浅灰底/棚拍平光」；② Veo/Flow Omni/Kling O3·4.5/I2V 须拆分为独立单视角（ref_<name>_front/3q/back.png）。',
-            'environment_plates': '为每个核心场景独立准备纯净无人环境空景图（env_<scene>.png），锁定透视、色温与空间结构。',
+            'environment_plates': '为每个核心场景准备纯净无人环境空景图（env_<scene>.png）；多机位/室内戏/打戏先出俯视平面图（top_down_plan）+ 3×3 九宫格拆单帧或 2–3 角度无人空景（cast_bible.environments[].angle_plates），彻底破除单机位站桩。',
             'prop_plates': '独立道具/产品净图（prop_<item>.png），与角色图分离绑定。',
             'keyframe_only_when': '仅在强光影名场面、精确构图特写、同场尾帧接力、密字定版或吃首尾帧的模型（如 Kling 4.5 / Veo Frames）时才先合关键帧并走 keyframe_anchored。',
         },
@@ -1179,6 +1370,7 @@ def recommend_workflow(genre, shot_role=None):
             for bp_id in GENRE_TO_BLUEPRINTS.get(g, ())
             if bp_id in CANVAS_WORKFLOW_BLUEPRINTS
         ],
+        'action_card': build_genre_action_card(g),
         'shot_role': role_norm,
         'shot_role_advice': role_advice,
     }
@@ -1291,7 +1483,305 @@ def _compose_style_clause(spec, *, lang, medium):
     return (', '.join(items) if lang == 'en' else '，'.join(items))
 
 
+_DIRECTOR_MODULE_KEYS = (
+    'prompt_template', 'spatial_map', 'prop_ledger', 'speaker_lock',
+    'reference_authority', 'combat_physics', 'story_goal', 'optics_spec',
+)
+
+
+def render_director_prompt_modules(spec, camera_clause, style_clause, *, lang, medium):
+    """Render affirmative, model-native script-supervisor / combat-physics multi-module video prompts."""
+    model = spec['model']
+    tpl = str(spec.get('prompt_template') or '').strip().lower()
+    refs_list = [str(r).strip() for r in (spec.get('refs') or []) if str(r).strip()]
+    subject = str(spec.get('subject') or '').strip()
+    action = str(spec.get('action') or '').strip()
+    env = str(spec.get('environment') or '').strip()
+    dialogue = str(spec.get('dialogue') or '').strip()
+    sfx = str(spec.get('sfx') or '').strip()
+    ambient = str(spec.get('ambient') or '').strip()
+    end_st = str(spec.get('end_state') or '').strip()
+    shots_timeline = spec.get('shots_timeline') if isinstance(spec.get('shots_timeline'), list) else None
+
+    def _quote(text_val, *, cjk_brackets=False):
+        if any(q in text_val for q in ('"', '“', '「')):
+            return text_val
+        return f'「{text_val}」' if cjk_brackets else f'"{text_val}"'
+
+    if model == 'seedance':
+        tag_fmt = (lambda i: f'@Image{i}') if lang == 'en' else (lambda i: f'@图片{i}')
+    elif model == 'happywan':
+        tag_fmt = (lambda i: f'@figure{i}') if lang == 'en' else (lambda i: f'@图{i}')
+    elif model == 'kling':
+        tag_fmt = lambda i: f'@Element{i}'
+    else:
+        tag_fmt = (lambda i: f'Image {i}') if lang == 'en' else (lambda i: f'图{i}')
+
+    ref_tags_str = (', ' if lang == 'en' else '、').join(tag_fmt(i) for i in range(1, len(refs_list) + 1))
+
+    def _default_ref_auth():
+        base_tags = f'{ref_tags_str} ' if ref_tags_str else ''
+        if lang == 'en':
+            return (
+                f'{base_tags}each reference holds one sole authority (identity, wardrobe, or clean space); '
+                'only pose, gaze, natural expression, and fabric motion change.'
+            )
+        return (
+            f'{base_tags}每张参考素材各司单一职责，为外貌、服装与空间唯一权威；'
+            '仅允许动作、姿态、视线、自然微表情与衣料运动随剧情变化。'
+        )
+
+    def _default_spatial():
+        if lang == 'en':
+            if tpl == 'action_physics_choreography':
+                return 'Multi-zone depth progression from entry zone through corridor pillars into rear counter; left/right screen coordinates stay anchored and damage stays visible.'
+            if tpl == 'micro_insert_bridge':
+                return 'Close physical framing anchored to previous clip frame; exact hand-to-prop contact distance stays locked across the cut.'
+            return 'Fixed left/right seating and front-mid-back depth coordinates; reversing shot angle flips screen left/right only while world positions stay fixed.'
+        if tpl == 'action_physics_choreography':
+            return (
+                f'画左至画右纵深多战区推进：{env or "入口酒桌→中堂双柱窄道→后堂柜台"}；'
+                '每个锚点固定位置，镜头换向只改画面左右，不改实际空间位置，环境破坏只增不减维持损毁态。'
+            )
+        if tpl == 'micro_insert_bridge':
+            return f'承接前镜截帧微坐标（{env or "手部与关键物件距画面中央约0.5米"}），空间朝向与接触阴影保持连贯。'
+        return (
+            f'固定空间基准（{env or "画左、画中、画右各自固定站位与前景桌几分层，距主镜约1.5–2米"}）；'
+            '镜头换向只改画面左右，不改实际位置。'
+        )
+
+    def _default_prop():
+        if lang == 'en':
+            if tpl == 'action_physics_choreography':
+                return 'Strict physiological left/right weapon hand lock; single weapon persists continuously; overturned furniture and debris remain in damaged state.'
+            return 'Track active prop ownership in exact hand/pocket across every timestamp; physical touch transfers momentum and keeps persistent state.'
+        if tpl == 'action_physics_choreography':
+            return '武器严格生理左手/右手锁定，全程单一武器稳定延续；打翻桌凳与碎裂器皿维持损毁态不复位、不消失。'
+        return '关键道具全程写清持有手/口袋归属与交接时刻，接触与受力自然传递重心与表面形变，状态只随因果推进不复位。'
+
+    def _default_speaker():
+        if lang == 'en':
+            return 'Only the active speaking character moves lips for each line; every other character in frame keeps a natural closed mouth.'
+        return '口型锁：每句台词只有当前说话人产生口型，其余在场角色全程保持自然闭口状态，微表情异步回应。'
+
+    def _default_combat():
+        if lang == 'en':
+            return (
+                '1x real-time high-speed continuous exchange (zero slow-motion, first strike lands within 1 second); '
+                'grounded body weight and balance recovery, non-turn-taking attacks with varied choreography, '
+                'persistent injury fatigue affecting breath and stance, weapon hand lock, and dynamic speed device per cut.'
+            )
+        return (
+            '全程1×真实极速连续攻防（开场一秒内落下首招，节奏紧促凌厉）；'
+            '双方真实连续攻防、遵循体重重心物理与失衡卸力、整段招式丰富少重复；'
+            '生理左手/右手武器锁定，伤势持续影响呼吸与重心，环境破坏只增不减维持损毁态，'
+            '每镜配备贴身手持跟拍与动态拖影或甩镜模糊速度装置。'
+        )
+
+    def _default_story_goal():
+        if lang == 'en':
+            if tpl == 'action_physics_choreography':
+                return f'{subject or "Two fighters"} engage in a grounded multi-zone physical exchange ending on {end_st or "decisive disarmed standoff"}.'
+            if tpl == 'micro_insert_bridge':
+                return f'3-5s causal micro-insert bridging {subject or "hand/prop action"} into the next cut with 0.5s emotional residue.'
+            return f'{subject or "Characters"} complete a restrained dramatic exchange with clear subtext and emotional landing.'
+        if tpl == 'action_physics_choreography':
+            return f'{subject or "交战双方"}在连续多战区完成高密度近身攻防，最终落点定格于{end_st or "失衡控场收束"}。'
+        if tpl == 'micro_insert_bridge':
+            return f'3–5秒因果微距补镜：承接前镜截帧完成{subject or "手部/关键道具接触动作"}，留足0.5秒情绪余韵桥接下一镜。'
+        return f'{subject or "在场角色"}通过克制微表演、停顿与潜台词完成本场情绪转折与信息落点。'
+
+    def _default_optics():
+        if medium == '2d_anime':
+            return '版面占比分层明确、层间视差与固定透视消失点，切镜以硬切推进。' if lang == 'zh' else 'Layered cel framing with stable vanishing point and hard cuts.'
+        if tpl == 'action_physics_choreography':
+            if lang == 'en':
+                return '35mm/wide-angle close kinetic handheld tracking ("camera as third fighter"), foreground pillar wipes, OTS whip-pans, and impact shake.'
+            return '35mm/超广角贴身手持跟拍（摄影机当第三名拳手），借过柱前景遮挡切镜、贴脸过肩急甩与撞击真实震镜。'
+        if lang == 'en':
+            return f'{camera_clause}. Discrete locked FOV blocks (63°/47°/29°/18°), naturalistic 35mm live-action texture with foreground framing, calm 1–2 km/h glide, clean headroom.'
+        return f'{camera_clause}。离散锁定视角（63°/47°/29°/18° FOV），35mm/50mm 实拍质感与自然前景遮挡，平滑克制运镜（约 1–2 km/h 推速），保持头顶留白与稳定轴线。'
+
+    story_goal = str(spec.get('story_goal') or '').strip() or _default_story_goal()
+    ref_auth = str(spec.get('reference_authority') or '').strip() or (
+        _default_ref_auth() if (refs_list or tpl in ('drama_script_supervisor', 'action_physics_choreography', 'micro_insert_bridge')) else ''
+    )
+    spatial_map = str(spec.get('spatial_map') or '').strip() or _default_spatial()
+    prop_ledger = str(spec.get('prop_ledger') or '').strip() or (
+        _default_prop() if tpl in ('drama_script_supervisor', 'action_physics_choreography', 'micro_insert_bridge') else ''
+    )
+    speaker_lock = str(spec.get('speaker_lock') or '').strip() or (
+        _default_speaker() if (tpl == 'drama_script_supervisor' or dialogue) else ''
+    )
+    combat_physics = str(spec.get('combat_physics') or '').strip() or (
+        _default_combat() if tpl == 'action_physics_choreography' else ''
+    )
+    optics_spec = str(spec.get('optics_spec') or '').strip() or _default_optics()
+
+    lines = []
+    if lang == 'en':
+        lines.append(f'[STORY GOAL] {story_goal}')
+        if ref_auth:
+            lines.append(f'[REFERENCE AUTHORITY] {ref_auth}')
+        lines.append(f'[LOCATION MAP] {spatial_map}')
+        if prop_ledger:
+            lines.append(f'[PROP LEDGER] {prop_ledger}')
+        if combat_physics:
+            lines.append(f'[COMBAT PHYSICS] {combat_physics}')
+        if speaker_lock:
+            lines.append(f'[SPEAKER LOCK] {speaker_lock}')
+        lines.append(f'[OPTICS & CAMERA] {optics_spec}')
+        if style_clause:
+            lines.append(f'[LIGHTING & TEXTURE] {style_clause}')
+        else:
+            lines.append('[LIGHTING & TEXTURE] Motivated directional light with crisp shadow hierarchy, natural skin texture, and clean sharp frame.')
+    else:
+        lines.append(f'【剧情目标】{story_goal}')
+        if ref_auth:
+            lines.append(f'【参考素材职责】{ref_auth}')
+        lines.append(f'【空间基准】{spatial_map}')
+        if prop_ledger:
+            lines.append(f'【道具账本】{prop_ledger}')
+        if combat_physics:
+            lines.append(f'【动作物理锁】{combat_physics}')
+        if speaker_lock:
+            lines.append(f'【SPEAKER LOCK】{speaker_lock}')
+        lines.append(f'【光学与运镜】{optics_spec}')
+        if style_clause:
+            lines.append(f'【光影质感】{style_clause}')
+        else:
+            lines.append('【光影质感】单一动机主光切出清晰明暗层次，保留真实肤质纹理与自然前景遮挡，画面锐利清晰。')
+
+    shot_lines = []
+    if shots_timeline:
+        for idx, item in enumerate(shots_timeline, 1):
+            if not isinstance(item, dict):
+                continue
+            t_rng = str(item.get('time') or f'00:{(idx-1)*4:02d}-00:{idx*4:02d}').strip()
+            t_scale = str(item.get('scale') or '').strip()
+            t_fov = str(item.get('fov') or '').strip()
+            t_cam = str(item.get('camera') or '').strip()
+            t_sub = str(item.get('subject') or subject).strip()
+            t_act = str(item.get('action') or '').strip()
+            t_res = str(item.get('restraint') or '').strip()
+            t_pause = item.get('pause_sec')
+            t_spd = str(item.get('speed_device') or '').strip()
+            t_dmg = str(item.get('damage_state') or '').strip()
+            t_dlg = str(item.get('dialogue') or '').strip()
+            t_sfx = str(item.get('sfx') or '').strip()
+            is_hard_cut = bool(item.get('hard_cut', idx < len(shots_timeline)))
+            if lang == 'en':
+                bits = [x for x in (t_scale, t_fov, t_cam, t_sub, t_act) if x]
+                if t_res:
+                    bits.append(f'restrained micro-acting: {t_res}')
+                if t_pause is not None:
+                    bits.append(f'hold {t_pause}s pause for emotion to land')
+                if t_spd:
+                    bits.append(f'speed device: {t_spd}')
+                if t_dmg:
+                    bits.append(f'persistent state: {t_dmg}')
+                if t_dlg:
+                    q = _quote(t_dlg)
+                    bits.append(f'{{Dialogue: {q}}}' if model == 'seedance' else f'Dialogue: {q}')
+                if t_sfx:
+                    bits.append(f'<SFX: {t_sfx}>' if model == 'seedance' else f'SFX: {t_sfx}')
+                cut_tail = ' HARD CUT.' if is_hard_cut else ''
+                shot_lines.append(f'Shot {idx} [{t_rng}]: ' + ', '.join(bits) + '.' + cut_tail)
+            else:
+                bits = [x for x in (t_scale, t_fov, t_cam, t_sub, t_act) if x]
+                if t_res:
+                    bits.append(f'克制微表演：{t_res}')
+                if t_pause is not None:
+                    bits.append(f'停留{t_pause}秒让情绪落定')
+                if t_spd:
+                    bits.append(f'速度装置：{t_spd}')
+                if t_dmg:
+                    bits.append(f'状态延续：{t_dmg}')
+                if t_dlg:
+                    if model == 'seedance':
+                        bits.append(f'{{对白：{_quote(t_dlg)}}}')
+                    elif model == 'happywan':
+                        bits.append(f'台词：{_quote(t_dlg, cjk_brackets=True)}')
+                    else:
+                        bits.append(f'台词：{_quote(t_dlg)}')
+                if t_sfx:
+                    bits.append(f'<音效：{t_sfx}>' if model == 'seedance' else f'音效：{t_sfx}')
+                cut_tail = ' HARD CUT' if is_hard_cut else ''
+                shot_lines.append(f'镜头{idx} [{t_rng}]：' + '，'.join(bits) + '。' + cut_tail)
+    else:
+        single_bits = [x for x in (subject, action or ('按因果推进单镜物理动作并稳固落位' if lang == 'zh' else 'executes clean causal physical beat'), end_st) if x]
+        if dialogue:
+            if model == 'seedance':
+                single_bits.append(f'{{对白：{_quote(dialogue)}}}' if lang == 'zh' else f'{{Dialogue: {_quote(dialogue)}}}')
+            elif model == 'happywan':
+                single_bits.append(f'台词：{_quote(dialogue, cjk_brackets=True)}' if lang == 'zh' else f'Dialogue: {_quote(dialogue)}')
+            else:
+                single_bits.append(f'台词：{_quote(dialogue)}' if lang == 'zh' else f'Dialogue: {_quote(dialogue)}')
+        if sfx:
+            single_bits.append(f'<音效：{sfx}>' if (model == 'seedance' and lang == 'zh') else (f'<SFX: {sfx}>' if model == 'seedance' else f'SFX: {sfx}'))
+        if lang == 'en':
+            if tpl == 'drama_script_supervisor':
+                single_bits.append('subtle eye shift, hold 0.5s pause after line')
+            shot_lines.append('Shot 1 [00:00-00:05]: ' + ', '.join(single_bits) + '.')
+        else:
+            if tpl == 'drama_script_supervisor':
+                single_bits.append('克制微表情，说完停留0.5秒让情绪落定')
+            elif tpl == 'micro_insert_bridge':
+                single_bits.append('保留0.5秒动作后情绪余韵')
+            shot_lines.append('镜头1 [00:00-00:05]：' + '，'.join(single_bits) + '。')
+
+    lines.append(('[SHOT LIST]\n' if lang == 'en' else '【逐镜】\n') + '\n'.join(shot_lines))
+
+    amb_val = ambient or ('纯现场环境音、自然实景呼吸声' if lang == 'zh' else 'pure diegetic room tone and natural ambient sound')
+    if model == 'veo':
+        footer = (
+            f'Ambient noise: {amb_val}, no background music. Clean text-free frame.'
+            if lang == 'en'
+            else f'Ambient noise: {amb_val}，无背景配乐。洁净无字无字幕画面。'
+        )
+        neg = 'subtitles, watermark, background music' if lang == 'en' else '字幕，水印，背景音乐'
+    elif model == 'seedance':
+        footer = (
+            f'Audio timeline: {amb_val}; (zero BGM, clean text-free frame).'
+            if lang == 'en'
+            else f'声音时间线：{amb_val}；（无背景配乐，洁净无字无字幕画面）。'
+        )
+        neg = 'subtitles, text overlay, background music' if lang == 'en' else '字幕，花字，背景音乐'
+    elif model == 'happywan':
+        footer = (
+            f'Audio: {amb_val}, zero background music, clean text-free frame.'
+            if lang == 'en'
+            else f'声音：{amb_val}，无背景音乐、洁净无字无字幕画面。'
+        )
+        neg = ''
+    elif model in ('omni', 'runway', 'luma'):
+        footer = (
+            f'Audio: {amb_val}, pure diegetic sound, zero BGM, clean text-free frame.'
+            if lang == 'en'
+            else f'声音：{amb_val}，纯现场环境音（无背景音乐），洁净无字无字幕画面。'
+        )
+        neg = ''
+    elif model == 'hailuo':
+        footer = (
+            f'Audio: {amb_val}, clean text-free frame. Non-diegetic music: N/A.'
+            if lang == 'en'
+            else f'声音：{amb_val}，洁净无字无字幕画面。非叙事性音乐：N/A。'
+        )
+        neg = 'Non-diegetic music: N/A' if lang == 'en' else '非叙事性音乐：N/A'
+    else:
+        footer = (
+            f'Audio: {amb_val}, pure diegetic sound, zero BGM, clean text-free frame.'
+            if lang == 'en'
+            else f'声音：{amb_val}，纯现场环境音（无背景音乐），洁净无字无字幕画面。'
+        )
+        neg = 'subtitles, camera shake, extra limbs' if lang == 'en' else '字幕，多余肢体，画面撕裂'
+    lines.append(footer)
+    return '\n'.join(lines), neg
+
+
 def _format_for_model(spec, camera_clause, style_clause, *, lang, medium):
+    if any(spec.get(k) for k in _DIRECTOR_MODULE_KEYS):
+        return render_director_prompt_modules(spec, camera_clause, style_clause, lang=lang, medium=medium)
     model = spec['model']
     subject = str(spec.get('subject') or '').strip()
     action = str(spec.get('action') or '').strip()
@@ -1699,8 +2189,35 @@ def _format_for_model(spec, camera_clause, style_clause, *, lang, medium):
     if model == 'midjourney':
         segs = [x for x in (subj_action, env, style_clause, camera_clause) if x]
         prompt = (', '.join(segs) if lang == 'en' else '，'.join(segs))
-        if aspect:
-            prompt = f'{prompt} --ar {aspect}'
+        flags = []
+        sub = str(spec.get('submodel') or '').strip().lower()
+        sub_is_niji = sub in ('niji', 'niji6', 'niji7', 'niji8')
+        if aspect and '--ar ' not in prompt:
+            flags.append(f'--ar {aspect}')
+        if '--niji' not in prompt and '--v ' not in prompt:
+            if sub_is_niji:
+                niji_ver = sub[4:] if len(sub) > 4 else '6'
+                flags.append(f'--niji {niji_ver}')
+            elif medium == '2d_anime':
+                flags.append('--niji 6')
+        if '--raw' not in prompt and '--style raw' not in prompt:
+            if spec.get('mj_raw') is True or (
+                spec.get('mj_raw') is not False and medium != '2d_anime' and not sub_is_niji
+            ):
+                flags.append('--raw')
+        for flag_name, spec_key in (
+            ('--sref', 'sref'),
+            ('--sw', 'sw'),
+            ('--oref', 'oref'),
+            ('--ow', 'ow'),
+            ('--stylize', 'stylize'),
+            ('--no', 'no_terms'),
+        ):
+            val = spec.get(spec_key)
+            if val is not None and str(val).strip() and f'{flag_name} ' not in prompt:
+                flags.append(f'{flag_name} {str(val).strip()}')
+        if flags:
+            prompt = f'{prompt} {" ".join(flags)}'.strip()
         return prompt, ''
 
     # gpt_image, seedream, nano3
@@ -1797,6 +2314,17 @@ def _normalize_shot_spec(raw):
     else:
         reference_strategy = None
 
+    prompt_template = raw.get('prompt_template')
+    if prompt_template is not None and str(prompt_template).strip():
+        prompt_template = str(prompt_template).strip().lower()
+        if prompt_template not in PROMPT_BLUEPRINTS:
+            raise ValueError(
+                f'Unknown prompt_template {prompt_template!r}; '
+                f'choose from {", ".join(PROMPT_BLUEPRINTS)}'
+            )
+    else:
+        prompt_template = None
+
     return {
         **raw,
         'model': model,
@@ -1812,6 +2340,7 @@ def _normalize_shot_spec(raw):
         'film_stock': film_stock,
         'optical_filter': optical_filter,
         'reference_strategy': reference_strategy,
+        'prompt_template': prompt_template,
         'back_to_front_reveal': bool(raw.get('back_to_front_reveal')),
     }
 
@@ -1880,7 +2409,7 @@ def compile_shot_prompt(spec):
     return out
 
 
-def compile_storyboard(shots, cast_bible=None, defaults=None, *, workflow_mode=None, genre=None):
+def compile_storyboard(shots, cast_bible=None, defaults=None, *, workflow_mode=None, genre=None, quick=False, board_meta=None):
     """Compile a storyboard shot list and run workflow-aware cast-bible + blocking + prompt validation."""
     if not isinstance(shots, list):
         raise ValueError('shots must be a list of shot objects')
@@ -1910,9 +2439,21 @@ def compile_storyboard(shots, cast_bible=None, defaults=None, *, workflow_mode=N
         valid_camera_moves=CINEMATIC_CAMERA_MOVES,
         workflow_mode=workflow_mode,
         genre=genre,
+        strict_richness=not quick,
+        viral_discipline=not quick,
     )
-    merged_warnings = list(dict.fromkeys(all_warnings + list(board_res['warnings'])))
-    return {
+    triad_res = None
+    if not quick:
+        triad_res = prompt_guard.audit_triad_storyboard(
+            board_shots, genre=genre, workflow_mode=board_res.get('workflow_mode') or workflow_mode,
+            board_meta=board_meta,
+        )
+    merged_warnings = list(dict.fromkeys(
+        all_warnings
+        + list(board_res['warnings'])
+        + (list(triad_res['warnings']) if triad_res is not None else [])
+    ))
+    out = {
         'status': board_res['status'],
         'workflow_mode': board_res.get('workflow_mode'),
         'shots': compiled_shots,
@@ -1920,6 +2461,13 @@ def compile_storyboard(shots, cast_bible=None, defaults=None, *, workflow_mode=N
         'errors': list(board_res['errors']),
         'warnings': merged_warnings,
     }
+    if triad_res is not None:
+        out['triad_audit'] = triad_res
+    if genre:
+        card = build_genre_action_card(genre)
+        if card is not None:
+            out['action_card'] = card
+    return out
 
 
 def _write_new_json(out_path, payload):
@@ -1954,7 +2502,9 @@ def cmd_compile(args):
         k: getattr(args, k)
         for k in ('model', 'submodel', 'medium', 'lang', 'scale', 'lens', 'camera_move', 'speed', 'phase',
                   'trigger', 'end_state', 'subject', 'action', 'environment', 'lighting',
-                  'film_stock', 'optical_filter', 'reference_strategy', 'dialogue', 'sfx', 'ambient', 'duration', 'aspect',
+                  'film_stock', 'optical_filter', 'reference_strategy', 'prompt_template',
+                  'spatial_map', 'prop_ledger', 'speaker_lock', 'reference_authority', 'combat_physics',
+                  'dialogue', 'sfx', 'ambient', 'duration', 'aspect',
                   'camera_side', 'flow_direction', 'style_notes', 'edit_instruction',
                   'on_screen_text', 'character_orientation')
         if getattr(args, k, None) is not None
@@ -1974,7 +2524,11 @@ def cmd_compile(args):
         wf_mode = getattr(args, 'workflow_mode', None) or (payload.get('workflow_mode') if isinstance(payload, dict) else None)
         genre = getattr(args, 'genre', None) or (payload.get('genre') if isinstance(payload, dict) else None)
         bible = editor.read_json(args.cast_bible) if getattr(args, 'cast_bible', None) else {}
-        result = compile_storyboard(shots_list, cast_bible=bible, defaults=defaults, workflow_mode=wf_mode, genre=genre)
+        result = compile_storyboard(
+            shots_list, cast_bible=bible, defaults=defaults,
+            workflow_mode=wf_mode, genre=genre, quick=bool(getattr(args, 'quick', False)),
+            board_meta=payload if isinstance(payload, dict) else None,
+        )
     else:
         result = compile_shot_prompt(defaults)
 
@@ -1984,14 +2538,16 @@ def cmd_compile(args):
     return result
 
 
-def scaffold_paper_edit(shots, *, genre=None, workflow_mode=None, title=None, viral_gate=False):
-    """Build an openedit.paper_edit.v1 pre-shoot timeline skeleton with handles and triad audit."""
+def scaffold_paper_edit(shots, *, genre=None, workflow_mode=None, title=None, viral_gate=False, board_meta=None):
+    """Build an openedit.paper_edit.v1 pre-shoot timeline skeleton with handles, triad audit, and low-budget iteration protocol."""
     shot_list = [s for s in (shots or []) if isinstance(s, dict)]
     triad = prompt_guard.audit_triad_storyboard(
-        shot_list, genre=genre, workflow_mode=workflow_mode, viral_gate=viral_gate,
+        shot_list, genre=genre, workflow_mode=workflow_mode, viral_gate=viral_gate, board_meta=board_meta,
     )
     timeline_beats = []
+    recommended_micro_inserts = []
     cursor = 0.0
+    prev_entry = None
     for idx, s in enumerate(shot_list):
         sid = str(s.get('id') or f'shot[{idx}]')
         dur_raw = s.get('duration')
@@ -2003,6 +2559,21 @@ def scaffold_paper_edit(shots, *, genre=None, workflow_mode=None, title=None, vi
         rec_gen = round(dur + handles * 2.0, 2) if dur is not None else None
         if dur is not None:
             cursor += dur
+        if dur is not None and dur <= 5.0:
+            prod_tier = 'micro_insert_3_5s'
+        elif dur is not None and dur >= 12.0:
+            prod_tier = 'draft_then_flagship_multishot'
+        else:
+            prod_tier = 'draft_probe_to_flagship'
+        if prev_entry is not None and prev_entry[1] is not None and dur is not None:
+            if prev_entry[1] >= 8.0 and dur >= 8.0:
+                recommended_micro_inserts.append({
+                    'between': [prev_entry[0], sid],
+                    'suggested_duration_sec': 3.5,
+                    'template': 'micro_insert_bridge',
+                    'reason': 'Both adjacent shots are >=8.0s; insert a 3-5s causal hand/prop/eyes close-up bridge from extracted tail frame.',
+                })
+        prev_entry = (sid, dur)
         timeline_beats.append({
             'id': sid,
             'start_sec': start_sec,
@@ -2010,6 +2581,7 @@ def scaffold_paper_edit(shots, *, genre=None, workflow_mode=None, title=None, vi
             'duration_sec': dur,
             'handles_sec': handles,
             'recommended_gen_duration_sec': rec_gen,
+            'production_tier': prod_tier,
             'scale': prompt_guard._extract_shot_scale(s),
             'camera_move': s.get('camera_move'),
             'beat_change': s.get('beat_change') or s.get('narrative_beat'),
@@ -2019,6 +2591,7 @@ def scaffold_paper_edit(shots, *, genre=None, workflow_mode=None, title=None, vi
             'audio_bridge': s.get('audio_bridge'),
             'exit_residue_sec': s.get('exit_residue_sec', 0.5),
         })
+    micro_insert_slots = [b['id'] for b in timeline_beats if b['production_tier'] == 'micro_insert_3_5s']
     return {
         'schema': 'openedit.paper_edit.v1',
         'title': title or '',
@@ -2031,6 +2604,12 @@ def scaffold_paper_edit(shots, *, genre=None, workflow_mode=None, title=None, vi
             'paper_cv': triad['metrics']['paper_cv'],
             'triad_status': triad['status'],
         },
+        'iteration_protocol': {
+            'draft_probe_first': True,
+            'micro_insert_slots': micro_insert_slots,
+            'targeted_reshoot_budget': '15%-25%',
+            'recommended_micro_inserts': recommended_micro_inserts,
+        },
         'timeline_beats': timeline_beats,
         'triad_audit': triad,
     }
@@ -2039,10 +2618,12 @@ def scaffold_paper_edit(shots, *, genre=None, workflow_mode=None, title=None, vi
 def cmd_lint(args):
     refs = list(getattr(args, 'ref', None) or [])
     prompt_text = getattr(args, 'prompt', None)
-    strict_richness = bool(getattr(args, 'strict_richness', False))
-    viral_discipline = bool(getattr(args, 'viral_discipline', False))
+    quick = bool(getattr(args, 'quick', False))
+    has_shots = bool(getattr(args, 'shots', None))
+    strict_richness = bool(getattr(args, 'strict_richness', False)) or (has_shots and not quick)
+    viral_discipline = bool(getattr(args, 'viral_discipline', False)) or (has_shots and not quick)
     viral_gate = bool(getattr(args, 'viral_gate', False))
-    triad_gate = bool(getattr(args, 'triad_gate', False))
+    triad_gate = bool(getattr(args, 'triad_gate', False)) or (has_shots and not quick)
     paper_edit_out = getattr(args, 'paper_edit_out', None)
     is_video = bool(getattr(args, 'is_video', False))
     model_name = getattr(args, 'model', None)
@@ -2075,6 +2656,7 @@ def cmd_lint(args):
     wf_mode = getattr(args, 'workflow_mode', None)
     genre = getattr(args, 'genre', None)
     shots_title = None
+    shots_payload = None
     if getattr(args, 'cast_bible', None) or getattr(args, 'shots', None):
         bible = editor.read_json(args.cast_bible) if getattr(args, 'cast_bible', None) else {}
         shots_payload = editor.read_json(args.shots) if getattr(args, 'shots', None) else []
@@ -2097,6 +2679,7 @@ def cmd_lint(args):
             raise ValueError(f'{flag_name} requires --shots <storyboard.json>')
         triad_res = prompt_guard.audit_triad_storyboard(
             shots_list, genre=genre, workflow_mode=wf_mode, viral_gate=viral_gate,
+            board_meta=shots_payload if isinstance(shots_payload, dict) else None,
         )
     if not prompt_text and board_res is None:
         raise ValueError('Provide --prompt or --shots/--cast-bible to lint')
@@ -2123,9 +2706,15 @@ def cmd_lint(args):
         res['narrative_audit'] = narr_res
     if triad_res is not None:
         res['triad_audit'] = triad_res
+    if genre:
+        card = build_genre_action_card(genre)
+        if card is not None:
+            res['action_card'] = card
+            res['recommended_blueprints'] = list(card['blueprints'])
     if paper_edit_out:
         pe = scaffold_paper_edit(
             shots_list, genre=genre, workflow_mode=wf_mode, title=shots_title, viral_gate=viral_gate,
+            board_meta=shots_payload if isinstance(shots_payload, dict) else None,
         )
         res['paper_edit_output'] = _write_new_json(paper_edit_out, pe)
     if prompt_text and (is_video or (model_name in VIDEO_MODELS)):
@@ -2144,7 +2733,7 @@ def main():
     p_list = sub.add_parser('list', help='List camera moves, phases, scales, lenses, lighting, film stocks, models, workflows, and genres')
     p_list.add_argument(
         '--category',
-        choices=('all', 'camera', 'phase', 'scale', 'lens', 'lighting', 'film_stock', 'optical_filter', 'reference_strategies', 'models', 'workflows', 'genres', 'model_profiles', 'blueprints'),
+        choices=('all', 'camera', 'phase', 'scale', 'lens', 'lighting', 'film_stock', 'optical_filter', 'reference_strategies', 'models', 'workflows', 'genres', 'model_profiles', 'blueprints', 'prompt_blueprints'),
         default='all',
     )
 
@@ -2171,6 +2760,12 @@ def main():
     p_cmp.add_argument('--film-stock', choices=tuple(FILM_STOCK_PRESETS))
     p_cmp.add_argument('--optical-filter', choices=tuple(OPTICAL_FILTER_PRESETS))
     p_cmp.add_argument('--reference-strategy', choices=prompt_guard.REFERENCE_STRATEGIES, help='Reference routing strategy: asset_modular, keyframe_anchored, or pure_t2v')
+    p_cmp.add_argument('--prompt-template', choices=tuple(PROMPT_BLUEPRINTS), help='Director-bible multi-module template: drama_script_supervisor, action_physics_choreography, or micro_insert_bridge')
+    p_cmp.add_argument('--spatial-map', help='Explicit spatial coordinate / LOCATION MAP lock')
+    p_cmp.add_argument('--prop-ledger', help='Explicit prop hand/pocket ownership & persistent damage ledger')
+    p_cmp.add_argument('--speaker-lock', help='Explicit SPEAKER LOCK rule (only active speaker moves lips)')
+    p_cmp.add_argument('--reference-authority', help='Explicit REFERENCE AUTHORITY boundary per attached reference')
+    p_cmp.add_argument('--combat-physics', help='Explicit anti-turn-taking combat physics & injury persistence rules')
     p_cmp.add_argument('--back-to-front-reveal', action='store_true', help='Allow pairing a back-view keyframe with a front portrait ref for turn-around reveals')
     p_cmp.add_argument('--dialogue')
     p_cmp.add_argument('--sfx')
@@ -2190,6 +2785,7 @@ def main():
     p_cmp.add_argument('--cast-bible', help='Optional cast-bible.json path for batch validation')
     p_cmp.add_argument('--workflow-mode', choices=prompt_guard.WORKFLOW_MODES)
     p_cmp.add_argument('--genre', choices=tuple(GENRE_WORKFLOW_MATRIX))
+    p_cmp.add_argument('--quick', action='store_true', help='Skip default triad/richness/viral storyboard checks for a quick compile')
     p_cmp.add_argument('--out', help='Optional new JSON output path')
 
     p_lint = sub.add_parser('lint', help='Lint prompt hygiene, camera conflicts, medium leakage, model rules, and storyboard blocking')
@@ -2216,6 +2812,7 @@ def main():
     p_lint.add_argument('--paper-edit-out', help='Write openedit.paper_edit.v1 pre-shoot timeline skeleton JSON from --shots')
     p_lint.add_argument('--workflow-mode', choices=prompt_guard.WORKFLOW_MODES)
     p_lint.add_argument('--genre', choices=tuple(GENRE_WORKFLOW_MATRIX))
+    p_lint.add_argument('--quick', action='store_true', help='Opt out of default triad/richness/viral checks when linting --shots')
 
     args = parser.parse_args()
     try:
