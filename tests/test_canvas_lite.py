@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -373,23 +374,45 @@ class CanvasLiteTests(unittest.TestCase):
             self.assertIn('Reference overload warning', warn_txt)
             self.assertIn('Director spatial-coordinate warning', warn_txt)
 
-            # 3. Real FFmpeg extract-frame & extract-voice end-to-end onto canvas
+            # 3. FFmpeg extract-frame & extract-voice end-to-end onto canvas (real FFmpeg locally; mocked fallback on minimal CI runners)
             sample_mp4 = pdir / 'assets' / 'clip_src.mp4'
             sample_mp4.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run([
-                'ffmpeg', '-hide_banner', '-v', 'error', '-nostdin', '-y',
-                '-f', 'lavfi', '-i', 'color=c=#334155:s=320x180:r=24:d=2.0',
-                '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=2.0',
-                '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', str(sample_mp4),
-            ], check=True)
-            canvas_store.upsert_node(
-                'ext-demo', 'clip1', kind='video', title='源镜头',
-                file_path=str(sample_mp4), duration=2.0, engine_dir=eng,
-            )
-            ef = canvas_store.extract_frame_to_canvas('ext-demo', 'clip1', 'clip1_tail', engine_dir=eng)
+            if shutil.which('ffmpeg'):
+                subprocess.run([
+                    'ffmpeg', '-hide_banner', '-v', 'error', '-nostdin', '-y',
+                    '-f', 'lavfi', '-i', 'color=c=#334155:s=320x180:r=24:d=2.0',
+                    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=2.0',
+                    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', str(sample_mp4),
+                ], check=True)
+                canvas_store.upsert_node(
+                    'ext-demo', 'clip1', kind='video', title='源镜头',
+                    file_path=str(sample_mp4), duration=2.0, engine_dir=eng,
+                )
+                ef = canvas_store.extract_frame_to_canvas('ext-demo', 'clip1', 'clip1_tail', engine_dir=eng)
+                ev = canvas_store.extract_voice_to_canvas('ext-demo', 'clip1', 'voice_a', start=0.2, duration=1.0, engine_dir=eng)
+            else:
+                import runtime_core as _rc
+
+                sample_mp4.write_bytes(b'\x00\x00\x00\x18ftypmp42')
+                canvas_store.upsert_node(
+                    'ext-demo', 'clip1', kind='video', title='源镜头',
+                    file_path=str(sample_mp4), duration=2.0, engine_dir=eng,
+                )
+
+                def _fake_ffmpeg(cmd, **kwargs):
+                    out = Path(cmd[-1])
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    out.write_bytes(b'\x89PNG\r\n\x1a\n' if out.suffix.lower() == '.png' else b'RIFF\x00\x00\x00\x00WAVE')
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+
+                with patch.object(_rc, 'tool', return_value='ffmpeg'), \
+                        patch.object(_rc, 'probe', return_value={'duration': 2.0, 'has_audio': True}), \
+                        patch('subprocess.run', side_effect=_fake_ffmpeg):
+                    ef = canvas_store.extract_frame_to_canvas('ext-demo', 'clip1', 'clip1_tail', engine_dir=eng)
+                    ev = canvas_store.extract_voice_to_canvas('ext-demo', 'clip1', 'voice_a', start=0.2, duration=1.0, engine_dir=eng)
+
             self.assertTrue(Path(ef['output_path']).is_file())
             self.assertEqual(ef['node']['kind'], 'image')
-            ev = canvas_store.extract_voice_to_canvas('ext-demo', 'clip1', 'voice_a', start=0.2, duration=1.0, engine_dir=eng)
             self.assertTrue(Path(ev['output_path']).is_file())
             self.assertEqual(ev['node']['kind'], 'asset')
             canvas_doc = canvas_store.load_canvas('ext-demo', engine_dir=eng)['canvas']
