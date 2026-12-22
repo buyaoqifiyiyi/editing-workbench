@@ -1,7 +1,9 @@
 from contextlib import nullcontext
 import json
 import os
+from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -46,6 +48,48 @@ class CatalogDriftClient(CraftMcpClient):
 
 
 class AdaptationTests(unittest.TestCase):
+    def test_effectcraft_composition_graph_and_missing_footage(self):
+        ticks = craft_adaptation.TICKS_PER_SECOND
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            present = root / 'present.png'
+            present.write_bytes(b'ok')
+            missing = root / 'missing.png'
+            snapshot = root / 'snap.ecproj'
+            snapshot.write_text(json.dumps({
+                'activeComp': 2,
+                'items': {
+                    '1': {'id': 1, 'name': 'Child', 'kind': {'type': 'Comp', 'layers': []}},
+                    '2': {'id': 2, 'name': 'Parent', 'kind': {'type': 'Comp', 'layers': [
+                        {'id': 10, 'name': 'Shape', 'source': {'type': 'Shape'},
+                         'in_point': 0, 'out_point': ticks, 'start_time': 0, 'stretch': 100.0},
+                        {'id': 11, 'name': 'Child', 'source': {'type': 'Comp', 'item': 1},
+                         'in_point': ticks // 4, 'out_point': ticks * 3 // 4, 'start_time': ticks // 4, 'stretch': 100.0},
+                        {'id': 12, 'name': 'Logo', 'source': {'type': 'Footage', 'item': 3},
+                         'in_point': 0, 'out_point': ticks, 'start_time': 0, 'stretch': 100.0},
+                    ]}},
+                    '3': {'id': 3, 'name': 'present.png', 'kind': {'type': 'Footage', 'kind': 'Still', 'path': str(present)}},
+                    '4': {'id': 4, 'name': 'missing.png', 'kind': {'type': 'Footage', 'kind': 'Still', 'path': str(missing)}},
+                    '5': {'id': 5, 'name': 'Solids', 'kind': {'type': 'Folder'}},
+                    '6': {'id': 6, 'name': 'Bg', 'kind': {'type': 'Solid'}},
+                    '7': {'id': 7, 'name': 'Unrelated', 'kind': {'type': 'Comp', 'layers': []}},
+                    '8': {'id': 8, 'name': 'Placeholder', 'kind': {'type': 'Footage', 'kind': 'Placeholder', 'path': str(missing)}},
+                },
+            }), encoding='utf-8')
+            full = craft_adaptation.effectcraft_composition_graph(snapshot, local=False)
+            self.assertEqual(full['scope'], 'project')
+            self.assertEqual(full['activeComp'], 2)
+            self.assertEqual({n['id'] for n in full['nodes']}, {1, 2, 3, 4, 6, 7, 8})
+            self.assertEqual(len(full['edges']), 2)
+            child_edge = next(e for e in full['edges'] if e['layer'] == 11)
+            self.assertEqual((child_edge['comp'], child_edge['source'], child_edge['index'],
+                              child_edge['inPoint'], child_edge['outPoint'], child_edge['startTime']),
+                             (2, 1, 2, 0.25, 0.75, 0.25))
+            local = craft_adaptation.effectcraft_composition_graph(snapshot, local=True)
+            self.assertEqual(local['scope'], 'active')
+            self.assertEqual({n['id'] for n in local['nodes']}, {1, 2, 3})
+            self.assertEqual(craft_adaptation.effectcraft_missing_footage(snapshot), [4])
+
     def test_single_template_override_never_expands_a_literal_selector_to_all(self):
         op = 'essential.revert'
         def args(control):

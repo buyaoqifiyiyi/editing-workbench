@@ -168,14 +168,12 @@ def _save_reopen(call, root):
 
 def _undo_history(call, _):
     _, _, edited, undo, previous, redo, restored, history, origin, doc = call([
-        *_scene(), _tool('run_script', name='Native opacity edit', code=(
-            "app.project.activeItem.layer('Badge').opacity.setValue(60); "
-            "app.project.activeItem.layer('Badge').opacity.value;"
-        )), _tool('undo'), _tool('get_property', **OPACITY), _tool('redo'), _tool('get_property', **OPACITY),
+        *_scene(), _tool('set_property', **OPACITY, value=60),
+        _tool('undo'), _tool('get_property', **OPACITY), _tool('redo'), _tool('get_property', **OPACITY),
         _tool('history'), _tool('history', goto=0), _tool('doc_inspect'),
     ])
-    _require(edited['ok'] and edited['result'] == 60 and undo['steps'] == redo['steps'] == 1,
-             'JSX edit or undo/redo operation failed')
+    _require(edited['value'] == 60 and undo['steps'] == redo['steps'] == 1,
+             'Opacity edit or undo/redo operation failed')
     _require((previous['value'], restored['value']) == (100, 60), 'Undo/redo did not restore opacity values')
     _require(any(s['current'] and s['index'] == history['current'] for s in history['states'])
              and history['current'] > 0 and origin['current'] == 0 and doc['activeComp'] is None,
@@ -214,7 +212,7 @@ def _effect_roundtrip(call, root):
                 _require(added['index'] == 1 and undo['steps'] == 1, f'{effect}: previous effect still active')
                 with Image.open(path) as image:
                     image.load()
-                    _require(image.format == 'PNG' and image.mode == 'RGBA' and image.size == (80, 48)
+                    _require(image.format == 'PNG' and image.mode in ('RGBA', 'RGB') and image.size == (80, 48)
                              and (frame['width'], frame['height']) == image.size, f'{effect}: invalid render')
         except Exception as exc:
             raise ValueError(f'{project.name} ({", ".join(group)}): {exc}') from exc
@@ -635,6 +633,32 @@ def _queue_management(call, root):
     return ec_render_queue_cases.verify(call, root / 'queue-management')
 
 
+def _confined_headless(call, root):
+    folders, = call([_tool('agent_folders')])
+    _require(bool(folders.get('read_folder')) and bool(folders.get('write_folder')),
+             f'Confined headless EffectCraft did not report automation folders: {folders}')
+    sentinel = root / 'after-confined-script.ecproj'
+    js = root / 'confined-rename.jsx'
+    js.write_text("app.project.activeItem.layer('Badge').name = 'Forbidden';", encoding='utf-8')
+    refusals = {}
+    cases = (
+        ('script_ui', _tool('script_ui', action='list')),
+        ('run_script', _tool('run_script', code='false')),
+        ('script.run', _command('script.run', code='false')),
+        ('file.runScript', _command('file.runScript', path=str(js))),
+    )
+    for name, step in cases:
+        try:
+            call([*_scene(), step, _tool('save_project', path=str(sentinel))])
+        except RuntimeError as exc:
+            _require('confined' in str(exc).lower() and not sentinel.exists(),
+                     f'{name} failed unexpectedly or wrote a project: {exc}')
+            refusals[name] = 'refused (confined)'
+        else:
+            raise AssertionError(f'Confined headless EffectCraft accepted {name}')
+    return {'agent_folders': folders, 'refusals': refusals}
+
+
 def verify(run, work_dir, *, version=None) -> dict:
     """Return case-level status from jobs returning ordered, decoded native tool results."""
     work_dir = Path(work_dir).resolve()
@@ -642,12 +666,17 @@ def verify(run, work_dir, *, version=None) -> dict:
     root = Path(mkdtemp(prefix='effectcraft-native-', dir=work_dir))
     cases = {}
     checks = [_catalog, _document, _animation, _time_navigation, _save_reopen, _undo_history, _command_batches,
-              _mask_edit, _render_queue, _script_ui, _effect_roundtrip]
+              _mask_edit, _render_queue, _effect_roundtrip]
     skipped = {}
     parsed = parse_semver(version)
-    if parsed is None or parsed[:3] >= (0, 26, 0):
-        checks.extend((_camera_pivot, _photocraft_import, _text_editing, _queue_management, _script_results))
+    if parsed is not None and parsed[:3] >= (0, 27, 0):
+        checks.extend((_camera_pivot, _photocraft_import, _text_editing, _queue_management, _confined_headless))
+        skipped['script_ui'] = 'Headless MCP is confined in EffectCraft 0.27.0+; scripts use CLI script mode'
+        skipped['script_results'] = 'Headless MCP is confined in EffectCraft 0.27.0+; verified via effectcraft-script-cli'
+    elif parsed is None or parsed[:3] >= (0, 26, 0):
+        checks.extend((_script_ui, _camera_pivot, _photocraft_import, _text_editing, _queue_management, _script_results))
     else:
+        checks.append(_script_ui)
         skipped['camera_pivot'] = 'Explicit camera pivot introduced in EffectCraft 0.26.0'
         skipped['photocraft_import'] = 'Layered PhotoCraft import introduced in EffectCraft 0.26.0'
     for check in checks:

@@ -13,6 +13,7 @@ import filmcraft_backend
 from resume_export import publish
 import runtime_core as core
 from openedit_engine.software_backends import CRAFT_DESKTOP_TOOLS
+from openedit_engine.software_detection import parse_semver
 
 # FilmCraft 0.21.0 crates/project/src/script.rs, ScriptColor::ALL. Exercised by the candidate suite.
 FILMCRAFT_SCRIPT_COLORS = (
@@ -302,7 +303,9 @@ def discover_commands(client, backend, query):
             entry['alternative_calls'] = {'auto_relink_folder': {
                 'tool': tool, 'arguments': {key: 'media.autoRelink', 'params': {'folder': None}},
             }}
-        if (backend == 'effectcraft' and client.server_version == '0.26.0' and row['id'] == 'text.setSelection'
+        parsed_ec = parse_semver(client.server_version or '')
+        if (backend == 'effectcraft' and parsed_ec is not None and parsed_ec[:3] >= (0, 26, 0)
+                and row['id'] == 'text.setSelection'
                 and isinstance(row.get('schema'), dict)
                 and set(row['schema'].get('properties') or {}) == {'layer', 'start', 'end'}):
             entry['input_note'] = ('Use start/end for anchor/caret positions. To select all on the active text '

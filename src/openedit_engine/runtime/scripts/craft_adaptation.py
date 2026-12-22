@@ -2,6 +2,16 @@
 import json
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
+
+TICKS_PER_SECOND = 254016000000
+_EC_FOOTAGE_TYPES = {
+    'Still': 'Image',
+    'Video': 'Video',
+    'Movie': 'Video',
+    'Audio': 'Audio',
+    'Placeholder': 'Placeholder',
+}
 
 CATALOG_FIELDS = {'filter': 'string', 'enabled_only': 'boolean', 'schemas': 'boolean', 'compact': 'boolean'}
 COMMAND_FIELDS = {'command', 'id'}
@@ -12,7 +22,7 @@ ALIASES = {
     'command_run': 'execute_command',
 }
 DEFAULT_FIELDS = {'execute_command': 'command', 'command_run': 'id'}
-EVIDENCE = 'https://github.com/storytold/effectcraft/blob/v0.26.0/docs/agents.md#tools'
+EVIDENCE = 'https://github.com/storytold/effectcraft/blob/v0.27.0/docs/agents.md#tools'
 METADATA = 'openedit_compatibility'
 
 
@@ -89,16 +99,79 @@ def graph_command(backend, name, arguments):
     return None
 
 
-def graph_script(command):
-    source = Path(__file__).with_name('composition_graph.jsx').read_text(encoding='utf-8')
-    local = 'true' if command == 'comp.miniFlowchart' else 'false'
-    return {'name': 'Inspect composition sources', 'code': source.rstrip() + '(' + local + ')'}
+def effectcraft_composition_graph(snapshot_path, *, local=False):
+    raw = json.loads(Path(snapshot_path).read_text(encoding='utf-8'))
+    items = raw.get('items') if isinstance(raw, dict) else None
+    if not isinstance(items, dict):
+        raise ValueError('EffectCraft project copy did not contain an items object')
+    active = raw.get('activeComp')
+    active_entry = items.get(str(active)) if type(active) is int else None
+    focus = active if isinstance(active_entry, dict) and (active_entry.get('kind') or {}).get('type') == 'Comp' else None
+    nodes = []
+    edges = []
+    neighbors = {focus} if focus is not None else set()
+    ordered = sorted(items.values(), key=lambda row: row.get('id', 0) if isinstance(row, dict) else 0)
+    for item in ordered:
+        if not isinstance(item, dict) or type(item.get('id')) is not int:
+            continue
+        kind = item.get('kind')
+        if not isinstance(kind, dict):
+            continue
+        kind_type = kind.get('type')
+        if kind_type == 'Folder':
+            continue
+        if kind_type == 'Comp':
+            node_type = 'Composition'
+        elif kind_type == 'Solid':
+            node_type = 'Solid'
+        elif kind_type == 'Footage':
+            node_type = _EC_FOOTAGE_TYPES.get(kind.get('kind'), 'Footage')
+        else:
+            node_type = str(kind_type or 'Item')
+        nodes.append({'id': item['id'], 'name': item.get('name', ''), 'type': node_type})
+        if kind_type != 'Comp':
+            continue
+        for index, layer in enumerate(kind.get('layers') or (), 1):
+            source_obj = layer.get('source') if isinstance(layer, dict) else None
+            source = source_obj.get('item') if isinstance(source_obj, dict) else None
+            if type(source) is not int:
+                continue
+            if local and item['id'] != focus and source != focus:
+                continue
+            edges.append({
+                'comp': item['id'],
+                'layer': layer['id'],
+                'name': layer.get('name', ''),
+                'index': index,
+                'source': source,
+                'inPoint': layer['in_point'] / TICKS_PER_SECOND,
+                'outPoint': layer['out_point'] / TICKS_PER_SECOND,
+                'startTime': layer['start_time'] / TICKS_PER_SECOND,
+                'stretch': layer['stretch'],
+            })
+            neighbors.add(item['id'])
+            neighbors.add(source)
+    if local:
+        nodes = [node for node in nodes if node['id'] in neighbors]
+    return {'scope': 'active' if local else 'project', 'activeComp': focus, 'nodes': nodes, 'edges': edges}
 
 
-def graph_result(marker, script):
-    if not isinstance(script, dict) or not script.get('ok') or not isinstance(script.get('result'), dict):
-        raise ValueError(f'EffectCraft could not inspect composition sources: {script}')
-    return {**marker, 'graph': script['result']}
+def effectcraft_missing_footage(snapshot_path):
+    raw = json.loads(Path(snapshot_path).read_text(encoding='utf-8'))
+    items = raw.get('items') if isinstance(raw, dict) else None
+    if not isinstance(items, dict):
+        raise ValueError('EffectCraft project copy did not contain an items object')
+    missing = []
+    for item in items.values():
+        if not isinstance(item, dict) or type(item.get('id')) is not int:
+            continue
+        kind = item.get('kind')
+        if not isinstance(kind, dict) or kind.get('type') != 'Footage' or kind.get('kind') == 'Placeholder':
+            continue
+        path = kind.get('path')
+        if isinstance(path, str) and path and not Path(path).exists():
+            missing.append(item['id'])
+    return sorted(missing)
 
 
 def checks_missing_footage(backend, tool, arguments):
@@ -106,27 +179,6 @@ def checks_missing_footage(backend, tool, arguments):
     return (backend == 'effectcraft' and tool in DEFAULT_FIELDS
             and (arguments.get('command') or arguments.get('id')) == 'file.findMissing'
             and isinstance(params, dict) and params.get('what') == 'footage')
-
-
-MISSING_FOOTAGE_SCRIPT = {
-    'name': 'Check linked footage files',
-    'code': '''(function () {
-        var result = [];
-        for (var i = 1; i <= app.project.numItems; i++) {
-            var item = app.project.item(i);
-            var file = item.file;
-            if (file && file.fsName && file.exists === false) result.push(item.id);
-        }
-        return result;
-    })()''',
-}
-
-
-def missing_footage_result(native, script):
-    missing = script.get('result') if isinstance(script, dict) and script.get('ok') is True else None
-    if not isinstance(missing, list) or any(type(item) is not int or item <= 0 for item in missing):
-        raise ValueError('EffectCraft could not verify the linked footage files')
-    return {**native, 'items': list(dict.fromkeys([*native['items'], *missing]))}
 
 
 def result_status_field(backend, tool, arguments):
@@ -164,9 +216,17 @@ def pending_desktop_action(tool, result):
 def finish_headless(backend, tool, arguments, result, invoke):
     graph = graph_command(backend, tool, arguments)
     if graph and result == {'frontend': graph}:
-        result = graph_result(result, invoke('run_script', graph_script(graph)))
+        with TemporaryDirectory(prefix='openedit-ec-graph-') as folder:
+            snapshot = Path(folder) / 'graph.ecproj'
+            invoke('execute_command', {'command': 'file.saveCopy', 'params': {'path': str(snapshot)}})
+            graph_data = effectcraft_composition_graph(snapshot, local=(graph == 'comp.miniFlowchart'))
+        result = {**result, 'graph': graph_data}
     if checks_missing_footage(backend, tool, arguments) and isinstance(result, dict) and 'items' in result:
-        result = missing_footage_result(result, invoke('run_script', MISSING_FOOTAGE_SCRIPT))
+        with TemporaryDirectory(prefix='openedit-ec-missing-') as folder:
+            snapshot = Path(folder) / 'missing.ecproj'
+            invoke('execute_command', {'command': 'file.saveCopy', 'params': {'path': str(snapshot)}})
+            missing = effectcraft_missing_footage(snapshot)
+        result = {**result, 'items': list(dict.fromkeys([*result['items'], *missing]))}
     action = pending_desktop_action(tool, result)
     if action:
         raise ValueError(action)

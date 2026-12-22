@@ -6,7 +6,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$zipUrl = "https://github.com/$Repo/archive/refs/heads/$Ref.zip"
+$refKind = if ($Ref -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { 'tags' } else { 'heads' }
+$zipUrl = "https://github.com/$Repo/archive/refs/$refKind/$Ref.zip"
 $tmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("openedit-bootstrap-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
 

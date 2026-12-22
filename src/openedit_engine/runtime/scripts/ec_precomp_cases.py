@@ -5,6 +5,7 @@ import json
 
 from PIL import Image
 
+from openedit_engine.software_detection import parse_semver
 from craft_rpc import extract_png_bytes
 from effectcraft_native_cases import _command, _require, _tool
 from file_hash import sha256
@@ -145,8 +146,10 @@ def _replace_footage(call, root, seed, main):
     return {'project': str(swapped), 'replaced': replacement['replaced'], 'parent_layer': group['layer']}
 
 
-def verify(run, root, session_call, inspect_template):
+def verify(run, root, session_call, inspect_template, *, version=None):
     root.mkdir()
+    parsed = parse_semver(version)
+    confined_open = parsed is not None and parsed[:3] >= (0, 27, 0)
     seed, grouped, edited, expanded = [root / name for name in ('seed.ecproj', 'grouped.ecproj', 'edit.ecproj', 'expanded.ecproj')]
 
     def call(steps, project=None):
@@ -171,8 +174,18 @@ def verify(run, root, session_call, inspect_template):
     _require(_same(originals, list(map(_rgba, call(_frames(parent), grouped)))), 'Creating trimmed child changed parent pixels')
     graph = _graph(call, grouped, root, parent, child, wrapper)
     footage = _replace_footage(call, root, seed, parent)
+    if confined_open:
+        try:
+            call([_command('layer.openSource', layer=wrapper)], grouped)
+        except RuntimeError as exc:
+            _require('confined' in str(exc).lower(), f'Unexpected layer.openSource failure: {exc}')
+        else:
+            raise AssertionError('Confined headless EffectCraft accepted layer.openSource')
+        open_nested = _command('comp.open', comp=child)
+    else:
+        open_nested = _command('layer.openSource', layer=wrapper)
     opened, info, area, _, _, _, mark, _, _ = call([
-        _command('layer.openSource', layer=wrapper), _command('comp.info'), _command('comp.workAreaToSelection', layers=[ids[1]]),
+        open_nested, _command('comp.info'), _command('comp.workAreaToSelection', layers=[ids[1]]),
         _command('comp.addMarker', time=.25, comment='Beat'),
         _tool('set_property', comp=child, layer=ids[1], path='transform/position', value=[92, 40]),
         _command('comp.close'), _command('markers.nested', layer=wrapper),

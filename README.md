@@ -1,14 +1,14 @@
-# OpenEdit Engine（纯开源 Agent 剪辑引擎 v1.6.1）
+# OpenEdit Engine（纯开源 Agent 剪辑引擎 v1.7.0）
 
 **OpenEdit Engine** 是一个面向 AI Agent（Codex、Antigravity、DSH、OpenCode 等）与命令行的**纯开源视频剪辑、动效合成与媒体处理引擎**，由 **ArtCraft FilmCraft**、**ArtCraft EffectCraft**、**FFmpeg / FFprobe** 以及可插拔本地开源 AI 音频/视觉工具组成，支持 **Windows x64 与 macOS（Apple Silicon / Intel）双平台一键部署**。
 
 > **架构声明**：自 `1.0.0` 起，引擎已全面移除商业剪辑宿主（剪映、DaVinci Resolve、Adobe Premiere / After Effects）依赖与历史独立桌面/Web 工作台（商业闭源适配基线已冻结并保存在 Git 标签 `archive/commercial-v0.6.3`）。
 
-## AI 制片平台开发版
+## AI 制片平台
 
 在 [Codex 侧栏](docs/mcp.md#codex-侧栏)打开「制片画布」，可查看素材关联、跟踪生成进度和费用，或在「API 渠道」管理密钥、模型与报价。图片和试看片直接发到当前对话，用户在对话里提意见，Agent 负责修改和交付。
 
-[制片操作指南](src/openedit_engine/runtime/references/production-canvas.md)包含可复制的分镜示例、跨集复用、预算、故障恢复和增量导出步骤。引擎发布基线仍为 1.6.1，本地 Codex 面板单独标记为开发版。
+[制片操作指南](src/openedit_engine/runtime/references/production-canvas.md)包含可复制的分镜示例、跨集复用、预算、故障恢复和增量导出步骤。引擎和 Codex 面板的正式版本均为 1.7.0。
 
 ## 新用户与 AI Agent 一键接入（傻瓜式 3 步）
 
@@ -159,7 +159,7 @@ $enginePython = Join-Path $engineVenv 'Scripts\python.exe'
 
 ## Agent 与 MCP 集成
 
-本次发行验证了 FilmCraft 0.21.0 和 EffectCraft 0.26.0。可查阅[两个剪辑后端的兼容记录](docs/craft-compatibility.md)和[其他组件的适配记录](docs/component-compatibility.md)，了解具体改动、验证结果及使用限制。
+本次发行验证了 FilmCraft 0.21.1 和 EffectCraft 0.27.0。可查阅[两个剪辑后端的兼容记录](docs/craft-compatibility.md)和[其他组件的适配记录](docs/component-compatibility.md)，了解具体改动、验证结果及使用限制。
 
 当前开发版可直接用 MCP `preview_frame` 查看已有 FC 时间线或 EC 合成的画面，用 `caption-export` 从 FC 工程按轨交付 SRT、WebVTT 和 TTML。EC 工程中的指定合成可作为透明叠层进入 FC 时间线。查看已有入口、原生命令与仍待接入的能力，请参阅 [FilmCraft 盘点](docs/upstream-filmcraft.md) 和 [EffectCraft 盘点](docs/upstream-effectcraft.md)。
 

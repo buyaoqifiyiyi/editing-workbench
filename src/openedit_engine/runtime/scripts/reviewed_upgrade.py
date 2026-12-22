@@ -231,6 +231,10 @@ def run(root, state, directory, *, custom_tools, rollback, min_age_hours, keep_v
             note_activation(ledger, result, core.read_json(path))
         except (OSError, ValueError) as exc:
             result['ledger_warning'] = str(exc)
-        if not custom_tools and candidates:
-            result['cloud_linux_sync'] = guard.sync_cloud_linux_tools(list(candidates), timeout=timeout)
+        upgraded = result.get('upgraded') or []
+        if not custom_tools and upgraded:
+            upgraded_tags = {app: scan['apps'][app]['latest_tag'] for app in upgraded}
+            result['cloud_linux_sync'] = guard.sync_cloud_linux_tools(
+                list(upgraded), target_tags=upgraded_tags, timeout=timeout,
+            )
         return result

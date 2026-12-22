@@ -117,7 +117,8 @@ class SoftwareDetectionTests(unittest.TestCase):
             ('0.20.1', 'verified', False),
             ('0.21.0', 'verified', False),
             ('0.21.0-rc.1', 'unverified_newer', True),
-            ('0.21.1', 'unverified_newer', True),
+            ('0.21.1', 'verified', False),
+            ('0.21.2', 'unverified_newer', True),
             ('0.19.9', 'older_than_baseline', True),
             ('unknown', 'unknown', True),
         ):
@@ -127,7 +128,7 @@ class SoftwareDetectionTests(unittest.TestCase):
                     patch.object(detection, '_tool_path', return_value=None):
                 fc = detection.detect_backends()['filmcraft']
             self.assertTrue(fc['selectable'])
-            self.assertEqual(fc['verified_baseline'], '0.21.0')
+            self.assertEqual(fc['verified_baseline'], '0.21.1')
             self.assertEqual(fc['version_status'], expected_status)
             if expect_warn:
                 self.assertTrue(fc['warning'])
@@ -156,13 +157,13 @@ class SoftwareDetectionTests(unittest.TestCase):
 
     def test_runtime_verified_version_upgrades_baseline_status(self):
         exe = 'filmcraft-cli.exe' if os.name == 'nt' else 'filmcraft-cli'
-        self.make_file(f'OpenEditTools/filmcraft-0.21.1/{exe}')
+        self.make_file(f'OpenEditTools/filmcraft-0.21.2/{exe}')
         self.make_file('OpenEditTools/upstream-state.json').write_text(
-            '{"schema_version": 1, "verified_versions": {"filmcraft": {"version": "0.21.1"}}}',
+            '{"schema_version": 1, "verified_versions": {"filmcraft": {"version": "0.21.2"}}}',
             encoding='utf-8',
         )
         with patch.object(detection.shutil, 'which', return_value=None), \
-                patch.object(detection, '_query_cli_version', return_value='0.21.1'), \
+                patch.object(detection, '_query_cli_version', return_value='0.21.2'), \
                 patch.object(detection, '_tool_path', return_value=None):
             fc_ok = detection.detect_backends()['filmcraft']
         self.assertEqual(fc_ok['version_status'], 'verified_runtime')

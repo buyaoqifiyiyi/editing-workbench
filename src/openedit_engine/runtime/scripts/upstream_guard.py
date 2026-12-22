@@ -412,7 +412,7 @@ def _run_micro_e2e(work_dir, *, output_kept):
             {
                 'text': '契约回归测试',
                 'start': 0.2,
-                'duration': 1.2,
+                'duration': 0.9,
                 'highlights': [{'start': 0, 'end': 2, 'color': '#FACC15'}],
             },
         ],
@@ -420,7 +420,7 @@ def _run_micro_e2e(work_dir, *, output_kept):
             {
                 'name': 'contract_lt',
                 'track': 'overlay',
-                'start': 0.4,
+                'start': 1.2,
                 'duration': 1.8,
                 'recipe': 'lower_third',
                 'params': {'title': '契约回归', 'subtitle': 'OpenEdit 实机验收'},
@@ -436,7 +436,7 @@ def _run_micro_e2e(work_dir, *, output_kept):
     report = open_engine.build(
         plan_path,
         proj_out,
-        preview_times=[0.8],
+        preview_times=[0.8, 1.9],
         export_path=mp4_path,
         export_otio=otio_path,
         export_fcpxml=fcpxml_path,
@@ -447,7 +447,7 @@ def _run_micro_e2e(work_dir, *, output_kept):
     overlays = report.get('overlays') or []
     export_info = report.get('export') or {}
     overlay_pix_fmt = (overlays[0].get('overlay_video') or {}).get('pix_fmt') if overlays else None
-    preview_ok = bool(previews) and all(Path(p['path']).is_file() and Path(p['path']).stat().st_size > 0 for p in previews)
+    preview_ok = len(previews) == 2 and all(Path(p['path']).is_file() and Path(p['path']).stat().st_size > 0 for p in previews)
     interchange_ok = otio_path.is_file() and otio_path.stat().st_size > 0 and fcpxml_path.is_file() and fcpxml_path.stat().st_size > 0
     project_ok = Path(report.get('project', '')).is_file()
     decode_ok = export_info.get('strict_decode') == 'passed' and mp4_path.is_file()
@@ -999,7 +999,7 @@ def _adapter_fingerprint():
                  'effectcraft_layout.py', 'ec_layout_cases.py', 'ec_layer_timing_cases.py', 'ec_puppet_cases.py',
                  'ec_paint_cases.py', 'ec_essential_cases.py', 'fc_graphics_layout_cases.py', 'fc_graphics_text_cases.py',
                  'fc_sequence_nesting_cases.py', 'fc_targeting_cases.py', 'ec_precomp_cases.py', 'ec_canvas_cases.py', 'ec_effect_stack_cases.py',
-                 'composition_graph.jsx', '../../craft_sessions.py', '../../filmcraft_recovery.py',
+                 '../../craft_sessions.py', '../../filmcraft_recovery.py',
                  '../../software_backends.py', '../../api.py', '../../mcp_server.py', '../../jobs.py'):
         path = scripts_dir / name
         digest.update(f'{name}:{file_hash.sha256(path)}\n'.encode('utf-8'))

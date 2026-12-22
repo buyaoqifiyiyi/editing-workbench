@@ -1,10 +1,13 @@
 import asyncio
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from mcp_types import CallToolResult, TextContent
 
 from openedit_engine.craft_sessions import CraftSessions
+from openedit_engine import software_detection
 
 
 class CraftSessionLifecycleTests(unittest.IsolatedAsyncioTestCase):
@@ -78,3 +81,24 @@ class CraftSessionLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.registry.close(session_id)
         with self.assertRaisesRegex(ValueError, 'closed'):
             await self.registry.use(session_id, 'command_run', {})
+
+
+class EffectCraftHeadlessArgsTests(unittest.TestCase):
+    def test_effectcraft_headless_mcp_args_gates_on_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cli = Path(folder) / 'effectcraft-cli.exe'
+            cli.write_bytes(b'fixture')
+            with patch.object(software_detection, '_cached_cli_version', return_value='0.27.0'), \
+                    patch.object(software_detection, '_effectcraft_automation_roots', return_value=['C:\\']):
+                self.assertEqual(
+                    software_detection.effectcraft_headless_mcp_args(cli),
+                    ['mcp', '--headless', '--automation-write-root', 'C:\\'],
+                )
+                self.assertEqual(
+                    software_detection.effectcraft_headless_mcp_args(cli, autosave=True),
+                    ['mcp', '--headless', '--autosave', '--automation-write-root', 'C:\\'],
+                )
+            with patch.object(software_detection, '_cached_cli_version', return_value='0.26.0'):
+                self.assertEqual(software_detection.effectcraft_headless_mcp_args(cli), ['mcp'])
+                self.assertEqual(software_detection.effectcraft_headless_mcp_args(cli, autosave=True), ['mcp', '--autosave'])
+            self.assertEqual(software_detection.effectcraft_headless_mcp_args('ec-cli'), ['mcp'])

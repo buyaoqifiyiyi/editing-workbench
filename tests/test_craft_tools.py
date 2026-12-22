@@ -177,19 +177,45 @@ class NativeToolTests(unittest.TestCase):
         step = {'tool': name, 'arguments': args}
         marker = {'frontend': 'comp.flowchart'}
         self.client.list_tools.return_value = [{'name': name}]
-        for native, port, expected in [(True, None, marker), (False, 9234, marker),
-                                       (False, None, {**marker, 'nodes': []})]:
+        expected_graph = {
+            **marker,
+            'graph': {
+                'scope': 'project', 'activeComp': 1,
+                'nodes': [{'id': 1, 'name': 'Main', 'type': 'Composition'}],
+                'edges': [],
+            },
+        }
+        snapshot_payload = json.dumps({
+            'activeComp': 1,
+            'items': {'1': {'id': 1, 'name': 'Main', 'kind': {'type': 'Comp', 'layers': []}}},
+        })
+
+        def headless_call(tool_name, tool_args):
+            if tool_args.get('command') == 'file.saveCopy':
+                Path(tool_args['params']['path']).write_text(snapshot_payload, encoding='utf-8')
+                return {'bytes': len(snapshot_payload)}
+            return marker
+
+        for native, port, expected in [(True, None, marker), (False, 9234, marker), (False, None, expected_graph)]:
             with self.subTest(native=native, bridge=port, expected=expected):
                 self.client.reset_mock()
                 invoke = self.client.call_native_tool if native else self.client.call_tool
-                invoke.return_value = expected
+                if not native and port is None:
+                    invoke.side_effect = headless_call
+                else:
+                    invoke.side_effect = None
+                    invoke.return_value = expected
                 result = craft_tools.execute('effectcraft', [{**step, 'native': native}], bridge_port=port)
                 self.assertEqual(result['results'], [expected])
-                invoke.assert_called_once_with(name, args)
+                if not native and port is None:
+                    self.assertEqual(invoke.call_args_list[0].args, (name, args))
+                    self.assertEqual(invoke.call_args_list[1].args[1]['command'], 'file.saveCopy')
+                else:
+                    invoke.assert_called_once_with(name, args)
                 if native:
                     self.client.call_tool.assert_not_called()
-        self.client.call_tool.side_effect = [marker, {'ok': False, 'error': 'script failed'}]
-        with self.assertRaisesRegex(RuntimeError, 'step 1 .*script failed'):
+        self.client.call_tool.side_effect = [marker, RuntimeError('save failed')]
+        with self.assertRaisesRegex(RuntimeError, 'step 1 .*save failed'):
             craft_tools.execute('effectcraft', [step, step])
 
     def test_missing_result_field_stops_before_dependent_step(self):

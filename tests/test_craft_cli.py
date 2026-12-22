@@ -186,6 +186,29 @@ class CraftCliTests(unittest.TestCase):
         frame.assert_called_once()
         movie.assert_called_once()
 
+    def test_verify_extra_files_prunes_empty_effectcraft_cleanup_dirs_only(self):
+        stage = self.root / 'stage'
+        delivery = self.root / 'delivery'
+        stage.mkdir()
+        delivery.mkdir()
+        empty = stage / '.effectcraft-cleanup-abc123'
+        empty.mkdir()
+        self.assertEqual(craft_cli._verify_extra_files(stage, delivery, set(), backend='effectcraft'), [])
+        self.assertFalse(empty.exists())
+
+        fc_empty = stage / '.effectcraft-cleanup-fc0001'
+        fc_empty.mkdir()
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected file produced'):
+            craft_cli._verify_extra_files(stage, delivery, set(), backend='filmcraft')
+        fc_empty.rmdir()
+
+        nonempty = stage / '.effectcraft-cleanup-def456'
+        nonempty.mkdir()
+        (nonempty / 'leftover.tmp').write_bytes(b'x')
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected file produced'):
+            craft_cli._verify_extra_files(stage, delivery, set(), backend='effectcraft')
+        self.assertTrue(nonempty.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

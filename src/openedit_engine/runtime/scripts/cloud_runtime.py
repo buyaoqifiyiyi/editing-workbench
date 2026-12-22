@@ -208,7 +208,7 @@ CLOUD_CAPABILITIES = {
     },
     'render_build': {
         'label': '云端双核剪辑合成 (FilmCraft + EffectCraft Linux)',
-        'model_id': 'filmcraft-0.21.1 + effectcraft-0.26.0',
+        'model_id': 'filmcraft-0.21.1 + effectcraft-0.27.0',
         'min_vram_gb': 0,
         'min_profile': 't4-16g',
         'license': 'MIT / Apache-2.0',

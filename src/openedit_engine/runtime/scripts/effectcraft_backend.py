@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import subprocess
+import tempfile
 import time
 
 from PIL import Image
@@ -579,6 +581,49 @@ def _compile_layers(client, comp_name, layers, width, height, font, duration, fp
             raise ValueError(f'Missing tracked position keys on layer {layer_ids[target]} in frames {first}..{last}')
 
 
+def _run_jsx_script(cli, script_code, *, in_project=None, out_project, timeout=180):
+    target = Path(out_project).resolve()
+    with tempfile.TemporaryDirectory(prefix='openedit-ec-script-') as tmp:
+        jsx = Path(tmp) / 'script.jsx'
+        jsx.write_text(script_code, encoding='utf-8')
+        staged = Path(tmp) / 'out.ecproj'
+        cmd = [cli]
+        if in_project is not None:
+            cmd.extend(['--project', str(Path(in_project).resolve())])
+        else:
+            cmd.append('--empty')
+        cmd.extend(['--save-as', str(staged), '--json', 'script', str(jsx)])
+        proc = subprocess.run(
+            [str(x) for x in cmd],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=timeout,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+        )
+        payload = None
+        if proc.stdout.strip():
+            try:
+                payload = json.loads(proc.stdout)
+            except ValueError:
+                payload = None
+        if proc.returncode != 0 or not isinstance(payload, dict) or not payload.get('ok'):
+            detail = payload if payload is not None else (proc.stderr or proc.stdout).strip()
+            raise RuntimeError(f'EffectCraft script failed: {detail}')
+        if not staged.is_file():
+            raise RuntimeError(f'EffectCraft script did not save output project: {payload}')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=target.parent, suffix='.ecproj', delete=False) as slot:
+            pending = Path(slot.name)
+        try:
+            shutil.copyfile(staged, pending)
+            os.replace(pending, target)
+        finally:
+            pending.unlink(missing_ok=True)
+        return payload
+
+
 def _preview_point(frame, time, duration, rate):
     if frame is not None:
         if time is not None:
@@ -705,10 +750,9 @@ def build_overlay(
         ecproj = out / f'{output_name}.ecproj'
         preview_png = out / 'preview_rgba.png'
         if not source:
-            client = stack.enter_context(craft_rpc.CraftMcpClient([cli, 'mcp']))
-            default_font = _pick_cjk_font(client)
             if compiled_spec.get('script'):
-                client.call_tool('run_script', {'code': compiled_spec['script'], 'name': comp_name})
+                _run_jsx_script(cli, compiled_spec['script'], out_project=ecproj)
+                client = stack.enter_context(craft_rpc.CraftMcpClient([cli, '--project', str(ecproj), 'mcp']))
                 state = client.call_tool('get_state')
                 actual = client.call_tool('get_comp')
                 comp_name = state.get('activeComp') or actual['name']
@@ -717,6 +761,8 @@ def build_overlay(
                         or abs(actual['duration'] - duration) * rate > 0.5):
                     raise ValueError(f'JSX composition does not match planned {w}x{h} @ {rate} fps, {duration}s')
             else:
+                client = stack.enter_context(craft_rpc.CraftMcpClient([cli, 'mcp']))
+                default_font = _pick_cjk_font(client)
                 client.call_tool('execute_command', {
                     'command': 'comp.new',
                     'params': {'name': comp_name, 'width': w, 'height': h, 'frameRate': rate, 'duration': duration},
@@ -847,31 +893,63 @@ def preview_project(project_path, out_dir, times, *, max_side=0, comp=None):
 def exec_commands(commands=(), *, project=None, save_as=None, script=None, inspect_comp=None):
     """Advanced escape hatch directly executing EffectCraft MCP commands or JSX scripts."""
     cli = find_cli()
-    args = [cli]
+    proj = None
     if project:
         proj = Path(project).resolve()
         if not proj.is_file():
             raise ValueError(f'Project file not found: {proj}')
-        args.extend(['--project', str(proj)])
-    args.append('mcp')
+    target_save = Path(save_as).resolve() if save_as else None
 
     results = []
-    with craft_rpc.CraftMcpClient(args) as client:
-        for step in commands:
-            cid = step.get('command') or step.get('id')
-            arguments = {'command': cid, 'params': step.get('params', {})}
-            native = client.call_tool('execute_command', arguments)
-            applied = craft_adaptation.finish_headless('effectcraft', 'execute_command', arguments, native, client.call_tool)
-            results.append({'command': cid, 'result': applied})
-        script_res = client.call_tool('run_script', {'code': script, 'name': 'effectcraft-exec'}) if script else None
-        if save_as:
-            client.call_tool('save_project', {'path': str(Path(save_as).resolve())})
-        comp_state = client.call_tool('get_comp', {'comp': inspect_comp} if inspect_comp else {})
-        return {
-            'status': 'passed',
-            'commands_executed': len(results),
-            'results': results,
-            'script_result': script_res,
-            'comp': comp_state,
-            'saved_project': str(Path(save_as).resolve()) if save_as else None,
-        }
+    if not script:
+        args = [cli]
+        if proj:
+            args.extend(['--project', str(proj)])
+        args.append('mcp')
+        with craft_rpc.CraftMcpClient(args) as client:
+            for step in commands:
+                cid = step.get('command') or step.get('id')
+                arguments = {'command': cid, 'params': step.get('params', {})}
+                native = client.call_tool('execute_command', arguments)
+                applied = craft_adaptation.finish_headless('effectcraft', 'execute_command', arguments, native, client.call_tool)
+                results.append({'command': cid, 'result': applied})
+            if target_save:
+                client.call_tool('save_project', {'path': str(target_save)})
+            comp_state = client.call_tool('get_comp', {'comp': inspect_comp} if inspect_comp else {})
+            return {
+                'status': 'passed',
+                'commands_executed': len(results),
+                'results': results,
+                'script_result': None,
+                'comp': comp_state,
+                'saved_project': str(target_save) if target_save else None,
+            }
+
+    with tempfile.TemporaryDirectory(prefix='openedit-ec-exec-') as tmp:
+        pre = proj
+        if commands:
+            args = [cli]
+            if proj:
+                args.extend(['--project', str(proj)])
+            args.append('mcp')
+            with craft_rpc.CraftMcpClient(args) as client:
+                for step in commands:
+                    cid = step.get('command') or step.get('id')
+                    arguments = {'command': cid, 'params': step.get('params', {})}
+                    native = client.call_tool('execute_command', arguments)
+                    applied = craft_adaptation.finish_headless('effectcraft', 'execute_command', arguments, native, client.call_tool)
+                    results.append({'command': cid, 'result': applied})
+                pre = Path(tmp) / 'pre.ecproj'
+                client.call_tool('save_project', {'path': str(pre)})
+        out_proj = target_save if target_save else Path(tmp) / 'post.ecproj'
+        script_res = _run_jsx_script(cli, script, in_project=pre, out_project=out_proj)
+        with craft_rpc.CraftMcpClient([cli, '--project', str(out_proj), 'mcp']) as client:
+            comp_state = client.call_tool('get_comp', {'comp': inspect_comp} if inspect_comp else {})
+    return {
+        'status': 'passed',
+        'commands_executed': len(results),
+        'results': results,
+        'script_result': script_res,
+        'comp': comp_state,
+        'saved_project': str(target_save) if target_save else None,
+    }

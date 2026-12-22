@@ -10,7 +10,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-TAR_URL="https://github.com/${REPO}/archive/refs/heads/${REF}.tar.gz"
+REF_KIND=heads
+if [[ "$REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  REF_KIND=tags
+fi
+TAR_URL="https://github.com/${REPO}/archive/refs/${REF_KIND}/${REF}.tar.gz"
 echo "[OpenEdit] Downloading ${TAR_URL} ..."
 curl -fsSL "$TAR_URL" -o "${TMP_ROOT}/workbench.tar.gz"
 tar -xzf "${TMP_ROOT}/workbench.tar.gz" -C "$TMP_ROOT"

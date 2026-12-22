@@ -4,19 +4,41 @@ import logging
 import os
 from pathlib import Path
 import subprocess
-from openedit_engine import __version__
+from openedit_engine import __version__, software_detection
 
 import craft_adaptation
 
 LOGGER = logging.getLogger(__name__)
 
 
+def _normalize_effectcraft_mcp_command(command):
+    cmd = [str(part) for part in command]
+    if not cmd:
+        return cmd
+    exe_name = Path(cmd[0]).name.lower()
+    if not exe_name.startswith('effectcraft-cli') or '--bridge' in cmd or '--headless' in cmd:
+        return cmd
+    if cmd[-2:] == ['mcp', '--autosave']:
+        autosave, tail_len = True, 2
+    elif cmd[-1:] == ['mcp']:
+        autosave, tail_len = False, 1
+    else:
+        return cmd
+    extra = []
+    for index, part in enumerate(cmd[:-tail_len]):
+        if part == '--project' and index + 1 < len(cmd) - tail_len:
+            extra.append(cmd[index + 1])
+    tail = software_detection.effectcraft_headless_mcp_args(cmd[0], autosave=autosave, extra_paths=extra)
+    return [*cmd[:-tail_len], *tail]
+
+
 class CraftMcpClient:
     """Spawn and drive an ArtCraft `*-cli mcp` server cleanly over stdio JSON-RPC."""
 
-    def __init__(self, command, *, timeout=180):
-        self.command = [str(part) for part in command]
+    def __init__(self, command, *, timeout=180, env=None):
+        self.command = _normalize_effectcraft_mcp_command(command)
         self.timeout = timeout
+        self.env = dict(env) if env is not None else None
         self._proc = None
         self._next_id = 0
         self._server_name = None
@@ -35,6 +57,9 @@ class CraftMcpClient:
     def start(self):
         if self._proc is not None:
             return
+        proc_env = dict(os.environ, PYTHONIOENCODING='utf-8')
+        if self.env:
+            proc_env.update(self.env)
         self._proc = subprocess.Popen(
             self.command,
             stdin=subprocess.PIPE,
@@ -44,7 +69,7 @@ class CraftMcpClient:
             encoding='utf-8',
             errors='replace',
             bufsize=1,
-            env=dict(os.environ, PYTHONIOENCODING='utf-8'),
+            env=proc_env,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
         )
         initialized = self.request(

@@ -11,6 +11,7 @@ import time
 from anyio.from_thread import start_blocking_portal
 from mcp import Client, StdioServerParameters
 
+from openedit_engine.software_detection import parse_semver
 import effectcraft_native_cases
 import filmcraft_native_cases
 
@@ -111,8 +112,9 @@ def verify(work_dir):
     with tempfile.TemporaryDirectory(prefix='openedit-craft-jobs-') as tmp, start_blocking_portal() as portal:
         # Keep bridge fixtures and EffectCraft recovery checkpoints isolated.
         ec_profile = Path(tmp) / 'effectcraft-config'
+        ec_token = '0123456789abcdef' * 4
         environment = dict(os.environ, TMP=tmp, TEMP=tmp, TMPDIR=tmp, FILMCRAFT_CONTROL_TOKEN='openedit-test-session',
-                           EFFECTCRAFT_CONFIG_DIR=str(ec_profile))
+                           EFFECTCRAFT_CONTROL_TOKEN=ec_token, EFFECTCRAFT_CONFIG_DIR=str(ec_profile))
         parameters = StdioServerParameters(command=sys.executable, env=environment, args=[
             '-m', 'openedit_engine.mcp_server', '--no-release-check', '--state-dir', tmp,
         ])
@@ -214,7 +216,9 @@ def verify(work_dir):
                         raise ValueError(f'desktop_screenshot failed: {reply.content}')
                     return base64.b64decode(next(item.data for item in reply.content if item.type == 'image'))
 
-                reports['desktop_bridge_protocol'] = craft_bridge_cases.verify(job, Path(tmp).resolve(), screenshot, session_call)
+                reports['desktop_bridge_protocol'] = craft_bridge_cases.verify(
+                    job, Path(tmp).resolve(), screenshot, session_call, effectcraft_token=ec_token,
+                )
             except Exception as exc:
                 reports['desktop_bridge_protocol'] = {'status': 'failed', 'error': str(exc) or type(exc).__name__}
 
@@ -678,7 +682,8 @@ def verify(work_dir):
                         try:
                             unpack = next(c for c in commands if c['id'] == 'layer.unprecompose')
                             nested = ec_precomp_cases.verify(run, directory / 'nesting', session_call,
-                                                            unpack['alternative_calls']['inspect_unpack'])
+                                                            unpack['alternative_calls']['inspect_unpack'],
+                                                            version=discovery['version'])
                             reports['effectcraft-precompose'] = nested
                         except Exception as exc:
                             reports['effectcraft-precompose'] = {'status': 'failed', 'error': str(exc) or type(exc).__name__}
@@ -708,7 +713,8 @@ def verify(work_dir):
                         except Exception as exc:
                             reports['effectcraft-layer-styles'] = {'status': 'failed', 'error': str(exc) or type(exc).__name__}
                         selection, = (row for row in commands if row['id'] == 'text.setSelection')
-                        if discovery['version'] == '0.26.0':
+                        parsed_ec = parse_semver(discovery['version'])
+                        if parsed_ec is not None and parsed_ec[:3] >= (0, 26, 0):
                             select_all = selection['alternative_calls']['select_all']
                             _, _, selected, _, text_value = run(backend, [
                                 {'tool': 'execute_command', 'arguments': {'command': 'comp.new', 'params': {'name': 'Text'}}},
@@ -742,6 +748,45 @@ def verify(work_dir):
                         except Exception as exc:
                             reports['effectcraft-point-tracking'] = {'status': 'failed', 'error': str(exc) or type(exc).__name__}
                             raise
+                        try:
+                            script_dir = directory / 'script-cli'
+                            script_dir.mkdir(exist_ok=True)
+                            script_out = script_dir / 'renamed.ecproj'
+                            sentinel = script_dir / 'after-failed-script.ecproj'
+                            setup = [
+                                {'command': 'comp.new', 'params': {'name': 'Script Check', 'width': 160, 'height': 96}},
+                                {'command': 'layer.newSolid', 'params': {'name': 'Badge'}},
+                            ]
+                            false_run = job('effectcraft-exec', {'commands': json.dumps(setup), 'script': 'false'})
+                            renamed = job('effectcraft-exec', {
+                                'commands': json.dumps(setup),
+                                'script': "app.project.activeItem.layer('Badge').name = 'Editorial'; 42;",
+                                'save_as': str(script_out),
+                            })
+                            if (false_run.get('script_result', {}).get('ok') is not True
+                                    or false_run['script_result'].get('result') is not False
+                                    or renamed['comp']['layers'][0]['name'] != 'Editorial'
+                                    or not script_out.is_file()):
+                                raise ValueError(f'Unexpected CLI script results: {false_run} / {renamed}')
+                            try:
+                                job('effectcraft-exec', {
+                                    'commands': json.dumps(setup),
+                                    'script': "throw new Error('layout failed')",
+                                    'save_as': str(sentinel),
+                                })
+                            except RuntimeError as exc:
+                                if 'layout failed' not in str(exc) or sentinel.exists():
+                                    raise ValueError(f'CLI script failure leaked or lost error: {exc}') from exc
+                            else:
+                                raise ValueError('effectcraft-exec accepted a throwing JSX script')
+                            reports['effectcraft-script-cli'] = {
+                                'status': 'passed',
+                                'false_result': false_run['script_result']['result'],
+                                'renamed_layer': renamed['comp']['layers'][0]['name'],
+                                'error_blocked_save': True,
+                            }
+                        except Exception as exc:
+                            reports['effectcraft-script-cli'] = {'status': 'failed', 'error': str(exc) or type(exc).__name__}
                     script_case = evidence.get('tools', {}).get('script.editing', {})
                     if backend == 'filmcraft' and script_case.get('status') == 'passed':
                         style, = (row for row in commands if row['id'] == 'script.setTakeStyle')

@@ -92,7 +92,7 @@ CLOUD_TASK_CATALOG = {
     },
     'render-build': {
         'cap_key': 'render_build',
-        'default_model': 'filmcraft-0.21.1 + effectcraft-0.26.0',
+        'default_model': 'filmcraft-0.21.1 + effectcraft-0.27.0',
         'license': 'MIT / Apache-2.0',
         'commercial_safe': True,
         'min_vram_gb': 0,

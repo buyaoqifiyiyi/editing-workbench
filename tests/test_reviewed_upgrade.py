@@ -243,3 +243,23 @@ class ReviewedUpgradeTests(unittest.TestCase):
                 patch.object(upgrade.software_detection, 'detect_backends', return_value=installed):
             upgrade.guard.upstream_check(state_path=self.state_path, save_state=True)
         self.assertEqual(json.loads(self.state_path.read_text())['active_pair'], {'marker': 'new selection'})
+
+    def test_run_syncs_cloud_linux_tools_for_managed_pair(self):
+        state = dict(self.state, active_pair={app: self.paths[app].relative_to(self.root).as_posix()
+                                              for app in upgrade.APPS})
+        exe_suffix = upgrade.software_detection._exe_suffix()
+        promoted = {app: (self.root / (app + '-0.2.0') / (app + '-cli' + exe_suffix)).resolve()
+                    for app in upgrade.APPS}
+        with patch.object(upgrade.guard, 'upstream_check', return_value=self.scan), \
+                patch.object(upgrade.craft_review, 'review', side_effect=self.stage_review()), \
+                patch.object(upgrade, 'selected', side_effect=[self.paths, self.paths, promoted]), \
+                patch.object(upgrade.guard, 'sync_cloud_linux_tools', return_value={'status': 'synced'}) as sync:
+            result = upgrade.run(self.root, state, self.ledger, custom_tools=False, rollback=False,
+                                 min_age_hours=0, keep_versions=2, dry_run=False, retry_failed=False, timeout=20)
+        self.assertEqual(result['status'], 'upgraded')
+        self.assertEqual(result['cloud_linux_sync'], {'status': 'synced'})
+        sync.assert_called_once_with(
+            ['filmcraft', 'effectcraft'],
+            target_tags={'filmcraft': 'v0.2.0', 'effectcraft': 'v0.2.0'},
+            timeout=20,
+        )

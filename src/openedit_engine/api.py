@@ -159,9 +159,14 @@ def craft_mcp_args(backend, project=None, data_dir=None, bridge_port=None, *, au
 
 
 def craft_session_command(backend, project=None, data_dir=None, bridge_port=None, *, autosave=False):
-    from .software_detection import find_craft_cli
+    from .software_detection import effectcraft_headless_mcp_args, find_craft_cli
+    cli = find_craft_cli(backend)
     args = craft_mcp_args(backend, project, data_dir, bridge_port, autosave=autosave)
-    return [find_craft_cli(backend), *args]
+    if backend == 'effectcraft' and bridge_port is None:
+        tail_len = 2 if args[-2:] == ['mcp', '--autosave'] else 1
+        extra = (project,) if project is not None else ()
+        args = [*args[:-tail_len], *effectcraft_headless_mcp_args(cli, autosave=autosave, extra_paths=extra)]
+    return [cli, *args]
 
 
 def command_for(operation, arguments):

@@ -19,7 +19,11 @@ codex plugin add openedit-panels@openedit-local
 
 使用官方 Python SDK `mcp` 仅运行本机 **stdio** 传输，不监听 HTTP 端口、不启动任何 GUI 应用、不读取 Agent 私人凭据。仅在调用方显式触发 `music-edit analyze` 或 `music-edit review` 时，才会按使用者单独配置的专用 API 端点发送选定音视频并发起模型请求；剪辑和媒体探测在本地运行，版本检查会访问 GitHub。见 [原生视听与音乐编排](../src/openedit_engine/runtime/references/music-edit.md)。
 
-Agent 可在 `craft_session` 打开会话时传入 `backend` 和已启用的本地 `bridge_port`，连续操作该窗口并直接接收截图。会话打开时会探测窗口是否可达，关闭会话时只断开连接。一次性的调用也可向 `start_job` 的 `craft-tools` 操作提供端口。连接已有窗口时省略 `project`。FilmCraft 的控制通道需要两端使用同一个控制令牌。省略端口时使用无头会话；仅供界面执行的命令会提示连接桌面。[EffectCraft 控制协议](https://github.com/storytold/effectcraft/blob/v0.26.0/docs/control-protocol.md) · [FilmCraft 控制协议](https://github.com/storytold/filmcraft/blob/v0.21.0/docs/control-protocol.md)
+Agent 可在 `craft_session` 打开会话时传入 `backend` 和已启用的本地 `bridge_port`，连续操作该窗口并直接接收截图。会话打开时会探测窗口是否可达，关闭会话时只断开连接。一次性的调用也可向 `start_job` 的 `craft-tools` 操作提供端口。连接已有窗口时省略 `project`。FilmCraft 与 EffectCraft `>= 0.27.0` 的控制通道均要求两端使用同一个控制令牌（EffectCraft 使用 64 位十六进制 `EFFECTCRAFT_CONTROL_TOKEN` HMAC 握手）。省略端口时使用无头会话（EffectCraft `>= 0.27.0` 由工作台自动传入 `--headless` 与 `--automation-write-root`）；仅供界面执行的命令会提示连接桌面。
+
+**本地权限**　为跨目录读取素材和保存工程，EffectCraft 0.27 无头自动化默认可读写当前账户有权限访问的本地磁盘目录。仅在可信的 Agent 会话中使用，执行外来 JSX 或命令前先核对其文件操作。
+
+[EffectCraft 控制协议](https://github.com/storytold/effectcraft/blob/v0.27.0/docs/control-protocol.md) · [FilmCraft 控制协议](https://github.com/storytold/filmcraft/blob/v0.21.0/docs/control-protocol.md)
 
 ```json
 {"action":"open","backend":"effectcraft","bridge_port":9278}

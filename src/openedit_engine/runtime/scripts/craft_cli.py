@@ -47,11 +47,12 @@ ACTIONS = {
             '[--quality best|draft] [--prores PROFILE] [--bitrate KBPS] [--progress] '
             '[--profile P] [--level L] [--rate-control M] [--video-quality N] [--keyint N] '
             '[--webm-codec C] [--audio-bitrate N] [--opus-app A] [--jpeg-quality N] '
-            '[--exr-compression C] [--exr-depth D] [--gpu] | --queue --out NEW_DIR [--progress] [--gpu]',
+            '[--exr-compression C] [--exr-depth D] [--allow-missing] [--allow-missing-effects] [--gpu] '
+            '| --queue --out NEW_DIR [--progress] [--gpu]',
             '--out --comp --template --values --start --end --fps --resolution --scale --quality '
             '--format --prores --channels --audio --bitrate --profile --level --rate-control '
             '--video-quality --keyint --webm-codec --audio-bitrate --opus-app --jpeg-quality '
-            '--exr-compression --exr-depth', '--work-area --progress --queue --gpu',
+            '--exr-compression --exr-depth', '--work-area --progress --queue --gpu --allow-missing --allow-missing-effects',
         ),
         'bench': (
             '[--comp C] [--time S] [--n N] ([--scale K] [--play N] | --gpu [--adv3d]) '
@@ -663,6 +664,10 @@ def _verify_extra_files(directory, delivery, checked, *, backend, allow_opatom=F
             extras.append(_file_receipt(path, target, audio='on'))
             if extras[-1]['probe']['has_video']:
                 raise RuntimeError(f'Unexpected picture in MXF OP-Atom audio output: {target}')
+            continue
+        if (backend == 'effectcraft' and path.name.startswith('.effectcraft-cleanup-')
+                and not path.is_symlink() and path.is_dir() and not any(path.iterdir())):
+            path.rmdir()
             continue
         suffixes = {'.srt', '.vtt'} if backend == 'filmcraft' else {'.txt', '.log'}
         if path.suffix.lower() not in suffixes or path.is_symlink() or not path.is_file():

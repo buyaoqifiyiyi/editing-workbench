@@ -64,7 +64,7 @@ FC 分镜剧本使用 `script.inspect` 读取行、场记板、镜次和标记�
 }
 ```
 
-`calls` 也接受存有同一数组的 JSON 文件。需要原样测试上游当前声明时，单步可传 `"native":true`，使用目录里的原生工具名和参数。默认在同一无头工程会话里顺序执行整批调用，结果按顺序返回。需要保留改稿时，在批内调用保存工具并指定新工程路径。后续任务从该副本打开。调用失败前已经导出的文件可能仍在。较大的目录或内联 PNG 可用 `out` 写入新的 JSON 文件。在对话里看画面可直接用 `preview_frame`。在已启用控制端口的本机 FC 或 EC 窗口上操作时，传入该窗口的整数 `bridge_port` 并省略 `project`。例如 `{"backend":"filmcraft","bridge_port":9886,"calls":[{"tool":"ui_inspect"}]}` 读取当前窗口状态，端口换成实际值。要在对话中看窗口画面，调用 `desktop_screenshot(backend, bridge_port)` 即可收到 PNG 图像。显式桥接批次中的编辑作用于当前打开的工程。FC 通过启动工作台进程的环境变量 `FILMCRAFT_CONTROL_TOKEN` 获取控制令牌。
+`calls` 也接受存有同一数组的 JSON 文件。需要原样测试上游当前声明时，单步可传 `"native":true`，使用目录里的原生工具名和参数。默认在同一无头工程会话里顺序执行整批调用，结果按顺序返回。需要保留改稿时，在批内调用保存工具并指定新工程路径。后续任务从该副本打开。调用失败前已经导出的文件可能仍在。较大的目录或内联 PNG 可用 `out` 写入新的 JSON 文件。在对话里看画面可直接用 `preview_frame`。在已启用控制端口的本机 FC 或 EC 窗口上操作时，传入该窗口的整数 `bridge_port` 并省略 `project`。例如 `{"backend":"filmcraft","bridge_port":9886,"calls":[{"tool":"ui_inspect"}]}` 读取当前窗口状态，端口换成实际值。要在对话中看窗口画面，调用 `desktop_screenshot(backend, bridge_port)` 即可收到 PNG 图像。显式桥接批次中的编辑作用于当前打开的工程。FC 通过启动工作台进程的环境变量 `FILMCRAFT_CONTROL_TOKEN` 获取控制令牌，EC `0.27.0+` 通过 64 位十六进制 `EFFECTCRAFT_CONTROL_TOKEN` 完成 HMAC 握手鉴权。EC `0.27.0+` 无头受限模式下，JSX 脚本改走 `effectcraft-exec` / `render-overlay`（CLI `script` 模式），进入子合成使用 `comp.open` / `comp.close`（`layer.openSource` 受限），`craft-cli` `render` 支持 `--allow-missing` 与 `--allow-missing-effects`。
 
 需要探测 FC 原生媒体、按预设导出或用 EC 模板渲染时，运行 `craft-cli` 并只传 `backend` 查看该后端支持的操作及参数。再次调用时传入 `action` 和 `args` 字符串数组。例如，`{"backend":"filmcraft","action":"probe","args":["D:/edit/clip.mov"]}` 会返回 FilmCraft 对素材的探测结果。
 
@@ -82,7 +82,7 @@ FC 的工作台无头会话也可在打开时传 `autosave=true`。工作台为�
 
 工程有离线素材时，`missing_media` 会列出素材 ID 和路径。只有在该帧实际画出了离线占位图的机位才显示 `OFFLINE`，并在对应单元格返回 `offline_warning`。素材搬家后可查 `media.linkMedia` 的 `auto_relink_folder` 模板，将 `folder` 填为新目录。检查返回的 `remaining` 和 `needsReview`。对手动标为离线的条目，用 `media.search` 核对候选，再用 `media.relink` 指定素材 ID 和路径。
 
-EC 0.26.0 中，替换整个文字图层可执行 `text.edit`，参数为 `{"layer":"标题","select":"all"}`，然后执行 `text.insert` 写入新正文。返回的 `anchor` 和 `caret` 是字符索引，“中文🙂A”的末端为 4。局部选区用 `text.setSelection` 的 `start` 和 `end`。这个版本的命令说明也列出 `select:"all"`，但原生参数校验会拒绝；工作台查询 `text.setSelection` 时在 `alternative_calls.select_all` 提供当前活动文字图层可直接使用的调用。
+EC 0.26.0+ 中，替换整个文字图层可执行 `text.edit`，参数为 `{"layer":"标题","select":"all"}`，然后执行 `text.insert` 写入新正文。返回的 `anchor` 和 `caret` 是字符索引，“中文🙂A”的末端为 4。局部选区用 `text.setSelection` 的 `start` 和 `end`。这个版本的命令说明也列出 `select:"all"`，但原生参数校验会拒绝；工作台查询 `text.setSelection` 时在 `alternative_calls.select_all` 提供当前活动文字图层可直接使用的调用。
 
 混排字幕用 Unicode 码点计算选区。分解形式的 `e` 加组合音标占两个位置。只有给 `text.deleteSurrounding` 传 `bytes=true` 时，前后删除长度才用 UTF-8 字节计数，选区本身仍按码点读回。
 

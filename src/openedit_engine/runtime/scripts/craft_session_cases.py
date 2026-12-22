@@ -15,6 +15,7 @@ from tempfile import mkdtemp
 
 from PIL import Image, ImageChops
 
+from openedit_engine.software_detection import parse_semver
 from filmcraft_backend import TICKS_PER_SEC
 
 
@@ -320,6 +321,14 @@ def _script_error(io, backend, work):
     sid = io['open'](backend)
     reply = io['request'](action='call', session_id=sid, tool='run_script',
                           arguments={'code': "throw new Error('layout failed')"})
+    version = (io.get('engines') or {}).get(backend, {}).get('version')
+    parsed = parse_semver(version)
+    if backend == 'effectcraft' and parsed is not None and parsed[:3] >= (0, 27, 0):
+        _require(reply.is_error and 'confined' in reply.content[0].text.lower(),
+                 'Expected confined headless EffectCraft to refuse run_script')
+        state = io['value'](sid, 'get_project')
+        _require(isinstance(state.get('items'), list), 'Session did not remain usable after run_script refusal')
+        return {'confined': True, 'error': reply.content[0].text, 'continued': True}
     _require(reply.is_error and 'layout failed' in reply.content[0].text, 'Script failure arrived as MCP success')
     details = json.loads(reply.content[0].text)['error']
     success = io['value'](sid, 'run_script', code='false')
@@ -376,7 +385,7 @@ def verify(call, work_dir):
         return json.loads(texts[0])
 
     io = {'request': request, 'payload': _text_json, 'open': open_session, 'close': close_session,
-          'native': native, 'value': value}
+          'native': native, 'value': value, 'engines': engines}
     cases = (_open_list, _edit_preview, _readback_edit, _undo_or_selection, _save_reopen, _closed_id, _isolation)
     backends = {}
     for backend in ('filmcraft', 'effectcraft'):

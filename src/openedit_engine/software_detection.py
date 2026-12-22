@@ -12,11 +12,12 @@ import sys
 from .api import RUNTIME
 
 VERIFIED_BASELINES = {
-    'filmcraft': {'baseline': '0.21.0', 'min_version': '0.20.0', 'max_minor_exclusive': '0.21.0'},
-    'effectcraft': {'baseline': '0.26.0', 'min_version': '0.24.0', 'max_minor_exclusive': '0.25.0'},
+    'filmcraft': {'baseline': '0.21.1', 'previous': '0.21.0', 'min_version': '0.20.0', 'max_minor_exclusive': '0.21.0'},
+    'effectcraft': {'baseline': '0.27.0', 'previous': '0.26.0', 'min_version': '0.24.0', 'max_minor_exclusive': '0.25.0'},
 }
 _SEMVER_RE = re.compile(r'^\s*v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?\s*$')
 _PATH_SEMVER_RE = re.compile(r'(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)')
+_CLI_VERSION_CACHE = {}
 
 
 def parse_semver(value):
@@ -81,7 +82,7 @@ def _read_upstream_state(state_path=None):
 
 
 def _verified_range(spec):
-    return f">={spec['min_version']},<{spec['max_minor_exclusive']} || =={spec['baseline']}"
+    return f">={spec['min_version']},<{spec['max_minor_exclusive']} || =={spec['previous']} || =={spec['baseline']}"
 
 
 def check_version_baseline(app_id, version, *, check_runtime_state=True, cli_path=None, state=None):
@@ -110,7 +111,7 @@ def check_version_baseline(app_id, version, *, check_runtime_state=True, cli_pat
             'version_status': 'older_than_baseline',
             'warning': f'{title} 当前版本 {version} 低于已验证基线 {baseline}（要求 {v_range}），部分命令或参数可能缺失；建议升级到基线版本并运行 openedit contract-check。',
         }
-    if parsed != parse_semver(baseline) and (core_ver >= max_excl[:3] or not parsed[3]):
+    if parsed not in (parse_semver(baseline), parse_semver(spec['previous'])) and (core_ver >= max_excl[:3] or not parsed[3]):
         if check_runtime_state:
             runtime_ver = _runtime_verified_version(app_id, cli_path, state)
             runtime_parsed = parse_semver(runtime_ver)
@@ -278,6 +279,64 @@ def _query_cli_version(cli_path):
         pass
     match = re.search(r'(\d+\.\d+\.\d+)', str(cli_path))
     return match.group(1) if match else 'unknown'
+
+
+def _cached_cli_version(cli_path):
+    try:
+        path = Path(cli_path).resolve()
+        if not path.is_file():
+            return None
+        stat = path.stat()
+    except OSError:
+        return None
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if key not in _CLI_VERSION_CACHE:
+        _CLI_VERSION_CACHE[key] = _query_cli_version(path)
+    return _CLI_VERSION_CACHE[key]
+
+
+def _effectcraft_automation_roots(extra_paths=()):
+    if os.name != 'nt':
+        return ['/']
+    roots = []
+    seen = set()
+    drives = os.listdrives() if hasattr(os, 'listdrives') else ('C:\\',)
+    kernel32 = getattr(ctypes, 'windll', None)
+    get_drive_type = kernel32.kernel32.GetDriveTypeW if kernel32 is not None else None
+    for drive in drives:
+        if not os.path.isdir(drive):
+            continue
+        if get_drive_type is not None and get_drive_type(drive) not in (2, 3, 6):
+            continue
+        key = drive.casefold()
+        if key not in seen:
+            seen.add(key)
+            roots.append(drive)
+    for raw in extra_paths:
+        if not raw:
+            continue
+        try:
+            anchor = Path(raw).resolve().anchor
+        except OSError:
+            continue
+        if anchor and os.path.isdir(anchor) and anchor.casefold() not in seen:
+            seen.add(anchor.casefold())
+            roots.append(anchor)
+    return roots or ['C:\\']
+
+
+def effectcraft_headless_mcp_args(cli_path, *, autosave=False, extra_paths=()):
+    """Return EffectCraft headless MCP tail arguments compatible with the target CLI version."""
+    version = _cached_cli_version(cli_path)
+    parsed = parse_semver(version)
+    if parsed is not None and parsed[:3] >= (0, 27, 0):
+        args = ['mcp', '--headless']
+        if autosave:
+            args.append('--autosave')
+        for root in _effectcraft_automation_roots(extra_paths):
+            args.extend(['--automation-write-root', root])
+        return args
+    return ['mcp', '--autosave'] if autosave else ['mcp']
 
 
 class CraftCliNotInstalled(ValueError):

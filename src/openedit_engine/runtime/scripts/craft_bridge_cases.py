@@ -1,7 +1,12 @@
 """Exercise real native bridge clients against an isolated loopback control-protocol fixture."""
+import base64
+import hashlib
+import hmac
 from io import BytesIO
 import json
+import os
 from pathlib import Path
+import secrets
 import socket
 import socketserver
 import threading
@@ -12,21 +17,63 @@ from openedit_engine.api import console_python
 from craft_rpc import CraftMcpClient, extract_png_bytes
 
 
-def verify(job, temp_root, screenshot, session_call):
+def _control_proof(token, role, client_nonce, server_nonce):
+    key = token.lower().encode('ascii')
+    message = f'photocraft-control-v1 {role}\n{client_nonce.lower()}\n{server_nonce.lower()}'.encode('ascii')
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
+def verify(job, temp_root, screenshot, session_call, *, effectcraft_token=None):
+    token = effectcraft_token if effectcraft_token is not None else os.environ.get('EFFECTCRAFT_CONTROL_TOKEN') or ''
+
     class Control(socketserver.StreamRequestHandler):
         def handle(self):
+            nonces = None
             for line in self.rfile:
                 request = json.loads(line)
                 method = request['method']
                 params = request.get('params', {})
+                if method == 'auth.challenge':
+                    client_nonce = str(params.get('clientNonce', ''))
+                    server_nonce = secrets.token_hex(32)
+                    nonces = (client_nonce, server_nonce)
+                    response = {
+                        'id': request['id'], 'ok': True,
+                        'result': {'serverNonce': server_nonce, 'serverProof': _control_proof(token, 'server', client_nonce, server_nonce)},
+                    }
+                    self.wfile.write((json.dumps(response) + '\n').encode())
+                    continue
+                if method == 'auth':
+                    if nonces is not None:
+                        ok = bool(token) and hmac.compare_digest(
+                            str(params.get('proof', '')).lower(),
+                            _control_proof(token, 'client', *nonces),
+                        )
+                    else:
+                        ok = bool(token) and hmac.compare_digest(str(params.get('token', '')).lower(), token.lower())
+                    response = ({'id': request['id'], 'ok': True, 'result': {'authenticated': True}} if ok
+                                else {'id': request['id'], 'ok': False, 'error': 'authentication required'})
+                    self.wfile.write((json.dumps(response) + '\n').encode())
+                    continue
                 self.server.requests.append((method, params))
                 response = {'id': request['id'], 'ok': True, 'result': {'handled': method}}
                 if method == 'ui.screenshot':
-                    path = Path(params['path']).resolve()
-                    if not path.is_relative_to(temp_root) or path.exists() or path.suffix != '.png':
-                        response.update(ok=False, error='Unexpected screenshot target')
+                    if 'path' in params:
+                        path = Path(params['path']).resolve()
+                        if not path.is_relative_to(temp_root) or path.exists() or path.suffix != '.png':
+                            response.update(ok=False, error='Unexpected screenshot target')
+                        else:
+                            Image.new('RGB', (12, 8), (33, 102, 210)).save(path, format='PNG')
+                    elif params.get('base64'):
+                        buffer = BytesIO()
+                        Image.new('RGB', (12, 8), (33, 102, 210)).save(buffer, format='PNG')
+                        response['result'] = {
+                            'png': base64.b64encode(buffer.getvalue()).decode('ascii'),
+                            'width': 12,
+                            'height': 8,
+                        }
                     else:
-                        Image.new('RGB', (12, 8), (33, 102, 210)).save(path, format='PNG')
+                        response.update(ok=False, error='Unexpected screenshot target')
                 self.wfile.write((json.dumps(response) + '\n').encode())
 
     report = {}
@@ -102,7 +149,10 @@ def verify(job, temp_root, screenshot, session_call):
                 server.requests = []
                 cmd = [console_python(), '-I', '-m', 'openedit_engine', 'craft-session',
                        '--backend', backend, '--bridge-port', server.server_address[1]]
-                with CraftMcpClient(cmd) as native:
+                cli_env = {'FILMCRAFT_CONTROL_TOKEN': 'openedit-test-session'}
+                if token:
+                    cli_env['EFFECTCRAFT_CONTROL_TOKEN'] = token
+                with CraftMcpClient(cmd, env=cli_env) as native:
                     direct = native.call_tool('ui_inspect', {})
                 if direct != {'handled': 'ui.inspect'} or [method for method, _ in server.requests] != ['ui.inspect']:
                     raise ValueError(f'{backend}: CLI stdio did not connect to the same desktop protocol')

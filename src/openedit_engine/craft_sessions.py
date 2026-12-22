@@ -176,10 +176,16 @@ class CraftSessions:
                     except ValueError:
                         marker = None
                     if marker == {'frontend': graph}:
-                        script = await session.client.call_tool('run_script', craft_adaptation.graph_script(graph))
-                        if script.is_error:
-                            return script
-                        result = craft_adaptation.graph_result(marker, json.loads(script.content[0].text))
+                        with TemporaryDirectory(prefix='openedit-ec-graph-') as folder:
+                            snapshot = Path(folder) / 'graph.ecproj'
+                            saved = await session.client.call_tool(
+                                'execute_command', {'command': 'file.saveCopy', 'params': {'path': str(snapshot)}},
+                            )
+                            if saved.is_error:
+                                return saved
+                            result = {**marker, 'graph': craft_adaptation.effectcraft_composition_graph(
+                                snapshot, local=(graph == 'comp.miniFlowchart'),
+                            )}
                         reply.content[0].text = json.dumps(result, ensure_ascii=False)
                         if reply.structured_content is not None:
                             reply.structured_content = result
@@ -187,10 +193,15 @@ class CraftSessions:
                         and not reply.is_error and len(reply.content) == 1 and reply.content[0].type == 'text'):
                     data = json.loads(reply.content[0].text)
                     if isinstance(data, dict) and 'items' in data:
-                        script = await session.client.call_tool('run_script', craft_adaptation.MISSING_FOOTAGE_SCRIPT)
-                        if script.is_error:
-                            return script
-                        result = craft_adaptation.missing_footage_result(data, json.loads(script.content[0].text))
+                        with TemporaryDirectory(prefix='openedit-ec-missing-') as folder:
+                            snapshot = Path(folder) / 'missing.ecproj'
+                            saved = await session.client.call_tool(
+                                'execute_command', {'command': 'file.saveCopy', 'params': {'path': str(snapshot)}},
+                            )
+                            if saved.is_error:
+                                return saved
+                            missing = craft_adaptation.effectcraft_missing_footage(snapshot)
+                        result = {**data, 'items': list(dict.fromkeys([*data['items'], *missing]))}
                         reply.content[0].text = json.dumps(result, ensure_ascii=False)
                         if reply.structured_content is not None:
                             reply.structured_content = result
