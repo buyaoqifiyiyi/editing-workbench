@@ -92,8 +92,10 @@ def verify(call, root, state_dir, *, terminate=None):
         checkpoint_a = snapshot(a, edited_a)
         digest_a, mtime_a = sha256(checkpoint_a), checkpoint_a.stat().st_mtime_ns
         saved_paths = media_paths(checkpoint_a)
+        # Windows cannot express a media path relative to a different drive or UNC share.
+        cross_drive = checkpoint_a.drive.casefold() != root.drive.casefold()
         _require(set(saved_paths) == set(source_paths) and
-                 all(not Path(path).is_absolute() and (checkpoint_a.parent / path).resolve() == root / name
+                 all(Path(path).is_absolute() == cross_drive and (checkpoint_a.parent / path).resolve() == root / name
                      for name, path in saved_paths.items()),
                  f'Checkpoint media paths were not rebased: {saved_paths}')
         edited_b = native(bid, 'command_run', id='timeline.trim',
@@ -140,7 +142,7 @@ def verify(call, root, state_dir, *, terminate=None):
         return {'status': 'passed', 'version': a['version'], 'termination': 'forced' if terminate else 'closed',
                 'source_sha256': source_hash, 'checkpoint_sha256': [digest_a, digest_b],
                 'recovered_spans': spans, 'recovered_rgb': after, 'session_isolation': True,
-                'relative_media_paths_rebased': True}
+                'relative_media_paths_rebased': not cross_drive, 'cross_drive': cross_drive}
     finally:
         for sid in opened.copy():
             close(sid)
