@@ -73,11 +73,13 @@ class CanvasLiteTests(unittest.TestCase):
 
             # Export edit-plan.json
             plan_out = root / 'plan.json'
-            exp = canvas_store.export_edit_plan(pid1, plan_out, engine_dir=eng)
+            with patch('runtime_core.probe', return_value={'kind': 'video', 'duration': 5, 'has_audio': False}):
+                exp = canvas_store.export_edit_plan(pid1, plan_out, engine_dir=eng)
             self.assertEqual(exp['clip_count'], 1)
             plan = json.loads(plan_out.read_text(encoding='utf-8'))
-            self.assertEqual(len(plan['sources']), 1)
-            self.assertEqual(plan['timeline'][0]['out'], 5.0)
+            self.assertEqual(len(plan['clips']), 1)
+            self.assertEqual(plan['clips'][0]['duration'], 5.0)
+            self.assertEqual(plan['canvas']['fps'], 24)
 
             # Listing summaries
             listed = canvas_store.list_projects(engine_dir=eng)
@@ -190,10 +192,13 @@ class CanvasLiteTests(unittest.TestCase):
                 self.assertEqual(tp['project']['style_profile'], 'theatrical_anime')
                 self.assertEqual(tp['action_card']['style_profile'], 'theatrical_anime')
                 plan_out = Path(tmp) / 'ta_plan.json'
-                canvas_store.export_edit_plan('ta-proj', plan_out, engine_dir=eng)
+                canvas_store.upsert_node('ta-proj', 'shot', kind='video', approved=True,
+                                         file_path=res['node']['takes'][0]['local_path'], engine_dir=eng)
+                with patch('runtime_core.probe', return_value={'kind': 'video', 'duration': 5, 'has_audio': False}):
+                    canvas_store.export_edit_plan('ta-proj', plan_out, engine_dir=eng)
                 exported = json.loads(plan_out.read_text(encoding='utf-8'))
                 self.assertEqual(exported['style_profile'], 'theatrical_anime')
-                self.assertEqual(exported['genre'], 'theatrical_anime')
+                self.assertEqual(exported['canvas']['fps'], 24)
 
                 # Deterministic hard blocker (BGM conflict) blocks paid generation by default unless force=True
                 bad_prompt = '全程纯现场环境音，禁止背景音乐；突然鼓点骤停冲锋。'
@@ -242,7 +247,7 @@ class CanvasLiteTests(unittest.TestCase):
             captured = {}
 
             def _fake_exec(prov, off, *, out_dir, **kwargs):
-                captured.update(kwargs)
+                captured.update(kwargs['stage']())
                 out_file = Path(out_dir) / 'shot_staged.mp4'
                 out_file.parent.mkdir(parents=True, exist_ok=True)
                 out_file.write_bytes(b'\x00\x00\x00\x18ftypmp42')
@@ -332,7 +337,7 @@ class CanvasLiteTests(unittest.TestCase):
                 '--provider', 'wuwu', '--model', 'm', '--prompt', 'test', '--dry-run',
             ])
             self.assertTrue(captured['auto_cfr'])
-            self.assertEqual(captured['fps'], 24)
+            self.assertIsNone(captured['fps'])  # resolved from the project inside generate_to_canvas
             canvas_store.main([
                 'generate', '--project', 'p', '--id', 's1',
                 '--provider', 'wuwu', '--model', 'm', '--prompt', 'test', '--dry-run', '--no-auto-cfr',
@@ -346,10 +351,11 @@ class CanvasLiteTests(unittest.TestCase):
             proj = canvas_store.create_project('提取测试', project_id='ext-demo', engine_dir=eng)
             pdir = Path(proj['project']['dir'])
 
-            # 1. Starter edit-plan defaults to 24fps
+            # 1. No unapproved fallback
             plan_out = root / 'starter_plan.json'
-            canvas_store.export_edit_plan('ext-demo', plan_out, engine_dir=eng)
-            self.assertEqual(json.loads(plan_out.read_text(encoding='utf-8'))['output']['fps'], 24)
+            with self.assertRaisesRegex(ValueError, 'No approved'):
+                canvas_store.export_edit_plan('ext-demo', plan_out, engine_dir=eng)
+            self.assertFalse(plan_out.exists())
 
             # 2. generate_to_canvas forwards duration & refs to lint_generation_blockers
             fake_prov = {

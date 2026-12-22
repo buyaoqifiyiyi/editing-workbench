@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "openedit-panels": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["./start.cjs"],
+      "cwd": ".",
+      "startup_timeout_sec": 30,
+      "tool_timeout_sec": 7200
+    }
+  }
+}

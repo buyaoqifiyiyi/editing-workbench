@@ -2740,43 +2740,120 @@ def _probe_cloud_qa_ready():
     """Read-only probe for Colab cloud QA readiness (never starts a VM)."""
     try:
         import cloud_runtime
-        st = cloud_runtime.probe_readiness()
-        if not isinstance(st, dict):
-            return False
-        if 'ready' in st:
-            return bool(st['ready'])
-        l1 = st.get('layer1') or {}
-        return bool(l1.get('ready'))
+        return bool(cloud_runtime.probe_layer1()['ready'])
     except Exception:
         return False
 
 
-def _resolve_cloud_report(explicit_path, search_dirs, filenames):
+def _review_issues_valid(issues):
+    return isinstance(issues, list) and all(
+        isinstance(issue, dict) and issue.get('severity') in ('low', 'medium', 'high')
+        and isinstance(issue.get('observation'), str) and issue['observation'].strip()
+        for issue in issues
+    )
+
+
+def _vlm_content_valid(review):
+    if not isinstance(review, dict):
+        return False
+    summary = review.get('summary')
+    score = review.get('overall_score_10')
+    return (
+        isinstance(summary, str) and bool(summary.strip())
+        and type(score) in (int, float) and 0 <= score <= 10
+        and _review_issues_valid(review.get('issues'))
+    )
+
+
+def _cloud_review_verdict(data, report_type):
+    """Return a verdict for a usable report, or None for incomplete results."""
+    if report_type == 'vlm-review':
+        frames = data.get('frames_sampled')
+        review = data.get('review')
+        if (
+            data.get('status') not in (None, 'completed', 'passed')
+            or type(frames) is not int or frames < 1 or not _vlm_content_valid(review)
+        ):
+            return None
+        return 'fail' if any(i['severity'] == 'high' for i in review['issues']) else 'pass'
+
+    shots = data.get('shots')
+    issues = data.get('issues')
+    stages = data.get('stages_executed')
+    models = data.get('models_used')
+    known_stages = ('physics', 'face', 'objects', 'continuity')
+    if (
+        data.get('status') != 'completed' or not isinstance(shots, list) or not shots
+        or data.get('shots_count') != len(shots)
+        or not all(
+            isinstance(s, dict) and type(s.get('shot_idx')) is int
+            and type(s.get('start_s')) in (int, float) and type(s.get('end_s')) in (int, float)
+            and 0 <= s['start_s'] <= s['end_s'] < math.inf for s in shots
+        )
+        or not _review_issues_valid(issues)
+        or not isinstance(stages, list) or not stages
+        or any(stage not in known_stages for stage in stages)
+        or not isinstance(models, dict)
+        or not any(isinstance(models.get(stage), dict) and models[stage] for stage in stages)
+        or data.get('verdict') not in ('pass', 'warn', 'fail')
+    ):
+        return None
+    counts = {severity: sum(i['severity'] == severity for i in issues) for severity in ('high', 'medium', 'low')}
+    if data.get('issue_counts') != counts:
+        return None
+    continuity = data.get('continuity_review')
+    if 'continuity' in stages:
+        if not isinstance(continuity, dict) or not _vlm_content_valid(continuity.get('review')):
+            return None
+        tags = continuity.get('evidence_tags')
+        if not isinstance(tags, list) or not tags or not all(isinstance(t, str) and t.strip() for t in tags):
+            return None
+        if continuity['review'].get('pass_recommended') is False:
+            return 'fail'
+    if counts['high']:
+        return 'fail'
+    return data['verdict']
+
+
+def _resolve_cloud_report(explicit_path, search_dirs, filenames, report_type, export_sha):
+    folders = search_dirs
     candidates = []
     if explicit_path:
-        p = Path(explicit_path).expanduser().resolve()
-        if p.is_file():
-            candidates.append(p)
-        elif p.is_dir():
-            for fn in filenames:
-                candidates.append(p / fn)
-                candidates.extend(sorted(p.glob(f'*/{fn}')))
-    else:
-        for d in search_dirs:
-            if d and d.is_dir():
-                for fn in filenames:
-                    candidates.append(d / fn)
-                    candidates.extend(sorted(d.glob(f'*/{fn}')))
-    for cand in candidates:
-        if not cand.is_file():
+        path = Path(explicit_path).expanduser().resolve()
+        if path.is_dir():
+            folders = [path]
+        else:
+            folders = []
+            candidates.append(path)
+    for folder in folders:
+        if folder.is_dir():
+            for name in filenames:
+                candidates.extend((folder / name, *sorted(folder.glob(f'*/{name}')), *sorted(folder.glob(f'*/*/{name}'))))
+    unverified = None
+    for path in dict.fromkeys(candidates):
+        if not path.is_file():
             continue
+        reason = 'invalid_content'
         try:
-            data = json.loads(cand.read_text(encoding='utf-8'))
-        except Exception:
-            continue
-        if isinstance(data, dict) and str(data.get('status') or '').lower() != 'failed':
-            return str(cand), data.get('status') or 'present'
-    return None, None
+            data = json.loads(path.read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            if not data.get('report_type') or not data.get('source_sha256') or not data.get('reviewed_sha256'):
+                reason = 'missing_provenance'
+            elif data['report_type'] != report_type or data.get('input_kind') != 'video':
+                reason = 'wrong_type'
+            elif not isinstance(data['reviewed_sha256'], str) or not re.fullmatch('[0-9a-f]{64}', data['reviewed_sha256']):
+                reason = 'invalid_provenance'
+            elif export_sha is None or data['source_sha256'] != export_sha:
+                reason = 'source_unavailable' if export_sha is None else 'source_mismatch'
+            else:
+                verdict = _cloud_review_verdict(data, report_type)
+                if verdict is not None:
+                    return {'path': str(path), 'status': 'verified', 'verdict': verdict}
+        if unverified is None:
+            unverified = {'path': str(path), 'status': 'unverified', 'reason': reason}
+    return unverified
 
 
 def _build_review_gate(
@@ -2830,24 +2907,27 @@ def _build_review_gate(
         if sec in sheet_map
     ]
 
-    search_dirs = []
-    if out_dir is not None:
-        search_dirs.append(Path(out_dir).parent)
-    if build_dir is not None:
-        search_dirs.append(Path(build_dir).parent)
-    blooper_path, blooper_status = _resolve_cloud_report(
-        blooper_report, search_dirs, ('blooper-report.json', 'blooper_qc_report.json'),
+    search_dirs = [path for folder in (out_dir, build_dir) if folder is not None
+                   for path in (Path(folder), Path(folder).parent)]
+    export_sha = (export_probe or {}).get('sha256') if export_path is not None else None
+    if export_sha is None and export_path is not None and Path(export_path).is_file():
+        export_sha = file_hash.sha256(export_path)
+    blooper = _resolve_cloud_report(
+        blooper_report, search_dirs, ('blooper_qc.json', 'blooper-report.json', 'blooper_qc_report.json'),
+        'blooper-qc', export_sha,
     )
-    vlm_path, vlm_status = _resolve_cloud_report(
-        vlm_report, search_dirs, ('vlm-review-report.json', 'vlm_report.json'),
+    vlm = _resolve_cloud_report(
+        vlm_report, search_dirs, ('vlm_review.json', 'vlm-review-report.json', 'vlm_report.json'),
+        'vlm-review', export_sha,
     )
+    cloud_reports = {'blooper-qc': blooper, 'vlm-review': vlm}
+    unverified = [name for name, report in cloud_reports.items() if not report or report['status'] != 'verified']
+    rejected = [name for name, report in cloud_reports.items() if report and report.get('verdict') == 'fail']
 
     dur = float((export_probe or {}).get('duration') or 0.0) if export_path is not None else 0.0
-    cloud_ready = _probe_cloud_qa_ready() if (export_path is not None and dur >= 15.0 and profile_name == 'short_drama') else False
-    enforce_cloud_gate = bool(
-        require_cloud_review
-        or (export_path is not None and dur >= 15.0 and profile_name == 'short_drama' and cloud_ready)
-    )
+    auto_gate = export_path is not None and dur >= 15.0 and profile_name == 'short_drama'
+    cloud_ready = _probe_cloud_qa_ready() if auto_gate else False
+    enforce_cloud_gate = bool(require_cloud_review or (auto_gate and cloud_ready))
 
     warnings = []
     if enforce_cloud_gate:
@@ -2856,17 +2936,13 @@ def _build_review_gate(
                 'Review gate: missing 1s/12f review_sheets; run audit with --motion-review or --review-sheets '
                 '(4-frame skim sheets are not sufficient for final sign-off).'
             )
-        missing_cloud = []
-        if not blooper_path:
-            missing_cloud.append('blooper-qc')
-        if not vlm_path:
-            missing_cloud.append('vlm-review')
-        if missing_cloud:
+        if unverified:
             warnings.append(
-                f'Review gate: missing cloud QA report(s) ({", ".join(missing_cloud)}); run ONE openedit cloud batch '
-                'with blooper-qc + vlm-review (never sign off from 4-frame contact sheets alone) and pass '
-                '--blooper-report / --vlm-report.'
+                f'Review gate: missing or unverified cloud QA report(s) ({", ".join(unverified)}). '
+                'Pass reports for this export with --blooper-report / --vlm-report.'
             )
+        if rejected:
+            warnings.append(f'Review gate: cloud QA found blocking issues ({", ".join(rejected)}).')
 
     return {
         'enforce_cloud_gate': enforce_cloud_gate,
@@ -2874,8 +2950,9 @@ def _build_review_gate(
         'review_sheets_count': sheet_count,
         'flagged_seconds': sorted(flagged_secs),
         'flagged_review_sheets': flagged_review_sheets,
-        'blooper_report': {'path': blooper_path, 'status': blooper_status} if blooper_path else None,
-        'vlm_report': {'path': vlm_path, 'status': vlm_status} if vlm_path else None,
+        'blooper_report': blooper,
+        'vlm_report': vlm,
+        'cloud_review_status': 'failed' if rejected else ('unverified' if unverified else 'verified'),
         'warnings': warnings,
         'pass_gate': not warnings,
     }
@@ -2922,6 +2999,9 @@ def main(argv=None):
         print(json.dumps({'status': 'failed', 'error': str(exc)}, ensure_ascii=False, indent=1))
         return 1
     print(json.dumps(report, ensure_ascii=False, indent=1))
+    gate = report['review_gate']
+    if gate['enforce_cloud_gate'] and not gate['pass_gate']:
+        return 1
     return 0
 
 

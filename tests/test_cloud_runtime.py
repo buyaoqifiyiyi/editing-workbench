@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -16,6 +17,26 @@ import cloud_runtime  # noqa: E402
 import cloud_tasks  # noqa: E402
 import extensions  # noqa: E402
 import open_engine  # noqa: E402
+
+
+def _mock_batch_pull(cmd, tasks, *, status='passed', write_outputs=True):
+    """Simulate rclone downloading the report for this invocation."""
+    batch_id = cmd[2].split('/')[-2]
+    payload = {
+        'batch_id': batch_id, 'status': status,
+        'tasks': [{'id': tid, 'task': task, 'status': result} for tid, task, result in tasks],
+    }
+    target = Path(cmd[3])
+    for entry in payload['tasks']:
+        if entry['status'] == 'passed':
+            name = cloud_tasks.REVIEW_REPORT_FILES.get(entry['task'], 'result.json')
+            entry['outputs'] = [name]
+            if write_outputs:
+                result = target / entry['id'] / name
+                result.parent.mkdir()
+                result.write_text('{"fixture": "fresh"}', encoding='utf-8')
+    (target / 'batch_report.json').write_text(json.dumps(payload), encoding='utf-8')
+    return SimpleNamespace(returncode=0, stdout='', stderr='')
 
 
 class CloudRuntimeTests(unittest.TestCase):
@@ -129,6 +150,125 @@ class CloudRuntimeTests(unittest.TestCase):
             self.assertEqual(res['balance'], 2719.99)
             self.assertTrue(res['live']['rclone_ok'])
             self.assertGreater(res['live']['drive_free_bytes'], 30 * 1024**4)
+
+    def test_stop_preserves_marker_until_zero_assignments_are_confirmed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            eng = Path(tmp)
+            cloud_runtime._write_persistent_session(eng, {'session_name': 'oe-work'})
+            colab_ok = SimpleNamespace(returncode=0, stdout='', stderr='')
+            with patch.object(cloud_runtime, 'probe_layer1', return_value={'colab_cli': 'mock'}), \
+                 patch.object(cloud_runtime.colab_sr, '_run_colab', return_value=colab_ok), \
+                 patch.object(cloud_runtime, 'probe_live') as live:
+                for active in (None, 1):
+                    live.return_value = {'active_assignments': active}
+                    for stop in (cloud_runtime.stop_all, cloud_runtime.stop_persistent_session):
+                        with self.subTest(active=active, stop=stop.__name__):
+                            self.assertEqual(stop(engine_dir=eng)['status'], 'warning')
+                            self.assertEqual(cloud_runtime._read_persistent_session(eng)['session_name'], 'oe-work')
+                live.return_value = {'active_assignments': 0}
+                cloud_runtime.stop_persistent_session(engine_dir=eng, session_name='other')
+                self.assertIsNotNone(cloud_runtime._read_persistent_session(eng))
+                self.assertEqual(cloud_runtime.stop_all(engine_dir=eng)['status'], 'stopped')
+                self.assertIsNone(cloud_runtime._read_persistent_session(eng))
+
+    def test_batch_rejects_missing_or_stale_report_and_returns_nonzero_for_partial(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / 'out'
+            out.mkdir()
+            clip = root / 'cut.mp4'
+            clip.write_bytes(b'original cut')
+            tasks = [{'id': 'review', 'task': 'vlm-review', 'input': str(clip)},
+                     {'id': 'depth', 'task': 'depth', 'input': str(clip)}]
+            spec = root / 'batch.json'
+            spec.write_text(json.dumps(tasks), encoding='utf-8')
+            old = out / 'batch_report.json'
+            old.write_text(json.dumps({'batch_id': 'old', 'status': 'passed', 'tasks': tasks}), encoding='utf-8')
+            old_task = out / 'review'
+            old_task.mkdir()
+            (old_task / 'vlm_review.json').write_text('{}', encoding='utf-8')
+            layer1 = {
+                'ready': True, 'colab_cli': 'mock-colab', 'rclone_cli': 'mock-rclone',
+                'rclone_remote': {'remote_name': 'gdrive', 'config_path': str(root / 'unused')},
+            }
+
+            def fake_shrink(task, src, params, dst):
+                if task != 'vlm-review':
+                    return src, None
+                proxy = dst / 'cut_proxy.mp4'
+                proxy.write_bytes(b'proxy')
+                return proxy, {'mode': 'proxy'}
+
+            def fake_worker(_cli, _session, script, **kwargs):
+                tree = ast.parse(script.read_text(encoding='utf-8'))
+                manifest_node = next(n for n in tree.body if isinstance(n, ast.Assign)
+                                     and isinstance(n.targets[0], ast.Name) and n.targets[0].id == 'TASKS_MANIFEST')
+                review_item = json.loads(ast.literal_eval(manifest_node.value))[0]
+                self.assertEqual(review_item['source_sha256'], cloud_runtime._sha256_full(clip))
+                proxy = root / review_item['input_filename']
+                proxy.write_bytes(b'proxy')
+                self.assertEqual(review_item['staged_sha256'], cloud_runtime._sha256_full(proxy))
+
+                helpers = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                           and n.name in ('_resolve_input_file', '_review_provenance')]
+                import hashlib
+                ns = {'hashlib': hashlib}
+                exec(compile(ast.Module(body=helpers, type_ignores=[]), '<offline-worker-helpers>', 'exec'), ns)
+                provenance = ns['_review_provenance'](review_item, proxy)
+                self.assertEqual(provenance['report_type'], 'vlm-review')
+                self.assertNotEqual(provenance['source_sha256'], provenance['reviewed_sha256'])
+                proxy.write_bytes(b'stale')
+                with self.assertRaisesRegex(RuntimeError, 'SHA-256 mismatch'):
+                    ns['_review_provenance'](review_item, proxy)
+                with self.assertRaisesRegex(RuntimeError, 'did not pass'):
+                    ns['_resolve_input_file']({'id': 'next', 'input_from_task': 'review'}, root,
+                                              [{'id': 'review', 'status': 'failed'}])
+                return {'rc': cloud_tasks.PARTIAL_BATCH_EXIT}
+
+            with patch.object(cloud_runtime, 'probe_layer1', return_value=layer1), \
+                 patch.object(cloud_runtime, '_extract_drive_oauth_payload', return_value={}), \
+                 patch.object(cloud_runtime, '_allocate_gpu_session', return_value='L4'), \
+                 patch.object(cloud_runtime, '_stage_to_drive'), \
+                 patch.object(cloud_runtime, '_prepare_smart_upload', side_effect=fake_shrink), \
+                 patch.object(cloud_runtime, '_exec_detached_and_stream', side_effect=fake_worker), \
+                 patch.object(cloud_runtime.colab_sr, '_run_colab',
+                              return_value=SimpleNamespace(returncode=0, stdout='Active assignments: 0', stderr='')), \
+                 patch.object(cloud_runtime.subprocess, 'run') as pull:
+                def run_batch():
+                    return cloud_runtime.run_cloud_batch(tasks, out_dir=out, engine_dir=root / 'engine')
+
+                pull.return_value = SimpleNamespace(returncode=0)
+                with self.assertRaisesRegex(ValueError, 'did not return batch_report'):
+                    run_batch()
+
+                def stale_pull(cmd, **kwargs):
+                    (Path(cmd[3]) / old.name).write_bytes(old.read_bytes())
+                    return SimpleNamespace(returncode=0)
+
+                pull.side_effect = stale_pull
+                with self.assertRaisesRegex(ValueError, 'does not match'):
+                    run_batch()
+
+                pull.side_effect = lambda cmd, **kw: _mock_batch_pull(
+                    cmd, [('review', 'vlm-review', 'passed'), ('depth', 'depth', 'failed')],
+                    status='partial_or_failed', write_outputs=False,
+                )
+                with self.assertRaisesRegex(ValueError, 'missing downloaded output vlm_review.json'):
+                    run_batch()
+
+                pull.side_effect = lambda cmd, **kw: _mock_batch_pull(
+                    cmd, [('review', 'vlm-review', 'passed'), ('depth', 'depth', 'failed')],
+                    status='partial_or_failed',
+                )
+                res = run_batch()
+                self.assertEqual(res['status'], 'partial_or_failed')
+                self.assertEqual(Path(res['out_dir']).parent, out)
+                new = Path(res['out_dir']) / 'review' / 'vlm_review.json'
+                self.assertEqual(json.loads(new.read_text(encoding='utf-8'))['fixture'], 'fresh')
+                self.assertEqual(json.loads(old.read_text(encoding='utf-8'))['batch_id'], 'old')
+                self.assertEqual(cloud_runtime.main([
+                    'batch', '--spec', str(spec), '--out', str(out), '--engine-dir', str(root / 'engine'),
+                ]), 1)
 
     def test_dry_run_cloud_task_and_doctor_thin_routing(self):
         with tempfile.TemporaryDirectory(prefix='openedit-cloud-dry-') as tmp:
@@ -253,6 +393,7 @@ class CloudRuntimeTests(unittest.TestCase):
 
             # Remote rc=1 fails immediately without retrying poll loop
             fatal_calls = {'n': 0}
+            worker_rc = 1
 
             def _fake_fatal(_cli, args, **_kw):
                 if args[0] == 'upload':
@@ -263,7 +404,7 @@ class CloudRuntimeTests(unittest.TestCase):
                 fatal_calls['n'] += 1
                 return SimpleNamespace(
                     returncode=0,
-                    stdout='OE_POLL:' + json.dumps({'next': 0, 'chunk': 'boom\n', 'done': True, 'rc': 1, 'alive': False}) + '\n',
+                    stdout='OE_POLL:' + json.dumps({'next': 0, 'chunk': 'boom\n', 'done': True, 'rc': worker_rc, 'alive': False}) + '\n',
                     stderr='',
                 )
 
@@ -273,6 +414,13 @@ class CloudRuntimeTests(unittest.TestCase):
                         Path('colab.exe'), 'oe-test', script, env={}, timeout=120, poll_interval=0.01, max_poll_errors=5,
                     )
             self.assertEqual(fatal_calls['n'], 1)
+
+            worker_rc = cloud_tasks.PARTIAL_BATCH_EXIT
+            with patch.object(cloud_runtime.colab_sr, '_run_colab', side_effect=_fake_fatal), patch.object(cloud_runtime.time, 'sleep'):
+                res = cloud_runtime._exec_detached_and_stream(
+                    Path('colab.exe'), 'oe-test', script, env={}, timeout=120, poll_interval=0.01,
+                )
+            self.assertEqual(res['rc'], cloud_tasks.PARTIAL_BATCH_EXIT)
 
     def test_stage_to_drive_prefers_sync_rclone_with_dynamic_timeout_even_when_drive_mounted(self):
         from types import SimpleNamespace
@@ -422,6 +570,8 @@ class CloudRuntimeTests(unittest.TestCase):
                 if Path(cmd[0]).name.startswith('rclone'):
                     if len(cmd) >= 2 and cmd[1] == 'about':
                         return SimpleNamespace(returncode=0, stdout=json.dumps({'total': 1000, 'used': 10, 'free': 990}), stderr='')
+                    if cmd[1] == 'copy' and str(cmd[2]).endswith('/out'):
+                        return _mock_batch_pull(cmd, [('dep', 'depth', 'passed')])
                     return SimpleNamespace(returncode=0, stdout='', stderr='')
                 return SimpleNamespace(returncode=0, stdout='', stderr='')
 
@@ -721,7 +871,7 @@ class CloudRuntimeTests(unittest.TestCase):
                 tdir = Path(out_dir) / specs[0]['id']
                 tdir.mkdir(parents=True, exist_ok=True)
                 (tdir / 'interpolated.mp4').write_bytes(b'fake-mp4')
-                return {'batch_id': 'b1', 'gpu': 'L4', 'tasks': specs, 'results': [{'model_id': 'rife-v4.26', 'elapsed_sec': 1.2, 'outputs': ['interpolated.mp4']}]}
+                return {'status': 'passed', 'out_dir': out_dir, 'batch_id': 'b1', 'gpu': 'L4', 'tasks': specs, 'results': [{'model_id': 'rife-v4.26', 'elapsed_sec': 1.2, 'outputs': ['interpolated.mp4']}]}
 
             with patch.object(cloud_runtime, 'probe_layer1', return_value={'ready': True}), \
                     patch.object(cloud_runtime, 'run_cloud_batch', side_effect=_fake_batch):
@@ -809,7 +959,9 @@ class CloudRuntimeTests(unittest.TestCase):
                  patch.object(cloud_runtime, '_stage_to_drive', side_effect=_fake_stage), \
                  patch.object(cloud_runtime, '_exec_detached_and_stream', side_effect=_fake_stream), \
                  patch.object(cloud_runtime.colab_sr, '_run_colab', return_value=SimpleNamespace(returncode=0, stdout='Usage rate: 0.0/hr\nActive assignments: 0\n', stderr='')), \
-                 patch('subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')):
+                 patch('subprocess.run', side_effect=lambda cmd, **kw: _mock_batch_pull(
+                     cmd, [('t1', 'rife-vfi', 'passed'), ('t2', 'depth', 'passed')],
+                 )):
                 res = cloud_runtime.run_cloud_batch(
                     [
                         {'id': 't1', 'task': 'rife-vfi', 'input': str(clip)},
@@ -888,7 +1040,9 @@ class CloudRuntimeTests(unittest.TestCase):
                  patch.object(cloud_runtime, '_stage_to_drive', side_effect=AssertionError('should not upload')), \
                  patch.object(cloud_runtime, '_exec_detached_and_stream', side_effect=lambda _c, _s, sp, **_kw: compiled_scripts.append(Path(sp).read_text(encoding='utf-8')) or {'cursor': 0, 'rc': 0}), \
                  patch.object(cloud_runtime.colab_sr, '_run_colab', return_value=SimpleNamespace(returncode=0, stdout='Usage rate: 0.0/hr\nActive assignments: 0\n', stderr='')), \
-                 patch('subprocess.run', return_value=SimpleNamespace(returncode=0, stdout='', stderr='')):
+                 patch('subprocess.run', side_effect=lambda cmd, **kw: _mock_batch_pull(
+                     cmd, [('d1', 'rife-vfi', 'passed'), ('d2', 'rife-vfi', 'passed')],
+                 )):
                 res = cloud_runtime.run_cloud_batch(
                     [
                         {'id': 'd1', 'task': 'rife-vfi', 'input': 'drive://projects/a/ch04.mp4'},
@@ -1141,7 +1295,7 @@ class CloudRuntimeTests(unittest.TestCase):
                 )
             self.assertEqual(sleeps, [2.0, 4.0, 8.0])
 
-        # 3. rclone output pull uses --transfers 4 --multi-thread-streams 4 --multi-thread-cutoff 16M --size-only
+        # 3. rclone output pull stays parallel and uses a fresh destination.
         with tempfile.TemporaryDirectory(prefix='oe-pull-mt-') as tmp:
             root = Path(tmp)
             eng = root / 'engine'
@@ -1159,7 +1313,7 @@ class CloudRuntimeTests(unittest.TestCase):
 
             def _rec_sub(cmd, **_kw):
                 rclone_cmds.append(cmd)
-                return SimpleNamespace(returncode=0, stdout='', stderr='')
+                return _mock_batch_pull(cmd, [('r1', 'rife-vfi', 'passed')])
 
             with patch.object(cloud_runtime, 'probe_layer1', return_value=layer1), \
                  patch.object(cloud_runtime, '_extract_drive_oauth_payload', return_value=fake_oauth), \
@@ -1178,7 +1332,8 @@ class CloudRuntimeTests(unittest.TestCase):
             self.assertIn('--multi-thread-streams', pull_cmd)
             self.assertIn('--multi-thread-cutoff', pull_cmd)
             self.assertIn('--transfers', pull_cmd)
-            self.assertIn('--size-only', pull_cmd)
+            self.assertNotIn('--size-only', pull_cmd)
+            self.assertNotEqual(Path(pull_cmd[3]), root / 'out')
 
     def test_colab_upload_launch_and_stop_retry_on_proxy_blip(self):
         from types import SimpleNamespace
@@ -1501,7 +1656,7 @@ class CloudRuntimeTests(unittest.TestCase):
                 tdir = Path(out_dir) / specs[0]['id']
                 tdir.mkdir(parents=True, exist_ok=True)
                 (tdir / 'transcript.json').write_text('{}', encoding='utf-8')
-                return {'batch_id': 'b-full', 'gpu': 'L4', 'tasks': specs, 'results': [{'model_id': 'whisper-large-v3', 'elapsed_sec': 1.0, 'outputs': ['transcript.json']}]}
+                return {'status': 'passed', 'out_dir': out_dir, 'batch_id': 'b-full', 'gpu': 'L4', 'tasks': specs, 'results': [{'model_id': 'whisper-large-v3', 'elapsed_sec': 1.0, 'outputs': ['transcript.json']}]}
 
             # 1. Legacy base model + Colab ready in hybrid mode -> auto-routes to Colab full-strength
             with patch.object(cloud_runtime.runtime_paths, 'discover_local_models', return_value={'whisper': {'available': True, 'path': legacy_whisper_path}}), \

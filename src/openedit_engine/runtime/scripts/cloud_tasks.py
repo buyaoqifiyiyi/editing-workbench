@@ -3,6 +3,13 @@
 import json
 import re
 
+PARTIAL_BATCH_EXIT = 3
+INTERMEDIATE_VIDEO_EXTS = ('.mp4', '.mov', '.mkv', '.avi', '.webm')
+REVIEW_REPORT_FILES = {
+    'blooper-qc': 'blooper_qc.json',
+    'vlm-review': 'vlm_review.json',
+}
+
 _SAFE_TASK_ID_RE = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$')
 
 CLOUD_TASK_CATALOG = {
@@ -512,7 +519,7 @@ def validate_task_spec(raw_spec, *, idx=0, commercial_only=True, require_inputs=
     }
 
 
-_REMOTE_HELPERS = r"""import gc, importlib.util, inspect, json, math, os, queue, shutil, subprocess, sys, tarfile, threading, time, requests
+_REMOTE_HELPERS = r"""import gc, hashlib, importlib.util, inspect, json, math, os, queue, shutil, subprocess, sys, tarfile, threading, time, requests
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -1470,6 +1477,8 @@ def _resolve_input_file(task_item, work, task_outputs):
     tid = task_item['id']
     if task_item.get('input_from_task'):
         src_tid = task_item['input_from_task']
+        if not any(t['id'] == src_tid and t['status'] == 'passed' for t in task_outputs):
+            raise RuntimeError(f'Upstream task {src_tid} did not pass')
         cand_dir = work / 'out' / src_tid
         for preferred in (
             'model.glb', 'vace_output.mp4', 'upscaled.mp4', 'upscaled.png',
@@ -1491,6 +1500,20 @@ def _resolve_input_file(task_item, work, task_outputs):
     if not files:
         raise RuntimeError(f'No staged input file in {in_dir}')
     return files[0]
+
+def _review_provenance(item, in_file):
+    with in_file.open('rb') as stream:
+        reviewed_sha = hashlib.file_digest(stream, 'sha256').hexdigest()
+    expected_sha = item.get('staged_sha256')
+    if expected_sha is not None and reviewed_sha != expected_sha:
+        raise RuntimeError(f'Staged review input SHA-256 mismatch for {in_file.name}')
+    is_image = in_file.suffix.lower() in ('.png', '.jpg', '.jpeg', '.webp', '.bmp')
+    return {
+        'report_type': item['task'],
+        'source_sha256': item.get('source_sha256') or reviewed_sha,
+        'reviewed_sha256': reviewed_sha,
+        'input_kind': 'image' if is_image else 'video',
+    }
 
 def _resolve_extra_file(task_item, work, slot):
     staged = (task_item.get('staged_extra_inputs') or {}).get(slot)
@@ -4639,6 +4662,9 @@ def build_batch_remote_script(remote_name, remote_scratch_dir, tasks_manifest, *
         f"PINNED_REPOS = {pinned_json}\n"
         f"TRELLIS_WHEELS_BASE = {TRELLIS_WHEELS_RELEASE_BASE!r}\n"
         f"TRELLIS_WHEELS_SHA256 = {wheels_sha_json}\n"
+        f"REVIEW_REPORT_FILES = {REVIEW_REPORT_FILES!r}\n"
+        f"PARTIAL_BATCH_EXIT = {PARTIAL_BATCH_EXIT}\n"
+        f"_INTERMEDIATE_VIDEO_EXTS = {INTERMEDIATE_VIDEO_EXTS!r}\n"
         + _REMOTE_HELPERS
         + r"""
 _batch_slug = ''.join(c if (c.isalnum() or c in '-_') else '_' for c in (Path(REMOTE_SCRATCH).name or 'batch'))[:48] or 'batch'
@@ -4743,7 +4769,12 @@ if any(t.get('task') for t in tasks) and any(
             _fetch_striped_input(_t['drive_input_striped'], work / 'in' / _tid / _fname)
         elif _t.get('drive_input_rel'):
             _fname = _t.get('input_filename') or Path(_t['drive_input_rel']).name
-            _fetch_cached_input(_t['drive_input_rel'], work / 'in' / _tid / _fname)
+            _dst = work / 'in' / _tid / _fname
+            if _t['task'] in REVIEW_REPORT_FILES:
+                if not _drive.download_file(_t['drive_input_rel'], _dst, skip_if_same_size=False):
+                    raise RuntimeError(f'Staged Drive review input not found: {_t["drive_input_rel"]}')
+            else:
+                _fetch_cached_input(_t['drive_input_rel'], _dst)
         for _sub_rel, _ex_drive_rel in (_t.get('drive_extra_inputs') or {}).items():
             _fetch_cached_input(_ex_drive_rel, work / 'in' / _tid / _sub_rel)
     if _drive.resolve_folder(f'{REMOTE_SCRATCH}/in'):
@@ -4754,7 +4785,6 @@ overall_ok = True
 _total_tasks = len(tasks)
 _consumed_upstream = {t.get('input_from_task') for t in tasks if t.get('input_from_task')}
 _skipped_intermediate = {}
-_INTERMEDIATE_VIDEO_EXTS = {'.mp4', '.mov', '.mkv', '.avi', '.webm'}
 for _idx, item in enumerate(tasks, 1):
     tid = item['id']
     tname = item['task']
@@ -4781,9 +4811,17 @@ for _idx, item in enumerate(tasks, 1):
         'status': 'failed',
     }
     try:
-        in_file = _resolve_input_file(item, work, results) if (item.get('input') or item.get('input_from_task')) else None
+        has_input = any(item.get(k) for k in ('input', 'input_from_task', 'drive_input_rel', 'drive_input_striped'))
+        in_file = _resolve_input_file(item, work, results) if has_input else None
         handler = TASK_HANDLERS[tname]
+        review_name = REVIEW_REPORT_FILES.get(tname)
+        provenance = _review_provenance(item, in_file) if review_name else None
         meta = handler(item, in_file, t_out)
+        if review_name:
+            review_path = t_out / review_name
+            review = json.loads(review_path.read_text(encoding='utf-8'))
+            review.update(provenance)
+            review_path.write_text(json.dumps(review, ensure_ascii=False, indent=2), encoding='utf-8')
         entry.update(meta or {})
         entry['status'] = 'passed'
     except Exception as exc:
@@ -4839,6 +4877,7 @@ for _idx, item in enumerate(tasks, 1):
     results.append(entry)
 
 batch_report = {
+    'batch_id': _batch_slug,
     'status': 'passed' if overall_ok else 'partial_or_failed',
     'device': device,
     'gpu': gpu_name,
@@ -4852,5 +4891,7 @@ batch_report = {
 _drive.upload_file(work / 'out' / 'batch_report.json', f'{REMOTE_SCRATCH}/out')
 shutil.rmtree(work, ignore_errors=True)
 print(json.dumps(batch_report, ensure_ascii=False))
+if not overall_ok:
+    sys.exit(PARTIAL_BATCH_EXIT)
 """
     )

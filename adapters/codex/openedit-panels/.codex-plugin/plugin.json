@@ -1,0 +1,14 @@
+{
+  "name": "openedit-panels",
+  "version": "1.7.0-dev.2",
+  "description": "在 Codex 侧栏打开本机 OpenEdit 视频工作台和制片画布。",
+  "mcpServers": "./.mcp.json",
+  "requires_local_executor": true,
+  "interface": {
+    "displayName": "OpenEdit 剪辑工作台",
+    "shortDescription": "查看素材关联和生成进度，管理 API 渠道与模型报价",
+    "developerName": "OpenEdit",
+    "category": "Productivity",
+    "capabilities": ["Interactive"]
+  }
+}

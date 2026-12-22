@@ -1135,8 +1135,13 @@ function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTML
   const versionMismatch = Boolean(s.core?.plugin_version && s.core.plugin_version !== backendVer);
   const release = s.core?.release;
   const relStatus = release?.status || 'not_checked';
+  const latestTag = release?.latest_tag || '';
   const rawLatest = release?.latest_tag ? String(release.latest_tag).replace(/^v/i, '') : '';
   const hasUpdate = relStatus === 'update_available';
+  // Both install bridges forward item_id, and the sidecar accepts only safe IDs.
+  const releaseItemId = `release-${latestTag.replaceAll('.', '_')}`;
+  const updateItemId = !hasUpdate ? 'sync'
+    : /^v?[0-9]+\.[0-9]+\.[0-9]+$/.test(latestTag) && releaseItemId.length <= 49 ? releaseItemId : '';
   const localAhead = relStatus === 'up_to_date' && Boolean(rawLatest) && rawLatest !== backendVer;
   const targetVer = rawLatest || (relStatus === 'up_to_date' ? backendVer : '待检查');
   const releasesUrl = release?.url || s.core?.releases_url || 'https://github.com/buyaoqifiyiyi/editing-workbench/releases';
@@ -1197,10 +1202,12 @@ function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTML
   let msgText = '点击检查更新以向 GitHub Releases 核对最新正式版。';
   if (ctx.updateFeedback?.message) {
     msgText = ctx.updateFeedback.message;
+  } else if (hasUpdate && !updateItemId) {
+    msgText = '正式版标签无效，请重新检查更新。';
   } else if (hasUpdate) {
     msgText = `发现 GitHub 新正式版 ${release?.latest_tag || rawLatest}，点击「更新至 ${release?.latest_tag || `v${rawLatest}`}」即可拉取并刷新插件。`;
   } else if (versionMismatch) {
-    msgText = `检测到界面插件 (${uiVer}) 与实际运行后台 (${backendVer}) 版本不一致，建议点击「立即更新」同步或重启 Antigravity。`;
+    msgText = `检测到界面插件 (${uiVer}) 与实际运行后台 (${backendVer}) 版本不一致，可点击「重新同步」或重启 Antigravity。`;
   } else if (localAhead) {
     msgText = `本地版本（${backendVer}）高于云端最新正式版（${rawLatest}）；如刚推新标签，请等待 GitHub Actions 发版完成后再点击「检查更新」。`;
   } else if (relStatus === 'up_to_date') {
@@ -1226,7 +1233,7 @@ function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTML
 
   const updateBtnLabel = ctx.updatingWorkbench
     ? '更新中...'
-    : (hasUpdate ? `更新至 ${release?.latest_tag || '新版'}` : (versionMismatch ? '立即更新' : '重新同步'));
+    : (hasUpdate ? `更新至 ${release?.latest_tag || '新版'}` : '重新同步');
 
   const opBusy = ctx.busy || ctx.checkingUpdate || ctx.verifyingVersions || ctx.updatingWorkbench;
 
@@ -1290,8 +1297,8 @@ function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTML
         'button',
         {
           ...((hasUpdate || versionMismatch) ? { className: 'primary' } : {}),
-          disabled: opBusy,
-          onclick: () => void ctx.bridge.runWorkbenchUpdate(),
+          disabled: opBusy || !updateItemId,
+          onclick: () => void ctx.bridge.runWorkbenchUpdate(updateItemId),
         },
         updateBtnLabel,
       ),

@@ -108,7 +108,10 @@ def render_checkpoint(cli, project, pending, options):
                 process.wait()
 
 
-def export(args):
+def export(args, *, shot_ranges=None, previous=None):
+    # Only the canvas compiler provides frame ranges for its gapless, single-track hard cuts.
+    # General FilmCraft projects keep the original whole-project checkpoint identity.
+    import shutil
     project = Path(args.project).resolve(strict=True)
     work = Path(args.work).resolve()
     if project.suffix.lower() != '.fcproj' or args.segment_frames <= 0:
@@ -123,6 +126,8 @@ def export(args):
         identity = dict(version=1, project=str(project), inputs=inputs, segment_frames=args.segment_frames,
                         codec=args.codec, bit_depth=args.bit_depth,
                         renderer=file_hash.sha256(cli), encoder=file_hash.sha256(ffmpeg))
+        if shot_ranges:
+            identity['shot_ranges'] = shot_ranges
         if state_path.exists():
             state = core.read_json(state_path)
             if state.get('identity') != identity:
@@ -147,13 +152,34 @@ def export(args):
         step = rate['den'] / rate['num']
         reused, rendered = [], []
 
-        def checkpoint(name, options, expected=None):
+        reuse = {}
+        if previous:
+            old = core.read_json(previous / 'checkpoint.json')
+            before = old['identity']
+            if all(before.get(k) == identity[k] for k in ('version', 'renderer', 'encoder')):
+                for item in before.get('shot_ranges', []):
+                    name = f"video-{int(item['start']):09d}.mov"
+                    digest = old['verified'].get(name)
+                    if digest:
+                        reuse[item['key']] = (previous / name, digest)
+
+        def checkpoint(name, options, expected=None, key=None):
             target = work / name
             if file_hash.matches(target, state['verified'].get(name)):
                 reused.append(name)
                 return
             pending = work / ('.partial' + target.suffix)
             pending.unlink(missing_ok=True)
+            cached = reuse.get(key)
+            if cached and cached[0].is_file():
+                shutil.copyfile(cached[0], pending)
+                if file_hash.matches(pending, cached[1]) and frame_count(pending) == expected:
+                    os.replace(pending, target)
+                    state['verified'][name] = cached[1]
+                    write_state(state_path, state)
+                    reused.append(name)
+                    return
+                pending.unlink()
             render_checkpoint(cli, project, pending, options)
             if expected is not None and frame_count(pending) != expected:
                 raise ValueError(f'{name}: FilmCraft returned an unexpected number of frames')
@@ -165,12 +191,19 @@ def export(args):
             rendered.append(name)
 
         names = []
-        for start in range(0, frames, args.segment_frames):
-            end = min(frames, start + args.segment_frames)
+        ranges = shot_ranges or [
+            dict(start=i, end=min(frames, i + args.segment_frames))
+            for i in range(0, frames, args.segment_frames)]
+        if ranges[-1]['end'] != frames or any(
+                r['start'] != (ranges[i-1]['end'] if i else 0) or r['end'] <= r['start']
+                for i, r in enumerate(ranges)):
+            raise ValueError('Shot ranges do not match the compiled FilmCraft sequence')
+        for item in ranges:
+            start, end = item['start'], item['end']
             name = f'video-{start:09d}.mov'
             checkpoint(name, ['--format', 'prores', '--no-audio', '--range', 'custom', '--start',
                               str(start * step), '--end', str(end * step), '--settings', '{"burnCaptions":true}'],
-                       end - start)
+                       end - start, item.get('key'))
             names.append(name)
         checkpoint('mix.wav', ['--format', 'wav'])
         # Names are generated above; the demuxer can keep its safe-path checks enabled.

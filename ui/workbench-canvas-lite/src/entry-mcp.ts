@@ -21,7 +21,7 @@ const readyPromise = new Promise<void>((resolve) => { resolveReady = resolve; })
 
 function parsePayload(result: unknown): Record<string, unknown> {
   if (!result || typeof result !== 'object') return { error: 'Empty response' };
-  const r = result as { structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> };
+  const r = result as { isError?: boolean; structuredContent?: unknown; content?: Array<{ type?: string; text?: string }> };
   if (r.structuredContent && typeof r.structuredContent === 'object') {
     return r.structuredContent as Record<string, unknown>;
   }
@@ -32,6 +32,7 @@ function parsePayload(result: unknown): Record<string, unknown> {
           const parsed = JSON.parse(item.text);
           if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
         } catch {
+          if (r.isError) return { error: item.text };
           // keep scanning
         }
       }
@@ -46,14 +47,14 @@ function captureMediaOrigin(data: Record<string, unknown>) {
   }
 }
 
-async function rpc<T>(action: string, payload?: Record<string, unknown>): Promise<T> {
+async function rpc<T>(action: string, payload?: object): Promise<T> {
   await readyPromise;
   const res = await app.callServerTool({
     name: 'wb_canvas_rpc',
-    arguments: payload ? { action, payload } : { action },
+    arguments: payload ? { action, payload: { ...payload } } : { action },
   });
   const data = parsePayload(res);
-  captureMediaOrigin(data);
+  if (action === 'projects') captureMediaOrigin(data);
   return data as T;
 }
 
@@ -68,10 +69,7 @@ const transport: CanvasTransport = {
   getInitialData: () => initialData,
   onExternalUpdate: (cb) => { externalUpdateCb = cb; },
   getProjects: () => rpc('projects'),
-  createProject: (title) => rpc('create_project', { title }),
-  deleteProject: (project) => rpc('delete_project', { project }),
   getCanvas: (project) => rpc('canvas', { project }),
-  updateNode: (body) => rpc('update_node', body),
   getProviders: () => rpc('providers'),
   saveProviders: (body) => rpc('save_providers', body),
   syncProvider: (provider) => rpc('sync_provider', { provider }),
@@ -100,6 +98,7 @@ const transport: CanvasTransport = {
     if (hit) return hit;
     const res = await rpc<{ data_url?: string; error?: string }>('read_media', { project: projectId, path: localPath });
     if (typeof res?.data_url === 'string' && res.data_url.startsWith('data:')) {
+      if (dataUrlCache.size >= 10) dataUrlCache.delete(dataUrlCache.keys().next().value!);
       dataUrlCache.set(key, res.data_url);
       return res.data_url;
     }

@@ -4,7 +4,6 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import configparser
 from datetime import datetime, timezone
-import hashlib
 import json
 import math
 import os
@@ -29,6 +28,7 @@ for _p in (str(_SRC_DIR), str(_SCRIPTS_DIR)):
 import bootstrap_tools
 import cloud_tasks
 import colab_sr
+import file_hash
 from openedit_engine import __version__
 import runtime_common
 import runtime_paths
@@ -787,7 +787,7 @@ def _clear_persistent_session(engine_dir):
 def _server_has_session(colab_cli, session_name, env):
     if not colab_cli or not session_name:
         return False
-    proc = colab_sr._run_colab(colab_cli, ['sessions'], env=env, timeout=30, allow_exit_codes=(0, 1))
+    proc = colab_sr._run_colab(colab_cli, ['sessions'], env=env, timeout=30)
     return f'[{session_name}]' in (proc.stdout or '')
 
 
@@ -1516,7 +1516,9 @@ def maybe_route_to_cloud(
     if model and str(model).lower() not in ('auto', 'default'):
         spec['model'] = str(model)
     report = run_cloud_batch([spec], out_dir=out_root, engine_dir=eng, tools_dir=tools_dir)
-    task_dir = out_root / 't1'
+    if report['status'] != 'passed':
+        raise RuntimeError(f"Cloud {task_name} failed. See {report['batch_report']}")
+    task_dir = Path(report['out_dir']) / 't1'
     if task_dir.is_dir():
         for artifact in task_dir.iterdir():
             dst = out_root / artifact.name
@@ -1552,16 +1554,16 @@ def stop_all(engine_dir=None, tools_dir=None, *, timeout=60):
 
     stop_proc = colab_sr._run_colab(colab_cli, ['stop', '--all'], env=env, timeout=timeout, allow_exit_codes=(0, 1, 2))
     colab_sr._run_colab(colab_cli, ['sessions'], env=env, timeout=30, allow_exit_codes=(0, 1))
-    _clear_persistent_session(eng)
-    usage_proc = colab_sr._run_colab(colab_cli, ['usage'], env=env, timeout=30)
-    usage = colab_sr.parse_usage(usage_proc.stdout)
     live_info = probe_live(layer1, eng)
+    active = live_info.get('active_assignments')
+    if active == 0:
+        _clear_persistent_session(eng)
     return {
-        'status': 'stopped' if (usage.get('active_assignments') or 0) == 0 else 'warning',
+        'status': 'stopped' if active == 0 else 'warning',
         'stop_rc': stop_proc.returncode,
         'stop_output': (stop_proc.stdout or stop_proc.stderr or '').strip()[-600:],
-        'active_assignments': usage.get('active_assignments'),
-        'balance': usage.get('balance'),
+        'active_assignments': active,
+        'balance': live_info.get('balance'),
         'live': live_info,
     }
 
@@ -1670,13 +1672,15 @@ def stop_persistent_session(
 
     stop_proc = colab_sr._run_colab(colab_cli, ['stop', '-s', target], env=env, timeout=timeout, allow_exit_codes=(0, 1, 2))
     colab_sr._run_colab(colab_cli, ['sessions'], env=env, timeout=30, allow_exit_codes=(0, 1))
-    _clear_persistent_session(eng)
     live_info = probe_live(layer1, eng)
+    active = live_info.get('active_assignments')
+    if active == 0 and saved and saved.get('session_name') == target:
+        _clear_persistent_session(eng)
     return {
-        'status': 'stopped' if (live_info.get('active_assignments') or 0) == 0 else 'warning',
+        'status': 'stopped' if active == 0 else 'warning',
         'session_name': target,
         'stop_rc': stop_proc.returncode,
-        'active_assignments': live_info.get('active_assignments'),
+        'active_assignments': active,
         'balance': live_info.get('balance'),
         'live': live_info,
     }
@@ -1688,14 +1692,7 @@ _IMAGE_EXTS = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff'}
 
 
 def _sha256_full(local_path):
-    h = hashlib.sha256()
-    with open(local_path, 'rb') as fh:
-        while True:
-            blk = fh.read(1024 * 1024)
-            if not blk:
-                break
-            h.update(blk)
-    return h.hexdigest()
+    return file_hash.sha256(local_path)
 
 
 def _sha256_prefix(local_path, length=16):
@@ -2273,9 +2270,9 @@ def _exec_detached_and_stream(
                         tail_buf = tail_buf[-40:]
                 if payload.get('done'):
                     rc = payload.get('rc')
-                    if rc not in (0, None):
+                    if rc not in (0, cloud_tasks.PARTIAL_BATCH_EXIT):
                         raise _RemoteBatchFatalError(f'Remote batch failed (exit {rc}): ' + '\n'.join(tail_buf[-15:]))
-                    return {'cursor': cursor, 'rc': 0}
+                    return {'cursor': cursor, 'rc': rc}
                 if not payload.get('alive'):
                     raise _RemoteBatchFatalError('Remote batch worker exited unexpectedly without done marker: ' + '\n'.join(tail_buf[-15:]))
             except _RemoteBatchFatalError:
@@ -2287,6 +2284,83 @@ def _exec_detached_and_stream(
                     raise RuntimeError(f'Remote batch poll failed after {consec_err} consecutive errors: {exc}') from exc
                 time.sleep(min(15.0, 3.0 + consec_err))
         raise TimeoutError(f'Remote batch exceeded timeout ({timeout}s); tail: ' + '\n'.join(tail_buf[-15:]))
+
+
+def _fetch_batch_outputs(rclone_cli, remote_name, remote_scratch, drive_root, out_path, env, tasks):
+    # Download into a new directory even when the caller reuses --out.
+    with tempfile.TemporaryDirectory(prefix='.oe-pull-', dir=out_path) as tmp:
+        fresh = Path(tmp) / 'rclone'
+        fresh.mkdir()
+        pull = subprocess.run(
+            [
+                str(rclone_cli), 'copy', f'{remote_name}:OpenEditCloud/{remote_scratch}/out', str(fresh),
+                '--transfers', '4', '--multi-thread-streams', '4', '--multi-thread-cutoff', '16M',
+                '--retries', '8', '--low-level-retries', '15', '--retries-sleep', '2s',
+                '--contimeout', '20s', '--timeout', '60s',
+            ],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=1800,
+            env=env, creationflags=_NO_WIN,
+        )
+        if pull.returncode:
+            local_out = Path(drive_root) / remote_scratch / 'out' if drive_root else None
+            if local_out is None or not local_out.is_dir():
+                detail = (pull.stderr or pull.stdout or '').strip()[-1000:]
+                raise ValueError(f'rclone copy outputs failed (exit {pull.returncode}): {detail}')
+            # Never combine a partial download with the fallback copy.
+            fresh = Path(tmp) / 'drive'
+            shutil.copytree(local_out, fresh)
+
+        report_path = fresh / 'batch_report.json'
+        if not report_path.is_file():
+            raise ValueError('Cloud batch did not return batch_report.json')
+        report = json.loads(report_path.read_text(encoding='utf-8-sig'))
+        batch_id = Path(remote_scratch).name
+        expected = {(item['id'], item['task']) for item in tasks}
+        results = report.get('tasks') if isinstance(report, dict) else None
+        if (
+            not isinstance(results, list) or len(results) != len(expected)
+            or report.get('batch_id') != batch_id
+            or report.get('status') not in ('passed', 'partial_or_failed')
+            or any(not isinstance(t, dict) or not isinstance(t.get('id'), str)
+                   or not isinstance(t.get('task'), str)
+                   or t.get('status') not in ('passed', 'failed') for t in results)
+            or {(t['id'], t['task']) for t in results} != expected
+        ):
+            raise ValueError('Cloud batch report does not match the requested batch and task results')
+
+        for task in results:
+            if task['status'] != 'passed':
+                continue
+            outputs = task.get('outputs')
+            if not isinstance(outputs, list) or not outputs:
+                raise ValueError(f"Cloud task {task['id']} has no reported outputs")
+            for name in outputs:
+                if not isinstance(name, str) or not name or Path(name).name != name or name in ('.', '..'):
+                    raise ValueError(f"Cloud task {task['id']} has an invalid output name")
+                if task.get('intermediate_media_skipped') is True and Path(name).suffix.lower() in cloud_tasks.INTERMEDIATE_VIDEO_EXTS:
+                    continue
+                if not (fresh / task['id'] / name).exists():
+                    raise ValueError(f"Cloud task {task['id']} is missing downloaded output {name}")
+
+        entries = [p for p in fresh.iterdir() if p != report_path]
+        lock = out_path / '.oe-publish'
+        try:
+            lock.mkdir()
+            owns_lock = True
+        except FileExistsError:
+            owns_lock = False
+        try:
+            names = {tid for tid, _ in expected} | {p.name for p in [*entries, report_path]}
+            if not owns_lock or any((out_path / name).exists() for name in names):
+                out_path /= batch_id
+                out_path.mkdir()
+            for entry in entries:
+                entry.rename(out_path / entry.name)
+            report_path.rename(out_path / report_path.name)
+        finally:
+            if owns_lock:
+                lock.rmdir()
+        return out_path, report
 
 
 def run_cloud_batch(
@@ -2385,6 +2459,8 @@ def run_cloud_batch(
             item['staged_extra_inputs'] = staged_extra
         normalized.append(item)
 
+    if not normalized:
+        raise ValueError('Cloud batch requires at least one task')
     layer1 = probe_layer1(eng, tools_dir, settings=cfg)
     remote_name = (layer1.get('rclone_remote') or {}).get('remote_name') or 'gdrive'
     batch_id = f'oe-batch-{uuid.uuid4().hex[:8]}'
@@ -2462,6 +2538,12 @@ def run_cloud_batch(
 
         def _queue_local_file(src_path, target_item, *, extra_rel_key=None, allow_preshrink=False):
             src_p = Path(src_path).resolve()
+            _shrink_meta = None
+            bind_review = extra_rel_key is None and target_item['task'] in cloud_tasks.REVIEW_REPORT_FILES
+            original_sha = _sha256_full(src_p) if bind_review else None
+            if bind_review:
+                target_item['source_sha256'] = original_sha
+                target_item['staged_sha256'] = original_sha
             if drive_root_res is not None:
                 try:
                     if src_p.is_relative_to(drive_root_res):
@@ -2478,11 +2560,18 @@ def run_cloud_batch(
                     pass
 
             if allow_preshrink:
-                src_p, _shrink_meta = _prepare_smart_upload(target_item['task'], src_p, target_item.get('params'), shrink_dir)
+                proxy_dir = shrink_dir / target_item['id']
+                proxy_dir.mkdir()
+                original = src_p
+                src_p, _shrink_meta = _prepare_smart_upload(target_item['task'], src_p, target_item.get('params'), proxy_dir)
                 if _shrink_meta and extra_rel_key is None:
                     target_item['input_filename'] = src_p.name
+                    if bind_review and _sha256_full(original) != original_sha:
+                        raise ValueError(f'Review source changed during upload preparation: {original}')
 
-            full_sha = _sha256_full(src_p)
+            full_sha = original_sha if bind_review and not _shrink_meta else _sha256_full(src_p)
+            if bind_review:
+                target_item['staged_sha256'] = full_sha
             digest = full_sha[:16]
             size_b = src_p.stat().st_size
             use_striped = bool(rclone_cli and size_b >= _PARALLEL_SPLIT_MIN_BYTES and extra_rel_key is None)
@@ -2590,7 +2679,7 @@ def run_cloud_batch(
             batch_py = tmp_dir / 'batch_task.py'
             batch_py.write_text(remote_script, encoding='utf-8')
             _log_progress(f'starting detached batch worker ({len(normalized)} task(s), timeout={timeout}s)...')
-            _exec_detached_and_stream(
+            remote_run = _exec_detached_and_stream(
                 colab_cli,
                 session_name,
                 batch_py,
@@ -2621,34 +2710,15 @@ def run_cloud_batch(
                 colab_sr._run_colab(colab_cli, ['sessions'], env=env, timeout=30, allow_exit_codes=(0, 1))
 
     _log_progress('fetching batch outputs directly from Drive via rclone...')
-    rclone_pull = subprocess.run(
-        [
-            str(rclone_cli), 'copy', f'{remote_name}:OpenEditCloud/{remote_scratch}/out', str(out_path),
-            '--transfers', '4', '--multi-thread-streams', '4', '--multi-thread-cutoff', '16M', '--size-only',
-            '--retries', '8', '--low-level-retries', '15', '--retries-sleep', '2s',
-            '--contimeout', '20s', '--timeout', '60s',
-        ],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=1800,
-        env=env,
-        creationflags=_NO_WIN,
+    out_path, batch_report = _fetch_batch_outputs(
+        rclone_cli, remote_name, remote_scratch, drive_root, out_path, env, normalized,
     )
-    if rclone_pull.returncode != 0:
-        if drive_root is not None:
-            local_out_src = Path(drive_root) / remote_scratch / 'out'
-            if local_out_src.is_dir():
-                shutil.copytree(local_out_src, out_path, dirs_exist_ok=True)
-        else:
-            detail = (rclone_pull.stderr or rclone_pull.stdout or '').strip()[-1000:]
-            raise ValueError(f'rclone copy outputs failed (exit {rclone_pull.returncode}): {detail}')
-
-    batch_report_path = out_path / 'batch_report.json'
-    batch_report = {}
-    if batch_report_path.is_file():
-        batch_report = json.loads(batch_report_path.read_text(encoding='utf-8-sig'))
-        _merge_batch_verified_models(eng, layer1, batch_report)
+    results = batch_report['tasks']
+    passed = (
+        remote_run['rc'] == 0 and batch_report['status'] == 'passed'
+        and all(t['status'] == 'passed' for t in results)
+    )
+    _merge_batch_verified_models(eng, layer1, batch_report)
 
     usage = colab_sr.parse_usage(colab_sr._run_colab(colab_cli, ['usage'], env=env, timeout=30).stdout)
     return {
@@ -2657,10 +2727,10 @@ def run_cloud_batch(
         'session_name': session_name,
         'persistent': should_keep,
         'reused_session': reused_session,
-        'status': batch_report.get('status') or 'succeeded',
+        'status': 'passed' if passed else 'partial_or_failed',
         'out_dir': str(out_path),
-        'batch_report': str(batch_report_path) if batch_report_path.is_file() else None,
-        'results': batch_report.get('tasks') or [],
+        'batch_report': str(out_path / 'batch_report.json'),
+        'results': results,
         'active_assignments': usage.get('active_assignments'),
         'balance': usage.get('balance'),
     }
@@ -2716,6 +2786,7 @@ def run_cloud_task(
         'layer1_ready': batch_res['layer1_ready'],
         **({} if dry_run else {
             'out_dir': batch_res['out_dir'],
+            'batch_report': batch_res['batch_report'],
             'session_name': batch_res['session_name'],
             'persistent': batch_res['persistent'],
             'reused_session': batch_res['reused_session'],
@@ -2930,6 +3001,10 @@ def main(argv=None):
         return 1
 
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.subcommand in ('run', 'batch'):
+        return 0 if result['status'] in ('passed', 'dry_run') else 1
+    if args.subcommand in ('stop', 'stop-all'):
+        return 0 if result['status'] == 'stopped' else 1
     return 0
 
 

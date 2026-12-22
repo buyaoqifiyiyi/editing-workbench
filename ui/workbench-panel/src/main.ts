@@ -706,7 +706,7 @@ async function verifyVersions() {
     } else {
       updateFeedback = {
         phase: 'failed',
-        message: `检测到版本不一致：界面插件为 ${uVer}，实际后台为 ${bVer}，请点击「立即更新」或重启 Antigravity。`,
+        message: `检测到版本不一致：界面插件为 ${uVer}，实际后台为 ${bVer}，可重新同步或重启 Antigravity。`,
       };
     }
   } finally {
@@ -715,17 +715,20 @@ async function verifyVersions() {
   }
 }
 
-async function runWorkbenchUpdate() {
+async function runWorkbenchUpdate(itemId: string) {
   updatingWorkbench = true;
   notice = '';
-  updateFeedback = { phase: 'updating', message: '正在从 GitHub 仓库拉取最新版本并刷新插件，请稍候...' };
+  updateFeedback = {
+    phase: 'updating',
+    message: itemId === 'sync' ? '正在同步当前引擎的插件...' : '正在下载指定正式版并刷新插件...',
+  };
   draw();
   try {
     const res = await app.callServerTool({
       name: 'wb_install',
       arguments: {
         kind: 'workbench',
-        item_id: 'core',
+        item_id: itemId,
         skip_runtime: false,
         hf_mirror: Boolean(state?.settings?.hf_mirror),
       },

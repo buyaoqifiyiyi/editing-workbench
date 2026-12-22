@@ -1,5 +1,22 @@
 # 本机 MCP 接口（openedit-engine）
 
+## Codex 侧栏
+
+在已安装本仓库引擎、Node.js 和 Codex 的电脑上，从仓库根目录运行以下两条命令。自定义虚拟环境可用 `OPENEDIT_ENGINE_PYTHON` 指定解释器。
+
+```sh
+codex plugin marketplace add ./adapters/codex
+codex plugin add openedit-panels@openedit-local
+```
+
+制片画布显示参考素材和生成结果的关联。「生成进度」按项目显示任务与各币种的预估费用。「API 渠道」管理供应商、模型目录及自定义单价。Agent 与面板共用本机配置，使用 `media-api providers --include-models` 读取脱敏配置，用 `media-api model-rate` 设置自定义模型估价。
+
+审图和审片在当前对话中进行。Agent 通过引擎执行[制片工作流](../src/openedit_engine/runtime/references/production-canvas.md)。使用前可运行 `node adapters/codex/openedit-panels/start.cjs --check` 检查引擎兼容性。
+
+重新打开 Codex 后，可在全局侧栏或对话侧面板的新增标签菜单中选择「视频工作台」和「制片画布」。本地插件通过 `--codex-panels` 复用引擎的界面和项目目录，保留原有 Agent 剪辑连接。升级引擎时请使用含此参数的版本。可用 `codex plugin list -m openedit-local --json` 检查是否已启用。入口声明遵循 [OpenAI MCP Extensions](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#mcp-app-entrypoints)。
+
+## 引擎连接
+
 使用官方 Python SDK `mcp` 仅运行本机 **stdio** 传输，不监听 HTTP 端口、不启动任何 GUI 应用、不读取 Agent 私人凭据。仅在调用方显式触发 `music-edit analyze` 或 `music-edit review` 时，才会按使用者单独配置的专用 API 端点发送选定音视频并发起模型请求；剪辑和媒体探测在本地运行，版本检查会访问 GitHub。见 [原生视听与音乐编排](../src/openedit_engine/runtime/references/music-edit.md)。
 
 Agent 可在 `craft_session` 打开会话时传入 `backend` 和已启用的本地 `bridge_port`，连续操作该窗口并直接接收截图。会话打开时会探测窗口是否可达，关闭会话时只断开连接。一次性的调用也可向 `start_job` 的 `craft-tools` 操作提供端口。连接已有窗口时省略 `project`。FilmCraft 的控制通道需要两端使用同一个控制令牌。省略端口时使用无头会话；仅供界面执行的命令会提示连接桌面。[EffectCraft 控制协议](https://github.com/storytold/effectcraft/blob/v0.26.0/docs/control-protocol.md) · [FilmCraft 控制协议](https://github.com/storytold/filmcraft/blob/v0.21.0/docs/control-protocol.md)

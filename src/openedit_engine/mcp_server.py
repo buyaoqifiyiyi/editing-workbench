@@ -16,7 +16,7 @@ import anyio
 from mcp import MCPError
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp_types import CallToolResult, ImageContent, TextContent
+from mcp_types import CallToolResult, Icon, ImageContent, TextContent
 from pydantic import StrictBool, StrictInt
 
 from . import __version__, api
@@ -73,7 +73,33 @@ def _probe_canvas_media_origin() -> str | None:
     return origin
 
 
-def create_server(state_dir=None, *, check_releases=True):
+def _panel_media(path):
+    """Return a bounded preview when the host has no loopback media server."""
+    import runtime_core as core
+
+    limit = 8 * 1024 * 1024
+    mime = mimetypes.guess_type(str(path))[0] or 'application/octet-stream'
+    with TemporaryDirectory(prefix='openedit-preview-') as tmp:
+        source = path
+        if mime.startswith('video/') and (path.stat().st_size > limit or path.suffix.lower() not in ('.mp4', '.webm')):
+            seconds = max(1, float(core.probe(path)['duration']))
+            kbps = min(1600, int(57000 / seconds) - 96)
+            if kbps < 100:
+                raise ValueError('Use the media sidecar to preview long video files')
+            path = Path(tmp) / 'preview.mp4'
+            core.run([core.tool('ffmpeg'), '-nostdin', '-v', 'error', '-xerror', '-i', source,
+                      '-map', '0:v:0', '-map', '0:a:0?', '-vf', "scale=w='trunc(min(iw,960)/2)*2':h=-2",
+                      '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+                      '-b:v', f'{kbps}k', '-maxrate', f'{kbps}k', '-bufsize', f'{kbps}k',
+                      '-c:a', 'aac', '-b:a', '80k', '-ac', '2', '-movflags', '+faststart', path])
+            mime = 'video/mp4'
+        if path.stat().st_size > limit:
+            raise ValueError('Media preview exceeds 8 MiB. Use the media sidecar.')
+        encoded = base64.b64encode(path.read_bytes()).decode('ascii')
+        return {'data_url': f'data:{mime};base64,{encoded}', 'mime': mime, 'proxy': path != source}
+
+
+def create_server(state_dir=None, *, check_releases=True, codex_panels=False):
     manager = JobManager(state_dir)
     craft = CraftSessions(manager.state_dir)
     launch_error = None
@@ -176,6 +202,11 @@ def create_server(state_dir=None, *, check_releases=True):
     @asynccontextmanager
     async def lifespan(server):
         nonlocal launch_error, update_process
+        if codex_panels:
+            # The normal engine connection already serves the model. Only keep UI calls here.
+            for tool in await server.list_tools():
+                if (tool.meta or {}).get('ui', {}).get('visibility') != ['app']:
+                    server.remove_tool(tool.name)
         if check_releases:
             try:
                 update_process = await asyncio.to_thread(workbench_release.launch)
@@ -188,13 +219,15 @@ def create_server(state_dir=None, *, check_releases=True):
                 await asyncio.gather(manager.close(), craft.shutdown())
 
     server = MCPServer(
-        'openedit-engine',
+        'openedit-panels' if codex_panels else 'openedit-engine',
         version=__version__,
         lifespan=lifespan,
-        instructions=(
+        instructions=None if codex_panels else (
             'Open-source video editing and VFX engine (FilmCraft + EffectCraft + FFmpeg + offline AI). '
             'For new or full-reedit creative work, first read_guide("planning") and consult search_knowledge to design both story/content progression and visual-audio editing decisions (including peer-reference study, proactive transition/connection creation, and contrast checks) before building timelines; for scoped edits, review only affected clips and adjacent transitions. '
             'For standalone screenwriting, genre planning, storyboarding/blocking, or AI image/video prompt writing (even without timeline rendering), proactively use read_guide or search_knowledge across reference/screenwriting-craft, reference/genre-playbooks, reference/storyboard-blocking-camera, reference/prompt-compilation-craft, reference/ai-video-prompting-and-appeal, and reference/whitebox-mannequin before drafting, and use prompt-craft (list/compile/lint) or whitebox (analyze/mannequin-prompt/assemble and photo-grid/scaffold/probe/prompt/render) for camera moves, 3D white-model conversion, and whitebox previs. '
+            'Use the production canvas for asset relationships, generation progress and API configuration. '
+            'Show images and playable cuts in the conversation for feedback. Handle version selection, editing and export through the engine. '
             'start_job returns a job ID; poll job_status until terminal state and read_job_output for complete JSON. '
             'The server checks the workbench GitHub Releases in the background on connection. '
             'describe_operations reports the latest workbench_release outcome. '
@@ -269,7 +302,9 @@ def create_server(state_dir=None, *, check_releases=True):
         except (ValueError, OSError) as exc:
             return {'query': query, 'results': [], 'error': str(exc)}
 
-    @server.tool(structured_output=True)
+    job_meta = {'ui': {'visibility': ['app']}} if codex_panels else None
+
+    @server.tool(structured_output=True, meta=job_meta)
     async def start_job(
         operation: str,
         arguments: list[str] | None = None,
@@ -278,6 +313,8 @@ def create_server(state_dir=None, *, check_releases=True):
     ) -> dict[str, Any]:
         """Start one whitelisted operation using CLI tokens or structured params; returns quickly with a job ID."""
         try:
+            if codex_panels and operation != 'cloud':
+                raise ValueError('The workbench panel only starts cloud jobs through this tool')
             if arguments is not None and params is not None:
                 raise ValueError('Specify either arguments or params, not both')
             if operation == 'cloud':
@@ -290,7 +327,7 @@ def create_server(state_dir=None, *, check_releases=True):
         except (ValueError, OSError) as exc:
             return {'state': 'rejected', 'error': str(exc), 'job_id': None, 'returncode': None}
 
-    @server.tool(structured_output=True)
+    @server.tool(structured_output=True, meta=job_meta)
     async def job_status(job_id: str) -> dict[str, Any]:
         """Return lifecycle state, exit code, bounded stdout/stderr, and log file locations."""
         try:
@@ -438,13 +475,28 @@ def create_server(state_dir=None, *, check_releases=True):
         report = json.loads((Path(out) / 'review.json').read_text(encoding='utf-8'))
         return await image_reply(report, Path(out) / 'frame.png')
 
-    @server.tool(structured_output=True)
+    @server.tool(structured_output=True, meta=job_meta)
     async def cancel_job(job_id: str) -> dict[str, Any]:
         """Stop this job's owned process tree and wait for readers to finish."""
         try:
             return await manager.cancel(job_id)
         except ValueError as exc:
             return {'state': 'unknown', 'error': str(exc), 'job_id': job_id, 'returncode': None}
+
+    def panel_meta(uri):
+        if not codex_panels:
+            return {'ui': {'resourceUri': uri}}
+        return {
+            'ui': {'resourceUri': uri, 'visibility': ['app']},
+            'openai/ui': {'entrypoints': [{'type': 'global'}, {'type': 'thread'}]},
+        }
+
+    def panel_icons(filename):
+        if not codex_panels:
+            return None
+        logo = api.RUNTIME / 'plugins' / 'editing-workbench' / 'assets' / filename
+        data = base64.b64encode(logo.read_bytes()).decode('ascii')
+        return [Icon(src=f'data:image/svg+xml;base64,{data}', mime_type='image/svg+xml')]
 
     @server.resource(
         WORKBENCH_APP_URI,
@@ -458,9 +510,8 @@ def create_server(state_dir=None, *, check_releases=True):
     @server.tool(
         name='workbench_panel',
         title='视频工作台',
-        meta={
-            'ui': {'resourceUri': WORKBENCH_APP_URI},
-        },
+        meta=panel_meta(WORKBENCH_APP_URI),
+        icons=panel_icons('logo.svg'),
         structured_output=True,
     )
     async def workbench_panel() -> dict[str, Any]:
@@ -625,13 +676,12 @@ def create_server(state_dir=None, *, check_releases=True):
     @server.tool(
         name='workbench_canvas',
         title='制片画布',
-        meta={
-            'ui': {'resourceUri': CANVAS_APP_URI},
-        },
+        meta=panel_meta(CANVAS_APP_URI),
+        icons=panel_icons('canvas.svg'),
         structured_output=True,
     )
     async def workbench_canvas() -> dict[str, Any]:
-        """Open the lightweight multi-project visual production canvas and API provider manager."""
+        """Open the asset graph, generation status and API provider settings. Review media in chat."""
         def _boot() -> dict[str, Any]:
             from .runtime.scripts import canvas_store, media_providers
             projs = canvas_store.list_projects()
@@ -689,9 +739,15 @@ def create_server(state_dir=None, *, check_releases=True):
                     str(body.get('id') or ''),
                     approved=approved_val,
                     active_take=take_val,
+                    locked=body.get('locked'),
+                    expected_revision=body.get('expected_revision'),
+                    comment=body.get('comment'),
+                    time_sec=body.get('time_sec'),
                     x=x_val,
                     y=y_val,
                 )
+            if act == 'production':
+                return canvas_store.panel_action(body)
             if act == 'providers':
                 return media_providers.mask_provider_config(include_models=True)
             if act == 'save_providers':
@@ -705,17 +761,12 @@ def create_server(state_dir=None, *, check_releases=True):
                     str(body.get('project') or ''),
                     str(body.get('path') or ''),
                 )
-                size = path.stat().st_size
-                if size > 8 * 1024 * 1024:
-                    raise ValueError('Media file exceeds 8 MiB fallback limit')
-                mime = mimetypes.guess_type(str(path))[0] or 'application/octet-stream'
-                encoded = base64.b64encode(path.read_bytes()).decode('ascii')
-                return {'data_url': f'data:{mime};base64,{encoded}', 'mime': mime}
+                return _panel_media(path)
             raise ValueError(f'Unknown canvas action: {act!r}')
 
         try:
             return await asyncio.to_thread(_exec)
-        except (ValueError, KeyError, PermissionError, FileNotFoundError, OSError) as exc:
+        except (ValueError, KeyError, RuntimeError, OSError) as exc:
             return {'status': 'failed', 'error': str(exc)}
 
     return server
@@ -725,8 +776,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--state-dir', default=os.environ.get('OPENEDIT_ENGINE_STATE_DIR'))
     parser.add_argument('--no-release-check', action='store_true', help='Skip the background workbench release check')
+    parser.add_argument('--codex-panels', action='store_true', help='Serve only the two Codex sidebar apps and their UI tools')
     args = parser.parse_args(argv)
-    create_server(args.state_dir, check_releases=not args.no_release_check).run(transport='stdio')
+    create_server(args.state_dir, check_releases=not (args.no_release_check or args.codex_panels),
+                  codex_panels=args.codex_panels).run(transport='stdio')
 
 
 if __name__ == '__main__':

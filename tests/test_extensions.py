@@ -1,7 +1,10 @@
+import contextlib
 import hashlib
+import io
 import json
 from pathlib import Path
 import sys
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -286,7 +289,7 @@ class ExtensionsTests(unittest.TestCase):
                     patch('shutil.which', return_value='git'), \
                     patch('subprocess.run') as mock_dirty_git:
                 mock_dirty_git.return_value.returncode = 0
-                mock_dirty_git.return_value.stdout = ' M src/openedit_engine/__init__.py\n'
+                mock_dirty_git.return_value.stdout = '?? local-draft.txt\n'
                 mock_dirty_git.return_value.stderr = ''
                 dev_res = extensions.update_workbench(
                     plugins_dir=plugins_dir,
@@ -295,6 +298,8 @@ class ExtensionsTests(unittest.TestCase):
                 )
             self.assertEqual(dev_res['status'], 'synced_dev')
             self.assertEqual(dev_res['reason'], 'dirty_worktree')
+            self.assertEqual(mock_dirty_git.call_count, 1)
+            self.assertIn('--untracked-files=all', mock_dirty_git.call_args.args[0])
             self.assertTrue((plugins_dir / 'editing-workbench' / 'plugin.json').is_file())
 
             clean_cmds = []
@@ -304,6 +309,8 @@ class ExtensionsTests(unittest.TestCase):
                 stdout = ''
                 if 'rev-list' in cmd:
                     stdout = '0\n'
+                elif 'rev-parse' in cmd:
+                    stdout = 'a' * 40 + '\n'
                 elif 'install-core-plugin' in cmd:
                     stdout = json.dumps({'status': 'installed', 'id': 'core', 'version': '1.3.3'})
                 return type('Proc', (), {'returncode': 0, 'stdout': stdout, 'stderr': ''})()
@@ -316,10 +323,18 @@ class ExtensionsTests(unittest.TestCase):
                     plugins_dir=plugins_dir,
                     tools_dir=tools_dir,
                     engine_dir=engine_dir,
+                    ref='v1.2.3',
                 )
             self.assertEqual(git_res['status'], 'updated')
-            self.assertEqual(git_res['source'], 'https://github.com/buyaoqifiyiyi/editing-workbench.git#main')
-            self.assertTrue(any('merge' in cmd and '--ff-only' in cmd for cmd in clean_cmds))
+            self.assertEqual(git_res['source'], 'https://github.com/buyaoqifiyiyi/editing-workbench.git#refs/tags/v1.2.3')
+            fetch_cmd = next(cmd for cmd in clean_cmds if 'fetch' in cmd)
+            self.assertIn('--no-write-fetch-head', fetch_cmd)
+            self.assertTrue(fetch_cmd[-1].startswith('refs/tags/v1.2.3:refs/openedit/update/'))
+            self.assertTrue(any('update-ref' in cmd and '-d' in cmd for cmd in clean_cmds))
+            merge_cmd = next(cmd for cmd in clean_cmds if 'merge' in cmd)
+            self.assertIn('--ff-only', merge_cmd)
+            self.assertIn('--no-overwrite-ignore', merge_cmd)
+            self.assertEqual(merge_cmd[-1], 'a' * 40)
             self.assertTrue(any('install-core-plugin' in cmd for cmd in clean_cmds))
 
             with patch.object(extensions, '_is_editable_repo_checkout', return_value=False), \
@@ -332,13 +347,42 @@ class ExtensionsTests(unittest.TestCase):
                     plugins_dir=plugins_dir,
                     tools_dir=tools_dir,
                     engine_dir=engine_dir,
+                    ref='v1.2.3',
                 )
             self.assertEqual(prod_res['status'], 'updated')
             pip_cmd = mock_pip.call_args_list[0].args[0]
             self.assertIn('--force-reinstall', pip_cmd)
             self.assertIn('--no-deps', pip_cmd)
-            self.assertIn('https://github.com/buyaoqifiyiyi/editing-workbench/archive/refs/heads/main.zip', pip_cmd)
+            self.assertIn('https://github.com/buyaoqifiyiyi/editing-workbench/archive/refs/tags/v1.2.3.zip', pip_cmd)
             self.assertIn('install-core-plugin', mock_pip.call_args_list[1].args[0])
+
+    def test_workbench_install_ids_route_both_bridges(self):
+        for item_id, ref, skip_pip in (
+            ('release-v1_2_3', 'v1.2.3', False),
+            ('release-1_2_3', '1.2.3', False),
+            ('core', 'main', False),
+            ('sync', 'main', True),
+        ):
+            with self.subTest(item_id=item_id), contextlib.redirect_stdout(io.StringIO()), \
+                    patch.object(extensions, 'update_workbench', return_value={'status': 'ok'}) as update:
+                self.assertEqual(extensions.main(['install', '--kind', 'workbench', '--id', item_id]), 0)
+                self.assertEqual(update.call_args.kwargs['ref'], ref)
+                self.assertEqual(update.call_args.kwargs['skip_pip'], skip_pip)
+
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(extensions, 'update_workbench') as update:
+            self.assertEqual(extensions.main(['install', '--kind', 'workbench', '--id', 'release-bad']), 1)
+            update.assert_not_called()
+
+    def test_git_update_rechecks_worktree_after_fetch(self):
+        results = ('', '', 'a' * 40, '', '0', ' M local-edit.txt')
+        with patch('shutil.which', return_value='git'), patch(
+            'subprocess.run',
+            side_effect=[subprocess.CompletedProcess([], 0, output, '') for output in results],
+        ) as run:
+            result = extensions._try_update_editable_git_checkout(Path.cwd(), 'owner/repo', 'refs/tags/v1.2.3', {})
+        self.assertEqual(result['reason'], 'dirty_worktree')
+        self.assertEqual(run.call_count, len(results))
+        self.assertIn('status', run.call_args.args[0])
 
     def test_motion_auto_installs_from_npm_payload_tarball(self):
         with tempfile.TemporaryDirectory(prefix='openedit-ext-npm-motion-') as tmp:

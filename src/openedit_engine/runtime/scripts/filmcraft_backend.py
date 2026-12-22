@@ -1369,6 +1369,12 @@ def build_project(
                 default_crf = 28 if draft else 20
                 exp_params['crf'] = int(exp_cfg.get('crf', default_crf))
             exp_res = client.call_tool('command_run', {'id': 'file.exportMedia', 'params': exp_params})
+            if exp_res.get('offlineMedia'):
+                raise RuntimeError(f"Export has offline media: {exp_res['offlineMedia']}")
+            expected_frames = final_seq.get('durationFrames')
+            rendered_frames = (exp_res.get('result') or {}).get('frames')
+            if expected_frames and rendered_frames != expected_frames:
+                raise RuntimeError(f'Incomplete FilmCraft export: expected {expected_frames} frames, got {rendered_frames}')
             expect_audio = bool(exp_params['audio'] and (plan.get('audio') or linked_audio_active))
             exp_info = _verify_exported_mp4(mp4, expect_audio)
             export_receipt = {

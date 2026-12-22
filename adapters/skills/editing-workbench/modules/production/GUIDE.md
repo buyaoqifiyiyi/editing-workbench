@@ -2,6 +2,8 @@
 
 用于**从零开始或仅有少量参考图/片段**的商业产品片、品牌广告、企业宣传片与混剪创作，串联找开源素材（`stock`）、AI 视觉锁相与生镜（`gflow`）、云端 1:1 图生 3D 与棚拍 HDRI 渲染（`colab-3d`）、本机 AI 抠像/插帧/分轨，再到 **FilmCraft + EffectCraft + HyperFrames** 合成与严格终检。
 
+多集、多人审片或需要重拍时，先读 `read_guide("reference/production-canvas")`，用 `canvas progress` 交接修订号、待办与预算。默认由 Agent 选用候选版本、剪辑、质检并用 `canvas produce` 生成审片版。将关键图片和带声音的试看片直接展示在当前对话，用户在对话里提意见。画布仅用于查看素材关联、生成进度和管理 API。每轮修改前读取 `canvas progress` 中的批注，结合对话修改后再出片。保留锁定镜头，内部选用与用户验收分开记录。提交结果未知时核账，禁止直接重发。
+
 本入口只保留分流边界与必查门禁，完整施工规范唯一真值来自独立引擎。有 `openedit-engine` MCP 时调用 `read_guide("production")`、`read_guide("reference/aigc-production-workflows")` 与 `read_guide("reference/colab-3d")`；否则执行：
 
 ```powershell

@@ -1,5 +1,7 @@
 # 全链路视频制片指南（策划 → AI 资产/实拍 → 3D 棚拍 → 后期精剪）
 
+对话内审图审片。素材管理、重拍与交付见[制片流程](../references/production-canvas.md)。先查 `canvas progress`，分清查看版和采用版。
+
 面向**从零制作或少素材**的商业广告、产品片与混剪大片，串联 `stock` + `gflow` + `colab-3d` + `colab-sr` + `matting` + `interpolate` + `separate` + `FilmCraft` + `EffectCraft` + `HyperFrames`。已有完整实拍仅剪辑时走 [剪辑创作决策层](planning.md) 与 [开源剪辑步骤](editing.md)。
 
 > **费用守卫**：调 `gflow` / `colab-3d` / `colab-sr` 前**先查余额、报方案并获授权**；云端渲染先出静帧，下载后**立刻停机并核实 `Active assignments: 0`**。

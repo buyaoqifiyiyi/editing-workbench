@@ -84,7 +84,7 @@ async function httpGet<T>(url: string, opts?: HttpRequestOptions): Promise<T> {
   }
 }
 
-async function httpPost<T>(url: string, body: Record<string, unknown>, opts?: HttpRequestOptions): Promise<T> {
+async function httpPost<T>(url: string, body: object, opts?: HttpRequestOptions): Promise<T> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   const token = resolveToken();
   if (token) headers['X-Sidecar-Token'] = token;
@@ -129,8 +129,6 @@ const transport: CanvasTransport = {
       if (activeProjectsController === controller) activeProjectsController = null;
     }
   },
-  createProject: (title) => httpPost('/api/projects', { title }),
-  deleteProject: (project) => httpPost('/api/projects/delete', { project }),
   getCanvas: async (project) => {
     if (activeCanvasController) activeCanvasController.abort();
     const controller = new AbortController();
@@ -141,7 +139,6 @@ const transport: CanvasTransport = {
       if (activeCanvasController === controller) activeCanvasController = null;
     }
   },
-  updateNode: (body) => httpPost('/api/canvas/node', body),
   getProviders: () => httpGet<ProvidersResponse & { error?: string }>('/api/providers'),
   saveProviders: (body) => httpPost('/api/providers/save', body),
   syncProvider: (provider) => httpPost('/api/providers/sync', { provider }, { timeoutMs: 95000 }),
@@ -158,7 +155,6 @@ const transport: CanvasTransport = {
     }
     return null;
   },
-  openMediaExternal: (project, path) => httpPost('/api/media/open', { project, path }),
 };
 
 mountCanvasApp(transport);

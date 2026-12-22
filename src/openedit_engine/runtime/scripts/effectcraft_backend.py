@@ -710,7 +710,12 @@ def build_overlay(
             if compiled_spec.get('script'):
                 client.call_tool('run_script', {'code': compiled_spec['script'], 'name': comp_name})
                 state = client.call_tool('get_state')
-                comp_name = state.get('activeComp') or comp_name
+                actual = client.call_tool('get_comp')
+                comp_name = state.get('activeComp') or actual['name']
+                if ((actual['width'], actual['height']) != (w, h)
+                        or abs(actual['frameRate'] - rate) > 0.001
+                        or abs(actual['duration'] - duration) * rate > 0.5):
+                    raise ValueError(f'JSX composition does not match planned {w}x{h} @ {rate} fps, {duration}s')
             else:
                 client.call_tool('execute_command', {
                     'command': 'comp.new',
@@ -790,6 +795,9 @@ def build_overlay(
             raise RuntimeError(f'Exported overlay lacks alpha channel (pix_fmt={info.get("pix_fmt")})')
         if info.get('video_codec') != 'prores' or info.get('pix_fmt') != 'yuva444p12le':
             raise RuntimeError(f'Expected ProRes 4444 RGBA, got {info.get("video_codec")} / {info.get("pix_fmt")}')
+        if abs(info['fps'] - rate) > 0.001 or abs(info['duration'] - duration) * rate >= 1:
+            raise RuntimeError(f'Overlay timing mismatch: expected {duration}s @ {rate} fps, '
+                               f"got {info['duration']}s @ {info['fps']} fps")
         core.run([core.tool('ffmpeg'), '-v', 'error', '-xerror', '-i', str(mov_path), '-f', 'null', '-'], timeout=300)
         result['overlay_video'] = {
             'path': str(mov_path),

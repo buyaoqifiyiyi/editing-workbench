@@ -434,26 +434,63 @@ class PromotedExperienceGuardTests(unittest.TestCase):
         self.assertEqual([x['second'] for x in gate_missing['flagged_review_sheets']], [1, 2])
         self.assertTrue(any('blooper-qc' in w and 'vlm-review' in w for w in gate_missing['warnings']), gate_missing)
 
-        b_rep = self.root / 'blooper-report.json'
-        v_rep = self.root / 'vlm-review-report.json'
-        b_rep.write_text(json.dumps({'status': 'passed'}), encoding='utf-8')
-        v_rep.write_text(json.dumps({'status': 'passed'}), encoding='utf-8')
-        gate_ok = audit_project._build_review_gate(
-            self.root / 'export.mp4',
-            {'duration': 20.0},
-            fake_rs,
-            {},
-            {},
-            {},
-            {},
-            profile_name='short_drama',
-            out_dir=self.root / 'audit_out',
-            blooper_report=b_rep,
-            vlm_report=v_rep,
-            require_cloud_review=True,
-        )
-        self.assertTrue(gate_ok['pass_gate'], gate_ok)
-        self.assertEqual(gate_ok['warnings'], [])
+    def test_cloud_review_gate_requires_real_payloads_bound_to_current_export(self):
+        export = self.root / 'export.mp4'
+        export.write_bytes(b'original cut')
+        source_sha = audit_project.file_hash.sha256(export)
+        batch = self.root / 'cloud-out'
+        b_rep = batch / 'blooper' / 'blooper_qc.json'
+        v_rep = batch / 'vlm' / 'vlm_review.json'
+        for path in (b_rep, v_rep):
+            path.parent.mkdir(parents=True)
+        provenance = {'source_sha256': source_sha, 'reviewed_sha256': 'a' * 64, 'input_kind': 'video'}
+        review = {'summary': 'Framing and continuity checked', 'overall_score_10': 8, 'issues': []}
+        blooper = {
+            **provenance, 'report_type': 'blooper-qc', 'status': 'completed', 'verdict': 'pass',
+            'shots_count': 1, 'shots': [{'shot_idx': 0, 'start_s': 0, 'end_s': 20, 'duration_s': 20}],
+            'stages_executed': ['continuity'], 'models_used': {'continuity': {'model_id': 'Qwen'}},
+            'issue_counts': {'high': 0, 'medium': 0, 'low': 0}, 'issues': [],
+            'continuity_review': {'review': review, 'evidence_tags': ['shot_000_mid']},
+        }
+        vlm = {**provenance, 'report_type': 'vlm-review', 'frames_sampled': 12, 'review': review}
+
+        def gate(vlm_data, *, require=True, blooper_data=blooper):
+            b_rep.write_text(json.dumps(blooper_data), encoding='utf-8')
+            v_rep.write_text(json.dumps(vlm_data), encoding='utf-8')
+            return audit_project._build_review_gate(
+                export, {'duration': 20}, {'sheet_count': 20}, {}, {}, {}, {},
+                out_dir=self.root / 'audit-out', require_cloud_review=require,
+            )
+
+        self.assertTrue(gate(vlm)['pass_gate'])
+        self.assertEqual(gate(vlm)['cloud_review_status'], 'verified')
+        for bad, reason in (
+            ({}, 'missing_provenance'), ({'status': 'passed'}, 'missing_provenance'),
+            ({**vlm, 'report_type': 'blooper-qc'}, 'wrong_type'),
+            ({**vlm, 'input_kind': 'image'}, 'wrong_type'),
+            ({**vlm, 'source_sha256': 'b' * 64}, 'source_mismatch'),
+            ({**vlm, 'reviewed_sha256': 'proxy'}, 'invalid_provenance'),
+            ({**vlm, 'review': {'raw_text': 'unstructured output'}}, 'invalid_content'),
+            ({**vlm, 'review': {}}, 'invalid_content'),
+            ({**vlm, 'frames_sampled': 0}, 'invalid_content'),
+        ):
+            with self.subTest(reason=reason, report=bad):
+                result = gate(bad)
+                self.assertFalse(result['pass_gate'])
+                self.assertEqual(result['vlm_report']['reason'], reason)
+        optional = gate({'status': 'passed'}, require=False)
+        self.assertTrue(optional['pass_gate'])
+        self.assertEqual(optional['cloud_review_status'], 'unverified')
+
+        failed = gate(vlm, blooper_data={**blooper, 'verdict': 'fail'})
+        self.assertFalse(failed['pass_gate'])
+        self.assertEqual(failed['cloud_review_status'], 'failed')
+        with patch.object(audit_project, 'run_audit', return_value={'review_gate': failed}), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(audit_project.main(['--plan', 'plan.json', '--out', 'audit', '--require-cloud-review']), 1)
+        export.write_bytes(b'revised  cut')
+        self.assertFalse(gate(vlm)['pass_gate'])
+        self.assertEqual(gate(vlm)['blooper_report']['reason'], 'source_mismatch')
 
     def test_audit_viral_pacing_qc_flags_black_flat_and_passes_dynamic_hook(self):
         # 1. Black-open, silent, zero-cut clip -> fails viral_pacing_qc

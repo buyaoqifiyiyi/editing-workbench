@@ -15,8 +15,10 @@ from __future__ import annotations
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
+import math
 import mimetypes
 import os
 from pathlib import Path
@@ -35,6 +37,7 @@ for _p in (str(_SRC_DIR), str(_SCRIPTS_DIR)):
         sys.path.insert(0, _p)
 
 import bootstrap_tools
+from generation_ledger import GenerationLedger
 import runtime_common
 
 CONFIG_FILE = 'canvas-providers.json'
@@ -315,6 +318,27 @@ def update_providers_config(payload: dict, engine_dir=None) -> dict:
             existing['route_keys'] = merged_rk
         if 'models' in patch and isinstance(patch['models'], list):
             existing['models'] = [m for m in patch['models'] if isinstance(m, dict) and m.get('id')]
+        if 'model_rate' in patch:
+            if safe_id not in doc['providers'] or existing.get('kind') != 'custom':
+                raise ValueError('Local model rates require an existing custom provider.')
+            rate = patch['model_rate']
+            mid = str(rate.get('model') or '').strip() if isinstance(rate, dict) else ''
+            if not mid:
+                raise ValueError('Model ID is required.')
+            rates = existing.setdefault('local_rates', {})
+            if rate.get('clear'):
+                rates.pop(mid, None)
+            else:
+                mode = rate.get('mode') or 'fixed_request'
+                currency = str(rate.get('currency') or '').strip().upper()
+                if mode not in ('fixed_request', 'per_second') or not currency or currency == 'UNKNOWN':
+                    raise ValueError('Choose a currency and a fixed or per-second model rate.')
+                amount = float(_nonnegative_amount(rate.get('amount')))
+                if mode == 'per_second' and _custom_models(existing, [{'id': mid}])[0]['modality'] == 'image':
+                    raise ValueError('Image prices must be per request.')
+                unit = '秒' if mode == 'per_second' else '次'
+                rates[mid] = dict(local=True, mode=mode, base=amount, currency=currency,
+                                  summary=f'{amount:g} {currency}/{unit}')
         doc['providers'][safe_id] = existing
 
     uploader_patch = payload.get('uploader')
@@ -373,9 +397,7 @@ def mask_provider_config(doc: dict | None = None, *, engine_dir=None, include_mo
     providers_out = []
     for pid, p in (cfg.get('providers') or {}).items():
         cache = load_cached_catalog(pid, engine_dir) if include_models else None
-        models = list((cache or {}).get('models') or [])
-        if not models and isinstance(p.get('models'), list):
-            models = list(p['models'])
+        models = _effective_models(p, cache) if include_models else []
         raw_rk = p.get('route_keys') or {}
         masked_rk = {rk: mask_secret(rv) for rk, rv in raw_rk.items() if rv}
         providers_out.append({
@@ -443,7 +465,7 @@ def _http_download(url: str, dest: Path, *, headers: dict | None = None, timeout
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, headers=req_headers, method='GET')
-    tmp = dest.with_name(f'.{dest.name}.{os.getpid()}.part')
+    tmp = dest.with_name(f'.{dest.name}.{uuid.uuid4().hex}.part')
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp, tmp.open('wb') as out:
             while True:
@@ -771,8 +793,11 @@ def normalize_wuwu_catalog(raw_json: dict, *, provider_id: str = 'wuwu') -> dict
         if not price_obj and item.get('pricing'):
             price_obj = item['pricing'][0]
         billing_mode = str(price_obj.get('billing_mode') or 'fixed_request')
-        unit_credits = float(price_obj.get('unit_credits') or 0)
-        summary = f'{unit_credits:g} 积分/秒' if billing_mode == 'per_second' else f'{unit_credits:g} 积分/次'
+        unit_credits = price_obj.get('unit_credits')
+        summary = '未报价'
+        if unit_credits is not None:
+            unit_credits = float(unit_credits)
+            summary = f'{unit_credits:g} 积分/秒' if billing_mode == 'per_second' else f'{unit_credits:g} 积分/次'
         resolutions = [str(r) for r in (item.get('resolutions') or ['720p'])]
         aspects = [str(r) for r in (item.get('ratios') or ['16:9', '9:16'])]
         defaults = item.get('default_options') or {}
@@ -871,6 +896,19 @@ def sync_custom_catalog(provider: dict, *, engine_dir=None, timeout: int = 20) -
         save_cached_catalog(provider['id'], catalog, engine_dir)
         return catalog
     items = raw.get('data') if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+    models = _custom_models(provider, items)
+    catalog = {
+        'provider_id': provider['id'],
+        'source_url': catalog_url,
+        'synced_at': _now_iso(),
+        'models': models,
+        'errors': [],
+    }
+    save_cached_catalog(provider['id'], catalog, engine_dir)
+    return catalog
+
+
+def _custom_models(provider, items):
     proto = provider.get('protocol') or 'openai-tasks'
     modality = 'image' if proto == 'openai-images' else 'video'
     models = []
@@ -932,15 +970,30 @@ def sync_custom_catalog(provider: dict, *, engine_dir=None, timeout: int = 20) -
             'default_offering_key': off['offering_key'],
             'offerings': [off],
         })
-    catalog = {
-        'provider_id': provider['id'],
-        'source_url': catalog_url,
-        'synced_at': _now_iso(),
-        'models': models,
-        'errors': [],
-    }
-    save_cached_catalog(provider['id'], catalog, engine_dir)
-    return catalog
+    return models
+
+
+def _effective_models(provider, cache):
+    # A locally supplied estimate fills missing prices only. Never replace catalog billing rules.
+    models = list((cache or {}).get('models') or provider.get('models') or [])
+    rates = provider.get('local_rates') or {}
+    if not rates or provider.get('kind') != 'custom':
+        return models
+    known = {m['id'] for m in models}
+    models.extend(_custom_models(provider, [{'id': mid} for mid in rates if mid not in known]))
+    for i, model in enumerate(models):
+        rate = rates.get(model['id'])
+        if not rate:
+            continue
+        offerings = []
+        for offer in model.get('offerings', []):
+            price = offer.get('pricing') or {}
+            if (price.get('mode') in (None, 'unknown') and price.get('base') is None
+                    and price.get('unit_credits') is None and not price.get('factors')):
+                offer = {**offer, 'pricing': rate}
+            offerings.append(offer)
+        models[i] = {**model, 'offerings': offerings, 'local_rate': rate}
+    return models
 
 
 def sync_provider_catalog(provider_id: str | None = None, *, engine_dir=None) -> dict:
@@ -983,7 +1036,7 @@ def resolve_model_offering(provider_id: str, model_id: str, offering_key: str | 
     if not prov:
         raise ValueError(f'Unknown provider: {pid}')
     cache = load_cached_catalog(pid, engine_dir)
-    models = list((cache or {}).get('models') or []) or list(prov.get('models') or [])
+    models = _effective_models(prov, cache)
     matched_model = None
     for m in models:
         if m.get('id') == model_id or m.get('model_key') == model_id:
@@ -1013,64 +1066,63 @@ def _resolve_api_key(provider: dict, offering: dict) -> str:
     return str(provider.get('api_key') or '').strip()
 
 
+def _nonnegative_amount(value) -> Decimal:
+    try:
+        amount = Decimal(str(value))
+        if amount.is_finite() and amount >= 0 and math.isfinite(float(amount)):
+            return amount
+    except (InvalidOperation, OverflowError, ValueError):
+        pass
+    raise ValueError('Expected a finite non-negative amount.')
+
+
 def estimate_request_cost(offering: dict, params: dict | None = None) -> dict:
-    """Compute real-time estimated request cost from offering pricing rules."""
-    params = params or {}
+    """Compute an estimated cost from the configured price and request options."""
+    params = dict(params or {})
     pricing = offering.get('pricing') or {}
-    currency = str(pricing.get('currency') or 'CNY')
-    base = pricing.get('base')
+    default_currency = 'credits' if pricing.get('unit_credits') is not None else 'unknown'
+    currency = str(pricing.get('currency') or default_currency).strip()
+    base = pricing.get('base', pricing.get('unit_credits'))
     mode = str(pricing.get('mode') or 'unknown')
-    if base is None:
-        return {'amount': None, 'currency': currency, 'label': '未报价', 'breakdown': []}
-    total = float(base)
-    breakdown = [f'base={total:g}']
+    durations = offering.get('durations') or {}
+    duration = params.get('duration')
+    if duration is None:
+        duration = params.get('duration_sec', durations.get('default'))
+    params.update(duration=duration, duration_sec=duration)
+    resolution = params.get('resolution') or params.get('quality') or params.get('spec') or offering.get('default_resolution')
+    params.update(resolution=resolution, quality=resolution, spec=resolution)
+    aspect = params.get('aspect_ratio') or params.get('aspect') or offering.get('default_aspect')
+    params.update(aspect_ratio=aspect, aspect=aspect)
     factors = pricing.get('factors') or []
-    if factors:
+    try:
+        total = _nonnegative_amount(base)
+        breakdown = [f'base={total:g}']
         for factor in factors:
-            kind = factor.get('kind')
-            fparam = factor.get('param')
-            fval = params.get(fparam)
-            if fval is None and fparam in ('duration_sec', 'duration'):
-                fval = params.get('duration') or params.get('duration_sec')
-            if fval is None:
-                fval = factor.get('default')
-            if kind == 'number':
-                try:
-                    mult = float(fval)
-                    total *= mult
-                    breakdown.append(f'{fparam}={mult:g}')
-                except (TypeError, ValueError):
-                    pass
-            elif kind == 'enum':
-                opts = factor.get('options') or []
-                matched = next((o for o in opts if str(o.get('value')) == str(fval)), None)
-                if matched:
-                    try:
-                        ratio = float(matched.get('ratio') or 1.0)
-                        total *= ratio
-                        breakdown.append(f'{fparam}={fval}(x{ratio:g})')
-                    except (TypeError, ValueError):
-                        pass
-    else:
-        if mode == 'per_second':
-            dur = params.get('duration') or params.get('duration_sec')
-            if dur is None and offering.get('durations'):
-                dur = offering['durations'].get('default') or offering['durations'].get('min') or 5
-            try:
-                dur_f = float(dur or 5)
-                total *= dur_f
-                breakdown.append(f'duration={dur_f:g}s')
-            except (TypeError, ValueError):
-                pass
-        n = params.get('n')
-        if n is not None:
-            try:
-                nf = max(1, int(n))
-                if nf > 1:
-                    total *= nf
-                    breakdown.append(f'n={nf}')
-            except (TypeError, ValueError):
-                pass
+            name = factor.get('param')
+            value = params.get(name)
+            if value is None:
+                value = factor.get('default')
+            if factor.get('kind') == 'number':
+                multiplier = _nonnegative_amount(value)
+            elif factor.get('kind') == 'enum':
+                matched = next((o for o in factor.get('options', []) if str(o.get('value')) == str(value)), {})
+                multiplier = _nonnegative_amount(matched.get('ratio'))
+            else:
+                raise ValueError('Unknown pricing rule.')
+            total *= multiplier
+            breakdown.append(f'{name}=x{multiplier:g}')
+        if mode == 'per_second' and not any(f.get('param') in ('duration', 'duration_sec') for f in factors):
+            seconds = _nonnegative_amount(duration)
+            total *= seconds
+            breakdown.append(f'duration={seconds:g}s')
+        if params.get('n') is not None and not any(f.get('param') == 'n' for f in factors):
+            count = max(1, int(params['n']))
+            total *= count
+            if count > 1:
+                breakdown.append(f'n={count}')
+        amount = float(_nonnegative_amount(total))
+    except (ArithmeticError, TypeError, ValueError):
+        return {'amount': None, 'currency': currency, 'label': '未报价', 'breakdown': []}
     if currency.upper() == 'CNY':
         label = f'¥{total:.2f}'
     elif currency.lower() == 'credits':
@@ -1078,7 +1130,7 @@ def estimate_request_cost(offering: dict, params: dict | None = None) -> dict:
     else:
         label = f'{total:.2f} {currency}'
     return {
-        'amount': round(total, 4),
+        'amount': amount,
         'currency': currency,
         'label': label,
         'breakdown': breakdown,
@@ -1204,6 +1256,59 @@ def build_provider_payload(
     if protocol == 'openai-images':
         return 'openai-images', '/v1/images/generations', payload
     return 'openai-tasks', '/v1/tasks', payload
+
+
+def generation_preflight(
+    offering: dict, *, kind: str, prompt: str, params: dict | None = None,
+    budget: float | None = None, force: bool = False, dry_run: bool = False, **media,
+) -> dict:
+    """Validate payload, creative blockers and single-request budget without I/O."""
+    import prompt_guard
+
+    if kind not in ('image', 'video'):
+        raise ValueError('Generation kind must be image or video.')
+    protocol, endpoint, payload = build_provider_payload(
+        offering, prompt=prompt, params=params, **media,
+    )
+    # Quote the rounded/clamped values actually sent, including custom field names.
+    quoted_params = {**(params or {}), **payload}
+    quoted_params.update(
+        duration=payload.get(offering.get('duration_field') or 'duration_sec', (offering.get('durations') or {}).get('default')),
+        resolution=payload.get(offering.get('resolution_field')),
+        n=payload.get('n', 1),
+    )
+    quoted_params.update(
+        duration_sec=quoted_params['duration'], quality=quoted_params['resolution'], spec=quoted_params['resolution'],
+    )
+    guard = prompt_guard.lint_generation_blockers(
+        prompt,
+        refs=list(media.get('ref_images') or []) + list(media.get('style_images') or []),
+        is_video=(kind == 'video'),
+        model=offering.get('invocation_id') or offering.get('model_id'),
+        duration=quoted_params['duration'],
+        aspect=quoted_params.get('aspect_ratio'),
+        has_initial_frame=bool(media.get('first_frame')),
+        has_end_frame=bool(media.get('last_frame')),
+    )
+    guard['forced'] = bool(force and guard['blockers'])
+    cost = estimate_request_cost(offering, quoted_params)
+    limit = _nonnegative_amount(budget) if budget is not None else None
+    budget_error = None
+    if limit is not None:
+        if cost['amount'] is None or cost['currency'].strip().lower() in ('', 'unknown'):
+            budget_error = 'Cannot verify budget because this route has no numeric quote in a known currency.'
+        elif _nonnegative_amount(cost['amount']) > limit:
+            budget_error = 'Estimated generation cost exceeds the budget.'
+    if not dry_run and guard['blockers'] and not force:
+        raise ValueError('Blocked generation due to prompt guard error(s): ' + ' | '.join(guard['blockers']))
+    if not dry_run and budget_error:
+        raise ValueError(budget_error)
+    return {
+        'protocol': protocol, 'endpoint': endpoint, 'payload_preview': payload,
+        'prompt_guard': guard, 'cost_estimate': cost,
+        'budget': float(limit) if limit is not None else None,
+        'budget_error': budget_error,
+    }
 
 
 def _extract_json_path(obj, path_expr: str):
@@ -1396,9 +1501,9 @@ def _should_send_download_auth(provider: dict, provider_base_url: str, target_ur
         return True
     if policy == 'never':
         return False
-    p_host = urllib.parse.urlparse(provider_base_url).netloc.lower()
-    t_host = urllib.parse.urlparse(target_url).netloc.lower()
-    return bool(p_host and t_host and p_host == t_host)
+    base = urllib.parse.urlparse(provider_base_url)
+    target = urllib.parse.urlparse(target_url)
+    return bool(base.netloc and (base.scheme, base.netloc.lower()) == (target.scheme, target.netloc.lower()))
 
 
 def _guess_ext(url: str | None, kind: str) -> str:
@@ -1408,6 +1513,166 @@ def _guess_ext(url: str | None, kind: str) -> str:
         if suffix in ('.mp4', '.mov', '.webm', '.png', '.jpg', '.jpeg', '.webp', '.jfif'):
             return '.jpg' if suffix == '.jfif' else suffix
     return '.mp4' if kind == 'video' else '.png'
+
+
+_SUCCEEDED = ('completed', 'succeeded', 'done')
+_FAILED = ('failed', 'error', 'cancelled', 'canceled')
+
+
+def _generation_status(response):
+    return str(response.get('status') or '').strip().lower()
+
+
+def _fingerprint(value) -> str:
+    data = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
+    return hashlib.sha256(data.encode('utf-8')).hexdigest()
+
+
+def _generation_result(job: dict, payload=None) -> dict:
+    return {
+        'job_id': job['id'],
+        'project_id': job['project_id'],
+        'node_id': job['node_id'],
+        'protocol': job['protocol'],
+        'endpoint': job['endpoint'],
+        'task_id': job.get('task_id'),
+        'remote_url': None if '?' in str(job.get('remote_url')) else job.get('remote_url'),
+        'local_paths': job['local_paths'],
+        'primary_path': job['primary_path'],
+        'payload_sent': None,
+        'cost_estimate': job['cost'],
+        'budget': job['budget'],
+        'project_budget': job.get('project_budget'),
+    }
+
+
+def _completed_locally(job: dict) -> bool:
+    return job['status'] == 'completed' and all(Path(p).is_file() for p in job['local_paths'])
+
+
+def _poll_generation(job, base_url, headers, *, intervals, max_wait_seconds, notify):
+    default_intervals = (6.0, 8.0, 10.0) if job['protocol'] == 'wuwu-videos' else (5.0, 8.0, 15.0)
+    intervals = intervals or default_intervals
+    url = f"{base_url}{job['endpoint']}/{urllib.parse.quote(job['task_id'], safe='')}"
+    deadline = time.monotonic() + max_wait_seconds
+    attempt = 0
+    while time.monotonic() < deadline:
+        response = _http_json(url, headers=headers, timeout=min(45, max(1, deadline - time.monotonic())))
+        if isinstance(response, dict) and _generation_status(response) in (*_SUCCEEDED, *_FAILED):
+            return response
+        notify('polling', min(90, 10 + attempt * 5), '')
+        remaining = max(0, deadline - time.monotonic())
+        time.sleep(min(remaining, intervals[min(attempt, len(intervals) - 1)]))
+        attempt += 1
+    raise TimeoutError('Generation polling timed out.')
+
+
+def _download_generated(job, media_items, provider, base_url, headers):
+    saved_paths = []
+    for idx, item in enumerate(media_items):
+        suffix = f'_{idx + 1}' if len(media_items) > 1 else ''
+        url = item.get('url')
+        ext = _guess_ext(url, job['kind'])
+        dest = Path(job['out_dir']) / f"{job['kind']}_{job['id']}{suffix}{ext}"
+        if not dest.is_file():
+            if url:
+                if urllib.parse.urlsplit(url).scheme not in ('http', 'https'):
+                    raise ValueError('Unsupported generated media URL.')
+                send_auth = _should_send_download_auth(provider, base_url, url)
+                _http_download(url, dest, headers=headers if send_auth else None)
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dest.with_name(f'.{dest.name}.{uuid.uuid4().hex}.part')
+                try:
+                    tmp.write_bytes(base64.b64decode(item['b64_json'], validate=True))
+                    os.replace(tmp, dest)
+                finally:
+                    tmp.unlink(missing_ok=True)
+        saved_paths.append(str(dest))
+    return saved_paths
+
+
+def _finish_generation(
+    ledger, job, provider, base_url, headers, *, response=None, payload=None,
+    poll_intervals=None, max_wait_seconds=900, notify,
+):
+    job_id = job['id']
+    try:
+        media_items = job.get('media')
+        if not media_items:
+            if job.get('pollable') and (response is None or _generation_status(response) not in (*_SUCCEEDED, *_FAILED)):
+                response = _poll_generation(
+                    job, base_url, headers, intervals=poll_intervals,
+                    max_wait_seconds=max_wait_seconds, notify=notify,
+                )
+            if _generation_status(response) in _FAILED:
+                ledger.update(job_id, status='failed', error='Provider reported a terminal generation failure.')
+                raise RuntimeError('Provider reported a terminal generation failure.')
+            media_items = _extract_result_media(response, kind=job['kind'])
+            if not media_items and job['protocol'] == 'wuwu-videos' and job.get('task_id'):
+                task_path = urllib.parse.quote(job['task_id'], safe='')
+                media_items = [{'url': f'{base_url}/v1/videos/{task_path}/content'}]
+            if not media_items:
+                raise RuntimeError('Provider response contained no downloadable media.')
+        ledger.update(job_id, status='downloading', error=None)
+        notify('downloading', 92, f'{len(media_items)} file(s)')
+        paths = _download_generated(job, media_items, provider, base_url, headers)
+        done = ledger.update(
+            job_id, status='completed', error=None, local_paths=paths, primary_path=paths[0],
+            remote_url=media_items[0].get('url'),
+        )
+    except Exception as exc:
+        current = ledger.get(job_id)
+        if _completed_locally(current):
+            return _generation_result(current, payload)
+        if current['status'] == 'failed':
+            message = current['error']
+        elif isinstance(exc, TimeoutError):
+            message = 'Generation polling timed out. Resume the local job.'
+        else:
+            message = 'Generation polling or download was interrupted. Resume the local job.'
+        ledger.update(job_id, error=message)
+        if isinstance(exc, TimeoutError):
+            raise TimeoutError(f'{message} Local job ID: {job_id}') from None
+        raise RuntimeError(f'{message} Local job ID: {job_id}') from None
+    notify('completed', 100, '')
+    return _generation_result(done, payload)
+
+
+def generation_jobs(project_id=None, *, engine_dir=None) -> list[dict]:
+    """List local generation checkpoints without credentials, payloads or signed URLs."""
+    return GenerationLedger(_engine_dir(engine_dir)).jobs(project_id)
+
+
+def _resume_generation(ledger, job, provider, *, payload=None, poll_intervals=None, max_wait_seconds=900, notify):
+    job_id = job['id']
+    if _completed_locally(job):
+        return _generation_result(job, payload)
+    if job['status'] == 'failed':
+        raise RuntimeError(f'Provider reported a terminal generation failure. Local job ID: {job_id}')
+    if not job.get('pollable') and not job.get('media'):
+        raise RuntimeError(
+            f'No recoverable provider response was saved. Local job ID: {job_id}. '
+            'Check the provider for the original submission before starting another generation.'
+        )
+    provider = provider or {}
+    base_url = str(provider.get('base_url') or '').strip().rstrip('/')
+    api_key = _resolve_api_key(provider, job['route'])
+    # A provider ID may now point to a different server. Never poll that server with the old job ID.
+    if _fingerprint(base_url) != job['base_url_digest'] or not api_key:
+        raise ValueError(f'The original provider endpoint and an API key are required. Local job ID: {job_id}')
+    return _finish_generation(
+        ledger, job, provider, base_url, {'Authorization': f'Bearer {api_key}'},
+        payload=payload, poll_intervals=poll_intervals, max_wait_seconds=max_wait_seconds, notify=notify,
+    )
+
+
+def resume_generation(job_id, *, engine_dir=None) -> dict:
+    """Resume a saved generation using only polling and download requests."""
+    ledger = GenerationLedger(_engine_dir(engine_dir))
+    job = ledger.get(job_id)
+    provider = load_config(engine_dir)['providers'].get(job['provider_id'])
+    return _resume_generation(ledger, job, provider, notify=lambda *_: None)
 
 
 def execute_generation(
@@ -1428,114 +1693,124 @@ def execute_generation(
     poll_intervals: tuple[float, ...] | None = None,
     max_wait_seconds: int = 900,
     on_progress=None,
+    project_id: str | None = None,
+    node_id: str | None = None,
+    engine_dir=None,
+    budget: float | None = None,
+    force: bool = False,
+    project_budget: dict[str, float] | None = None,
+    stage=None,
 ) -> dict:
-    """Submit, optionally poll, and download generated media from Orbis/Wuwu/custom API."""
+    """Submit one paid job or continue the previously claimed job.
+
+    An explicit, unused idempotency key requests a new take. Project budget
+    limits apply to new reservations in this engine directory, per currency.
+    """
+    preflight = generation_preflight(
+        offering, kind=kind, prompt=prompt, params=params, budget=budget, force=force,
+        ref_images=ref_images, style_images=style_images, first_frame=first_frame, last_frame=last_frame,
+        ref_videos=ref_videos, ref_audios=ref_audios, idempotency_key='preflight',
+    )
+    limits = None
+    if project_budget is not None:
+        if not project_id or not isinstance(project_budget, dict):
+            raise ValueError('Project budget requires a project ID and a currency-to-limit mapping.')
+        limits = {}
+        for currency, limit in project_budget.items():
+            code = str(currency).strip().upper()
+            if code in ('', 'UNKNOWN') or code in limits:
+                raise ValueError('Project budget requires unique known currencies.')
+            limits[code] = float(_nonnegative_amount(limit))
     api_key = _resolve_api_key(provider, offering)
     if not api_key:
-        raise ValueError(f"渠道「{provider.get('name') or provider['id']}」未配置 API Key，请先在设置中填写。")
-    base_url = _validate_http_url(provider.get('base_url') or '', 'provider.base_url')
-    protocol, endpoint_path, payload = build_provider_payload(
-        offering,
-        prompt=prompt,
-        params=params,
-        ref_images=ref_images,
-        style_images=style_images,
-        first_frame=first_frame,
-        last_frame=last_frame,
-        ref_videos=ref_videos,
-        ref_audios=ref_audios,
-        idempotency_key=idempotency_key,
-    )
+        raise ValueError('The provider has no API key configured.')
+    try:
+        base_url = _validate_http_url(provider.get('base_url') or '', 'provider.base_url')
+    except ValueError:
+        raise ValueError('The provider must have a valid HTTP(S) endpoint.') from None
 
-    auth_headers = {'Authorization': f'Bearer {api_key}'}
-    out_path_dir = Path(out_dir).resolve()
-    out_path_dir.mkdir(parents=True, exist_ok=True)
-    stem = f'{kind}_{int(time.time())}_{uuid.uuid4().hex[:6]}'
-
-    def _notify(stage: str, pct: int, detail: str = ''):
+    def notify(stage, pct, detail):
         if on_progress is not None:
             on_progress(stage, pct, detail)
 
-    _notify('submitting', 5, f'POST {endpoint_path}')
-    resp = _http_json(f'{base_url}{endpoint_path}', method='POST', headers=auth_headers, payload=payload, timeout=90)
-    if not isinstance(resp, dict):
-        raise RuntimeError(f'Unexpected response type from {endpoint_path}: {type(resp).__name__}')
+    protocol, endpoint = preflight['protocol'], preflight['endpoint']
+    payload = preflight['payload_preview']
+    payload.pop('idempotency_key', None)
+    provider_id = provider.get('id')
+    route = {key: offering.get(key) for key in ('offering_key', 'source_key', 'invocation_id')}
+    base_url_digest = _fingerprint(base_url)
+    identity_payload = payload
+    if stage:
+        import file_hash
+        local = [x for x in [*(ref_images or []), *(style_images or []), *(ref_videos or []),
+                             *(ref_audios or []), first_frame, last_frame]
+                 if x and not str(x).startswith(('https://', 'http://'))]
+        if local:
+            identity_payload = [payload, {str(p): file_hash.sha256(p) for p in local}]
+    fingerprint = _fingerprint([
+        provider_id, base_url_digest, project_id, node_id, protocol, kind, route, identity_payload,
+    ])
+    explicit_key = str(idempotency_key)[:160] if idempotency_key else None
+    dedup_key = _fingerprint(['explicit', provider_id, explicit_key]) if explicit_key else fingerprint
+    job_id = uuid.uuid4().hex
+    key = explicit_key or f'openedit-{job_id}'
+    out_path = Path(out_dir).resolve()
+    out_path.mkdir(parents=True, exist_ok=True)
+    notify('submitting', 5, f'POST {endpoint}')
+    ledger = GenerationLedger(_engine_dir(engine_dir))
+    job, claimed = ledger.reserve(dedup_key, {
+        'id': job_id, 'project_id': project_id, 'node_id': node_id, 'provider_id': provider_id,
+        'kind': kind, 'out_dir': str(out_path), 'base_url_digest': base_url_digest,
+        'route': route, 'offering_key': route['offering_key'], 'protocol': protocol, 'endpoint': endpoint,
+        'fingerprint': fingerprint, 'idempotency_key': key,
+        'cost': preflight['cost_estimate'], 'budget': preflight['budget'],
+        'project_budget': limits,
+    })
+    if job['fingerprint'] != fingerprint:
+        raise ValueError(f"Idempotency key is already bound to a different request. Local job ID: {job['id']}")
+    key = job['idempotency_key']
+    if protocol == 'wuwu-videos':
+        payload['idempotency_key'] = key
+    if not claimed:
+        return _resume_generation(
+            ledger, job, provider, payload=payload, poll_intervals=poll_intervals,
+            max_wait_seconds=max_wait_seconds, notify=notify,
+        )
 
-    task_id = None
-    remote_url = None
-    saved_paths: list[str] = []
-
-    if protocol == 'openai-images':
-        media_items = _extract_result_media(resp, kind='image')
-        if not media_items:
-            raise RuntimeError(f'Image endpoint returned no media: {json.dumps(resp, ensure_ascii=False)[:500]}')
-    else:
-        task_id = str(resp.get('id') or resp.get('task_id') or '').strip()
-        status = str(resp.get('status') or '').lower()
-        # Handle immediate completion just in case
-        if status in ('completed', 'succeeded') or (not task_id and _extract_result_media(resp, kind=kind)):
-            final_resp = resp
-        else:
-            if not task_id:
-                raise RuntimeError(f'Async task endpoint returned no task id: {json.dumps(resp, ensure_ascii=False)[:500]}')
-            intervals = poll_intervals or ((6.0, 8.0, 10.0) if protocol == 'wuwu-videos' else (5.0, 8.0, 15.0))
-            poll_url = f"{base_url}{'/v1/videos' if protocol == 'wuwu-videos' else '/v1/tasks'}/{urllib.parse.quote(task_id, safe='')}"
-            deadline = time.monotonic() + max_wait_seconds
-            attempt = 0
-            final_resp = resp
-            while True:
-                wait_s = intervals[min(attempt, len(intervals) - 1)]
-                time.sleep(wait_s)
-                attempt += 1
-                if time.monotonic() > deadline:
-                    raise TimeoutError(f'Task {task_id} timed out after {max_wait_seconds}s (do NOT resubmit blindly; keep task id).')
-                poll_data = _http_json(poll_url, method='GET', headers=auth_headers, timeout=45)
-                if not isinstance(poll_data, dict):
-                    continue
-                final_resp = poll_data
-                status = str(poll_data.get('status') or '').lower()
-                pct = int(poll_data.get('progress') or min(90, 10 + attempt * 5))
-                _notify(status or 'polling', pct, f'task={task_id} status={status}')
-                if status in ('completed', 'succeeded', 'done'):
-                    break
-                if status in ('failed', 'error', 'cancelled', 'canceled'):
-                    err = poll_data.get('error') or poll_data.get('message') or json.dumps(poll_data, ensure_ascii=False)[:400]
-                    raise RuntimeError(f'Generation task {task_id} failed: {err}')
-        media_items = _extract_result_media(final_resp, kind=kind)
-        if not media_items and protocol == 'wuwu-videos' and task_id:
-            media_items = [{'url': f'{base_url}/v1/videos/{urllib.parse.quote(task_id, safe="")}/content'}]
-        if not media_items:
-            raise RuntimeError(f'Task {task_id} completed without output URL: {json.dumps(final_resp, ensure_ascii=False)[:500]}')
-
-    _notify('downloading', 92, f'{len(media_items)} file(s)')
-    for idx, item in enumerate(media_items):
-        suffix_idx = f'_{idx + 1}' if len(media_items) > 1 else ''
-        if item.get('url'):
-            dl_url = item['url']
-            if idx == 0:
-                remote_url = dl_url
-            ext = _guess_ext(dl_url, kind)
-            dst = out_path_dir / f'{stem}{suffix_idx}{ext}'
-            send_auth = _should_send_download_auth(provider, base_url, dl_url)
-            _http_download(dl_url, dst, headers=(auth_headers if send_auth else None))
-            saved_paths.append(str(dst))
-        elif item.get('b64_json'):
-            ext = '.png' if kind == 'image' else '.mp4'
-            dst = out_path_dir / f'{stem}{suffix_idx}{ext}'
-            dst.write_bytes(base64.b64decode(item['b64_json']))
-            saved_paths.append(str(dst))
-
-    _notify('completed', 100, saved_paths[0] if saved_paths else '')
-    return {
-        'protocol': protocol,
-        'endpoint': endpoint_path,
-        'task_id': task_id,
-        'remote_url': remote_url,
-        'local_paths': saved_paths,
-        'primary_path': saved_paths[0],
-        'payload_sent': payload,
-        'cost_estimate': estimate_request_cost(offering, params),
-    }
+    if stage:
+        try:
+            _, _, payload = build_provider_payload(offering, prompt=prompt, params=params,
+                                                   idempotency_key=key, **stage())
+        except Exception:
+            ledger.release_unsubmitted(job_id)
+            raise
+    headers = {'Authorization': f'Bearer {api_key}'}
+    try:
+        response = _http_json(
+            f'{base_url}{endpoint}', method='POST', headers={**headers, 'Idempotency-Key': key},
+            payload=payload, timeout=90,
+        )
+        if not isinstance(response, dict):
+            raise ValueError('Invalid submit response.')
+        task_id = str(response.get('id') or response.get('task_id') or '').strip() or None
+        pollable = bool(task_id and protocol != 'openai-images')
+        if task_id:
+            job = ledger.update(job_id, status='submitted', task_id=task_id, pollable=pollable)
+        if not pollable:
+            # A sync result cannot be fetched by task ID. Retain only the result media.
+            media = _extract_result_media(response, kind=kind)
+            if _generation_status(response) not in _FAILED:
+                if not media:
+                    raise ValueError('No recoverable provider response.')
+                job = ledger.update(job_id, status='downloading', media=media)
+    except Exception:
+        message = 'Submission outcome is unknown. Check the original job before starting another generation.'
+        ledger.update(job_id, status='submission_unknown', error=message)
+        raise RuntimeError(f'{message} Local job ID: {job_id}') from None
+    return _finish_generation(
+        ledger, job, provider, base_url, headers, response=response, payload=payload,
+        poll_intervals=poll_intervals, max_wait_seconds=max_wait_seconds, notify=notify,
+    )
 
 
 def test_provider_connection(provider_id: str, *, engine_dir=None) -> dict:
@@ -1603,6 +1878,14 @@ def main(argv=None):
     p_add.add_argument('--download-auth', choices=('same_origin', 'always', 'never'), default='same_origin')
     p_add.add_argument('--api-key')
 
+    p_rate = sub.add_parser('model-rate', help='Set or clear a local estimate for a custom model')
+    p_rate.add_argument('--provider', required=True)
+    p_rate.add_argument('--model', required=True)
+    p_rate.add_argument('--mode', choices=('fixed_request', 'per_second'))
+    p_rate.add_argument('--currency')
+    p_rate.add_argument('--amount', type=float)
+    p_rate.add_argument('--clear', action='store_true')
+
     p_rm = sub.add_parser('remove', help='Remove any provider by id')
     p_rm.add_argument('--id', required=True)
 
@@ -1619,6 +1902,14 @@ def main(argv=None):
     p_est.add_argument('--duration', type=float)
     p_est.add_argument('--resolution')
     p_est.add_argument('--aspect-ratio')
+
+    p_jobs = sub.add_parser('jobs', help='List local generation jobs')
+    p_jobs.add_argument('--project-id')
+    p_jobs.add_argument('--engine-dir')
+
+    p_resume = sub.add_parser('resume', help='Resume a saved generation without another submit')
+    p_resume.add_argument('--job-id', required=True)
+    p_resume.add_argument('--engine-dir')
 
     p_gen = sub.add_parser('generate', help='Generate image or video via configured provider (optional --auto-cfr)')
     p_gen.add_argument('--provider', required=True)
@@ -1637,6 +1928,11 @@ def main(argv=None):
     p_gen.add_argument('--ref-video', action='append', default=[])
     p_gen.add_argument('--ref-audio', action='append', default=[])
     p_gen.add_argument('--idempotency-key')
+    p_gen.add_argument('--project-id')
+    p_gen.add_argument('--node-id')
+    p_gen.add_argument('--engine-dir')
+    p_gen.add_argument('--budget', type=float, help='Maximum estimated cost in the route currency')
+    p_gen.add_argument('--force', action='store_true', help='Override prompt guard hard blockers')
     p_gen.add_argument('--dry-run', action='store_true')
     p_gen.add_argument('--auto-cfr', action='store_true')
     p_gen.add_argument('--fps', type=int, default=30)
@@ -1660,6 +1956,9 @@ def main(argv=None):
         if args.api_key:
             patch['api_key'] = args.api_key
         res = update_providers_config({'providers': [patch]})
+    elif cmd == 'model-rate':
+        rate = dict(model=args.model, mode=args.mode, currency=args.currency, amount=args.amount, clear=args.clear)
+        res = update_providers_config({'providers': [{'id': args.provider, 'model_rate': rate}]})
     elif cmd == 'remove':
         res = update_providers_config({'remove_ids': [args.id]})
     elif cmd == 'sync-catalog':
@@ -1681,8 +1980,14 @@ def main(argv=None):
             'offering_key': offering['offering_key'],
             'cost_estimate': estimate_request_cost(offering, params),
         }
+    elif cmd == 'jobs':
+        res = generation_jobs(args.project_id, engine_dir=args.engine_dir)
+    elif cmd == 'resume':
+        res = resume_generation(args.job_id, engine_dir=args.engine_dir)
     elif cmd == 'generate':
-        prov_cfg, model_entry, offering = resolve_model_offering(args.provider, args.model, args.offering_key)
+        prov_cfg, model_entry, offering = resolve_model_offering(
+            args.provider, args.model, args.offering_key, engine_dir=args.engine_dir,
+        )
         params = {}
         if args.duration is not None:
             params['duration'] = args.duration
@@ -1690,44 +1995,38 @@ def main(argv=None):
             params['resolution'] = args.resolution
         if args.aspect_ratio:
             params['aspect_ratio'] = args.aspect_ratio
+        request = dict(
+            kind=args.kind, prompt=args.prompt, params=params, budget=args.budget, force=args.force,
+            ref_images=args.ref_image, style_images=args.style_image, first_frame=args.first_frame,
+            last_frame=args.last_frame, ref_videos=args.ref_video, ref_audios=args.ref_audio,
+        )
         if args.dry_run:
-            proto, ep, payload = build_provider_payload(
-                offering,
-                prompt=args.prompt,
-                params=params,
-                ref_images=args.ref_image,
-                style_images=args.style_image,
-                first_frame=args.first_frame,
-                last_frame=args.last_frame,
-                ref_videos=args.ref_video,
-                ref_audios=args.ref_audio,
-                idempotency_key=args.idempotency_key or 'dry-run',
-            )
             res = {
                 'dry_run': True,
                 'provider': args.provider,
                 'model': model_entry['id'],
                 'offering_key': offering['offering_key'],
-                'protocol': proto,
-                'endpoint': ep,
-                'cost_estimate': estimate_request_cost(offering, params),
-                'payload_preview': payload,
+                **generation_preflight(offering, dry_run=True, idempotency_key='dry-run', **request),
             }
         else:
+            project_budget = None
+            if args.project_id:
+                import canvas_store
+                projects = canvas_store._load_index(args.engine_dir)['projects']
+                args.project_id = canvas_store._validate_project_id(args.project_id)
+                record = projects.get(args.project_id)
+                if record:
+                    project_budget = canvas_store._read_raw_canvas(record).get('budget')
             res = execute_generation(
                 prov_cfg,
                 offering,
-                kind=args.kind,
-                prompt=args.prompt,
                 out_dir=args.out_dir,
-                params=params,
-                ref_images=args.ref_image,
-                style_images=args.style_image,
-                first_frame=args.first_frame,
-                last_frame=args.last_frame,
-                ref_videos=args.ref_video,
-                ref_audios=args.ref_audio,
+                project_budget=project_budget,
                 idempotency_key=args.idempotency_key,
+                engine_dir=args.engine_dir,
+                project_id=args.project_id,
+                node_id=args.node_id,
+                **request,
             )
             if args.auto_cfr and args.kind == 'video':
                 import media_prep

@@ -358,7 +358,7 @@ export interface WorkbenchHostBridge {
   uninstallExtension: (itemId: string, label: string) => Promise<void>;
   checkUpdate: () => Promise<void>;
   verifyVersions: () => Promise<void>;
-  runWorkbenchUpdate: () => Promise<void>;
+  runWorkbenchUpdate: (itemId: string) => Promise<void>;
   openExternal: (url: string) => void;
   openInEgo: (url: string) => Promise<void>;
   launchLogin: (provider: LoginProvider, fallbackUrl: string) => Promise<void>;

@@ -37,7 +37,7 @@ await Promise.all([
 const [mcpJs, sidecarJs, css] = await Promise.all([
   fs.readFile(path.join(distDir, 'bundle.js'), 'utf8'),
   fs.readFile(path.join(distDir, 'sidecar.js'), 'utf8'),
-  fs.readFile(path.join(__dirname, 'src/styles.css'), 'utf8'),
+  fs.readFile(path.join(__dirname, 'src/styles.css'), 'utf8').then((css) => css.replaceAll('\r\n', '\n')),
 ]);
 
 const mcpHtml = `<!doctype html>

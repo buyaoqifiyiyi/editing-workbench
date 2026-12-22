@@ -31,12 +31,25 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                 environment = {name: os.environ[name] for name in
                                ('PATH', 'SYSTEMROOT', 'LOCALAPPDATA', 'USERPROFILE', 'TEMP', 'TMP') if name in os.environ}
                 environment['PYTHONPATH'] = str(Path(__file__).resolve().parents[1] / 'src')
+                environment['OPENEDIT_ENGINE_DIR'] = str(Path(state) / 'isolated')
                 parameters = StdioServerParameters(command=sys.executable,
                                                   args=['-m', module_name, '--no-release-check', '--state-dir', state],
                                                   env=environment)
                 async with Client(parameters) as client:
                     self.assertIsNotNone(client.server_info)
                     self.assertTrue(client.protocol_version)
+                    async def rpc(method, **payload):
+                        return (await client.call_tool('wb_canvas_rpc', {'action': method, 'payload': payload})).structured_content
+                    data = await rpc('create_project', title='Production')
+                    pid = data['project']['id']
+                    request = dict(project=pid, expected_revision=data['canvas']['revision'],
+                                   board={'shots': [{'id': 'A', 'script': '风', 'duration': 2}]})
+                    imported = await rpc('production', action='import', **request)
+                    self.assertEqual(imported['changed'], ['A'])
+                    conflict = await rpc('update_node', project=pid, expected_revision=request['expected_revision'],
+                                         id='A', locked=True)
+                    self.assertIn('revision', conflict['error'])
+                    self.assertEqual((await rpc('canvas', project=pid))['canvas']['revision'], imported['revision'])
                     tools = await client.list_tools()
                     self.assertEqual({t.name for t in tools.tools},
                                      {'describe_operations', 'read_guide', 'search_knowledge',
@@ -187,6 +200,8 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
 
                 canvas_tool = tools['workbench_canvas']
                 self.assertEqual(canvas_tool.meta['ui']['resourceUri'], 'ui://openedit/canvas.html')
+                for tool in (panel_tool, canvas_tool):
+                    self.assertNotIn('openai/ui', tool.meta)
                 self.assertNotIn('com.google.antigravity/ui', canvas_tool.meta)
                 self.assertEqual(tools['wb_canvas_rpc'].meta['ui']['visibility'], ['app'])
                 canvas_res = await client.read_resource('ui://openedit/canvas.html')
@@ -196,6 +211,33 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
 
                 rpc_bad = (await client.call_tool('wb_canvas_rpc', {'action': 'read_media', 'payload': {'project': 'nope', 'path': '../../etc/passwd'}})).structured_content
                 self.assertEqual(rpc_bad['status'], 'failed')
+
+    async def test_codex_sidebar(self):
+        with tempfile.TemporaryDirectory(prefix='openedit-panels-') as state:
+            params = StdioServerParameters(command=sys.executable, args=[
+                '-m', 'openedit_engine.mcp_server', '--codex-panels', '--state-dir', state],
+                env={'PYTHONPATH': str(Path(__file__).resolve().parents[1] / 'src'),
+                     'OPENEDIT_ENGINE_DIR': state, 'OPENEDIT_PLUGINS_DIR': str(Path(state) / 'plugins')})
+            async with Client(params) as client:
+                tools = {t.name: t for t in (await client.list_tools()).tools}
+                self.assertTrue({'start_job', 'job_status', 'cancel_job', 'wb_state', 'wb_canvas_rpc'} <= tools.keys())
+                self.assertNotIn('craft_session', tools)
+                for tool in tools.values():
+                    self.assertEqual(tool.meta['ui']['visibility'], ['app'])
+                entries = {name for name, tool in tools.items() if 'openai/ui' in tool.meta}
+                self.assertEqual(entries, {'workbench_panel', 'workbench_canvas'})
+                for name, title, key in [('workbench_panel', '视频工作台', 'core'),
+                                         ('workbench_canvas', '制片画布', 'projects')]:
+                    tool = tools[name]
+                    self.assertEqual(tool.title, title)
+                    self.assertTrue(tool.icons)
+                    self.assertEqual(tool.meta['openai/ui']['entrypoints'],
+                                     [{'type': 'global'}, {'type': 'thread'}])
+                    resource = await client.read_resource(tool.meta['ui']['resourceUri'])
+                    self.assertIn(title, resource.contents[0].text)
+                    self.assertIn(key, (await client.call_tool(name, {})).structured_content)
+                blocked = await client.call_tool('start_job', {'operation': 'doctor'})
+                self.assertEqual(blocked.structured_content['state'], 'rejected')
 
     async def test_workbench_canvas_rpc_fresh_disk(self):
         with tempfile.TemporaryDirectory(prefix='openedit-mcp-canvas-') as state:

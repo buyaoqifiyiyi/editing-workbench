@@ -4,6 +4,12 @@
 
 > **架构声明**：自 `1.0.0` 起，引擎已全面移除商业剪辑宿主（剪映、DaVinci Resolve、Adobe Premiere / After Effects）依赖与历史独立桌面/Web 工作台（商业闭源适配基线已冻结并保存在 Git 标签 `archive/commercial-v0.6.3`）。
 
+## AI 制片平台开发版
+
+在 [Codex 侧栏](docs/mcp.md#codex-侧栏)打开「制片画布」，可查看素材关联、跟踪生成进度和费用，或在「API 渠道」管理密钥、模型与报价。图片和试看片直接发到当前对话，用户在对话里提意见，Agent 负责修改和交付。
+
+[制片操作指南](src/openedit_engine/runtime/references/production-canvas.md)包含可复制的分镜示例、跨集复用、预算、故障恢复和增量导出步骤。引擎发布基线仍为 1.6.1，本地 Codex 面板单独标记为开发版。
+
 ## 新用户与 AI Agent 一键接入（傻瓜式 3 步）
 
 把本仓库链接交给 AI Agent 或按下面 3 步操作，**先秒装轻量插件本体，再按本机配置一键下载推荐组合**，避免首次安装就盲目拉取几 GB 模型：

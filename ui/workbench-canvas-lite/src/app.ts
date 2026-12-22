@@ -1,4 +1,6 @@
-import type { CanvasTransport } from './transport';
+import { el } from './dom';
+import type { CanvasTransport, ProjectsListResponse } from './transport';
+import { generationSummary, progressPanel } from './progress';
 import type {
   CanvasDoc,
   CanvasNode,
@@ -50,7 +52,7 @@ const FALLBACK_TEMPLATES: ProviderTemplate[] = [
 ];
 
 interface AppState {
-  sidebarOpen: boolean;
+  progressOpen: boolean;
   projects: ProjectSummary[];
   activeProjectId: string | null;
   canvas: CanvasDoc | null;
@@ -70,22 +72,18 @@ interface AppState {
     download_auth: string;
     api_key: string;
   };
-  confirmDeleteProj: string | null;
-  lightboxNodeId: string | null;
-  theaterNodeId: string | null;
-  theaterStartTime: number;
   zoom: number;
   panX: number;
   panY: number;
   projectsSig: string;
   canvasSig: string;
   toast: string;
-  newProjTitle: string;
   bootError: string;
+  projectsError: string;
 }
 
 const state: AppState = {
-  sidebarOpen: true,
+  progressOpen: false,
   projects: [],
   activeProjectId: null,
   canvas: null,
@@ -105,28 +103,29 @@ const state: AppState = {
     download_auth: 'same_origin',
     api_key: '',
   },
-  confirmDeleteProj: null,
-  lightboxNodeId: null,
-  theaterNodeId: null,
-  theaterStartTime: 0,
   zoom: 1,
   panX: 36,
   panY: 36,
   projectsSig: '',
   canvasSig: '',
   toast: '',
-  newProjTitle: '',
   bootError: '',
+  projectsError: '',
 };
 
 let toastTimer: number | null = null;
 let pollTimer: number | null = null;
-let isDragging = false;
 let isPanning = false;
 let needsAutoFit = true;
 let canvasLoadSeq = 0;
 let isSwitchingProject = false;
 let switchSeq = 0;
+let projectsLoadSeq = 0;
+let userSelectedProject = false;
+
+function stillHere(project: string, epoch: number): boolean {
+  return project === state.activeProjectId && epoch === switchSeq;
+}
 
 const MAX_CONCURRENT_VIDEO_LOADS = 2;
 let videoQueueGen = 0;
@@ -204,33 +203,6 @@ function pauseAllStageVideos() {
   }
 }
 
-function el<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  attrs?: Record<string, unknown> | null,
-  ...children: Array<Node | string | null | undefined | false>
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (attrs) {
-    for (const [k, v] of Object.entries(attrs)) {
-      if (v === undefined || v === null || v === false) continue;
-      if (k === 'className') node.className = String(v);
-      else if (k === 'value') (node as HTMLInputElement).value = String(v);
-      else if (k === 'checked') (node as HTMLInputElement).checked = Boolean(v);
-      else if (k === 'disabled') (node as HTMLButtonElement).disabled = Boolean(v);
-      else if (k.startsWith('on') && typeof v === 'function') {
-        node.addEventListener(k.slice(2).toLowerCase(), v as EventListener);
-      } else {
-        node.setAttribute(k, String(v === true ? '' : v));
-      }
-    }
-  }
-  for (const child of children) {
-    if (child === null || child === undefined || child === false) continue;
-    node.append(typeof child === 'string' ? document.createTextNode(child) : child);
-  }
-  return node;
-}
-
 function showToast(msg: string, ms = 2400) {
   state.toast = msg;
   if (toastTimer !== null) window.clearTimeout(toastTimer);
@@ -280,6 +252,7 @@ function computeProjectsSig(list: ProjectSummary[], activeId: string | null): st
 
 function computeCanvasSig(doc: CanvasDoc | null): string {
   if (!doc) return '';
+  if (Number.isInteger(doc.revision)) return `${doc.project_id}|${doc.revision}|${doc.review?.id ?? ''}|${JSON.stringify(doc.jobs ?? [])}`;
   return `${doc.project_id}|${doc.updated_at}|${doc.nodes.length}|${doc.edges.length}|`
     + doc.nodes.map((n) => `${n.id}:${n.status}:${n.approved ? 1 : 0}:${n.active_take}:${n.takes.length}:${Math.round(n.position?.x || 0)},${Math.round(n.position?.y || 0)}`).join(';');
 }
@@ -391,7 +364,7 @@ function buildNodeCard(node: CanvasNode, projectId: string): HTMLElement {
   const sourceText = take?.source || node.source || '';
   const head = el(
     'div',
-    { className: 'card-head', title: '拖动可移动卡片位置' },
+    { className: 'card-head' },
     el(
       'div',
       { className: 'card-title-wrap' },
@@ -400,53 +373,6 @@ function buildNodeCard(node: CanvasNode, projectId: string): HTMLElement {
     ),
     sourceText ? el('span', { className: 'badge' }, sourceText) : null,
   );
-
-  // Drag header to reposition node
-  head.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    e.stopPropagation();
-    isDragging = true;
-    const startClientX = e.clientX;
-    const startClientY = e.clientY;
-    const origX = node.position?.x ?? 60;
-    const origY = node.position?.y ?? 60;
-    let moved = false;
-    head.setPointerCapture(e.pointerId);
-
-    const onMove = (ev: PointerEvent) => {
-      const dx = (ev.clientX - startClientX) / state.zoom;
-      const dy = (ev.clientY - startClientY) / state.zoom;
-      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
-      const nx = Math.round(origX + dx);
-      const ny = Math.round(origY + dy);
-      node.position = { x: nx, y: ny };
-      card.style.left = `${nx}px`;
-      card.style.top = `${ny}px`;
-      const oldSvg = document.querySelector('#canvas-stage .edges-svg');
-      if (oldSvg) oldSvg.replaceWith(renderEdgesSvg());
-    };
-
-    const onUp = () => {
-      isDragging = false;
-      head.removeEventListener('pointermove', onMove);
-      head.removeEventListener('pointerup', onUp);
-      head.removeEventListener('pointercancel', onUp);
-      if (moved) {
-        void activeTransport.updateNode({
-          project: projectId,
-          id: node.id,
-          x: node.position.x,
-          y: node.position.y,
-        }).then(() => {
-          state.canvasSig = computeCanvasSig(state.canvas);
-        });
-      }
-    };
-
-    head.addEventListener('pointermove', onMove);
-    head.addEventListener('pointerup', onUp);
-    head.addEventListener('pointercancel', onUp);
-  });
 
   card.append(head);
 
@@ -457,8 +383,7 @@ function buildNodeCard(node: CanvasNode, projectId: string): HTMLElement {
         'div',
         {
           className: 'prompt-body',
-          title: '点击查看完整提示词',
-          onclick: () => openLightbox(node.id),
+          title: node.prompt,
         },
         node.prompt || '（暂无提示词）',
       ),
@@ -474,18 +399,30 @@ function buildNodeCard(node: CanvasNode, projectId: string): HTMLElement {
         playsinline: true,
       }) as HTMLVideoElement;
       video.addEventListener('pointerdown', (ev) => ev.stopPropagation());
-      video.addEventListener('dblclick', (ev) => {
-        ev.stopPropagation();
-        openTheater(node.id);
-      });
       box.append(video);
       enqueueVideoLoad(video, srcUrl);
+    } else if (node.kind === 'video' && take?.local_path && take.exists !== false && activeTransport.readMediaFallback) {
+      const button = el('button', { className: 'btn xs', onclick: async () => {
+        button.disabled = true;
+        button.textContent = '加载预览…';
+        const url = await activeTransport.readMediaFallback!(projectId, take.local_path!).catch(() => null);
+        if (!button.isConnected) return;
+        if (url) {
+          box.append(el('video', { controls: true, playsinline: true, autoplay: true, src: url }));
+          button.remove();
+        } else {
+          button.disabled = false;
+          button.textContent = '预览失败，重试';
+        }
+      } }, '加载本地预览');
+      box.append(button);
+    } else if (/\.(wav|mp3|m4a|aac)$/i.test(take?.local_path ?? '')) {
+      box.append(srcUrl ? el('audio', { controls: true, preload: 'none', src: srcUrl }) : el('span', null, '音频素材'));
     } else if (srcUrl || (node.kind !== 'video' && take?.local_path && take.exists !== false && activeTransport?.readMediaFallback)) {
       const img = el('img', {
         ...(srcUrl ? { src: srcUrl } : {}),
         alt: node.title || node.id,
         loading: 'lazy',
-        onclick: () => openLightbox(node.id),
       }) as HTMLImageElement;
       attachImgFallback(img, projectId, take);
       box.append(img);
@@ -499,335 +436,44 @@ function buildNodeCard(node: CanvasNode, projectId: string): HTMLElement {
     card.append(el('div', { className: 'card-err' }, node.error));
   }
 
-  // Footer (minimal read-only metadata + version pills + single approve toggle)
-  const left = el('div', { className: 'foot-left' });
-  if (node.status === 'generating' && srcUrl) {
-    left.append(el('span', { className: 'badge warn' }, '生成中'));
-  }
-  if (take?.duration) {
-    left.append(el('span', { className: 'badge' }, `${Number(take.duration).toFixed(1)}s`));
-  }
-  if (take?.resolution) {
-    left.append(el('span', { className: 'badge' }, take.resolution));
-  }
-  if (take?.cfr) {
-    left.append(el('span', { className: 'badge ok' }, 'CFR'));
-  }
-  if (node.kind === 'prompt' && node.model) {
-    left.append(el('span', { className: 'badge' }, node.model));
-  }
-  if (node.takes.length > 1) {
-    node.takes.forEach((_, idx) => {
-      left.append(
-        el(
-          'button',
-          {
-            type: 'button',
-            className: `ver-pill${idx === node.active_take ? ' active' : ''}`,
-            onclick: () => void switchTake(node, idx),
-          },
-          `v${idx + 1}`,
-        ),
-      );
-    });
-  }
-
-  const right = el('div', { className: 'foot-right' });
-  if (node.kind === 'video' && srcUrl) {
-    right.append(
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'ver-pill',
-          title: '影院全屏播放',
-          onclick: () => openTheater(node.id),
-        },
-        '全屏',
-      ),
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'ver-pill',
-          onclick: () => openLightbox(node.id),
-        },
-        '详情',
-      ),
-    );
-  }
-  if (node.kind !== 'prompt') {
-    right.append(
-      el(
-        'button',
-        {
-          type: 'button',
-          className: `approve-btn${node.approved ? ' on' : ''}`,
-          onclick: () => void toggleApprove(node),
-        },
-        node.approved ? '✓ 已采用' : '采用',
-      ),
-    );
-  }
-
-  card.append(el('div', { className: 'card-foot' }, left, right));
+  const meta = el('div', { className: 'card-foot' });
+  if (node.status === 'generating') meta.append(el('span', { className: 'badge warn' }, '生成中'));
+  const model = take?.model || node.model;
+  if (model) meta.append(el('span', { className: 'badge', title: model }, model));
+  if (take?.duration) meta.append(el('span', null, Number(take.duration).toFixed(1) + 's'));
+  if (take?.cost) meta.append(el('span', null, take.cost));
+  if (meta.childElementCount) card.append(meta);
   return card;
 }
 
-async function toggleApprove(node: CanvasNode) {
-  if (!state.activeProjectId) return;
-  const next = !node.approved;
-  node.approved = next;
-  renderAll();
-  const res = await activeTransport.updateNode({
-    project: state.activeProjectId,
-    id: node.id,
-    approved: next,
-  });
-  if (res.error) {
-    node.approved = !next;
-    showToast(`操作失败：${res.error}`);
-    renderAll();
-    return;
-  }
-  if (res.node && state.canvas) {
-    const idx = state.canvas.nodes.findIndex((n) => n.id === node.id);
-    if (idx >= 0) state.canvas.nodes[idx] = res.node;
-    state.canvasSig = computeCanvasSig(state.canvas);
-  }
-}
-
-async function switchTake(node: CanvasNode, takeIndex: number) {
-  if (!state.activeProjectId || takeIndex === node.active_take) return;
-  node.active_take = takeIndex;
-  renderAll();
-  const res = await activeTransport.updateNode({
-    project: state.activeProjectId,
-    id: node.id,
-    active_take: takeIndex,
-  });
-  if (res.error) {
-    showToast(`切换版本失败：${res.error}`);
-    return;
-  }
-  if (res.node && state.canvas) {
-    const idx = state.canvas.nodes.findIndex((n) => n.id === node.id);
-    if (idx >= 0) state.canvas.nodes[idx] = res.node;
-    state.canvasSig = computeCanvasSig(state.canvas);
-  }
-}
-
-function pauseCardVideo(nodeId: string): number {
-  const cards = document.querySelectorAll('.card');
-  for (const card of cards) {
-    if (card.getAttribute('data-node-id') !== nodeId) continue;
-    const v = card.querySelector('video') as HTMLVideoElement | null;
-    if (v) {
-      const t = Number.isFinite(v.currentTime) ? v.currentTime : 0;
-      v.pause();
-      return t;
-    }
-  }
-  return 0;
-}
-
-function openLightbox(nodeId: string) {
-  pauseCardVideo(nodeId);
-  state.lightboxNodeId = nodeId;
-  renderOverlayOnly();
-}
-
-function closeLightbox() {
-  state.lightboxNodeId = null;
-  renderOverlayOnly();
-}
-
-function openTheater(nodeId: string, startTime?: number) {
-  const cardTime = pauseCardVideo(nodeId);
-  state.theaterStartTime = typeof startTime === 'number' && Number.isFinite(startTime) && startTime > 0
-    ? startTime
-    : cardTime;
-  state.lightboxNodeId = null;
-  state.theaterNodeId = nodeId;
-  renderOverlayOnly();
-}
-
-function closeTheater() {
-  state.theaterNodeId = null;
-  state.theaterStartTime = 0;
-  renderOverlayOnly();
-}
-
-async function handleOpenExternal(projectId: string, localPath: string) {
-  if (!activeTransport.openMediaExternal) return;
-  const res = await activeTransport.openMediaExternal(projectId, localPath);
-  if (res.error || res.status === 'failed') {
-    showToast(`唤起播放器失败：${res.error || '未知错误'}`, 3200);
-    return;
-  }
-  showToast('已用系统播放器打开', 2000);
-}
-
-function buildTopbar(): HTMLElement {
-  const activeProj = state.projects.find((p) => p.id === state.activeProjectId);
-  const nodes = state.canvas?.nodes || [];
-  let assets = 0;
-  let shots = 0;
-  let dur = 0;
-  for (const n of nodes) {
-    if (n.kind === 'asset' || n.kind === 'image') assets += 1;
-    if (n.kind === 'video') {
-      shots += 1;
-      const t = activeTake(n);
-      if (t?.duration) dur += Number(t.duration);
-    }
-  }
-  const statParts: string[] = [];
-  if (activeProj) {
-    statParts.push(`${assets} 素材`);
-    statParts.push(`${shots} 镜头`);
-    if (dur > 0) statParts.push(`${dur.toFixed(1)}s`);
-  }
-
-  return el(
-    'header',
-    { className: 'topbar' },
-    el(
-      'div',
-      { className: 'topbar-left' },
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'btn ghost',
-          title: state.sidebarOpen ? '收起项目栏' : '展开项目栏',
-          onclick: () => {
-            state.sidebarOpen = !state.sidebarOpen;
-            renderAll();
-          },
-        },
-        '项目',
-      ),
-      el('span', { className: 'project-heading' }, activeProj?.title || '制片画布'),
-      statParts.length > 0 ? el('span', { className: 'stats' }, statParts.join(' · ')) : null,
-    ),
-    el(
-      'div',
-      { className: 'topbar-right' },
-      el('button', { type: 'button', className: 'btn ghost', onclick: () => fitViewport() }, '适应'),
-      el('button', { type: 'button', className: 'btn ghost', onclick: () => void refreshAll(true) }, '刷新'),
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'btn',
-          onclick: () => {
-            state.drawerOpen = true;
-            void loadProviders();
-            renderOverlayOnly();
-          },
-        },
-        'API 渠道',
-        el('span', { className: 'pill-count' }, String(state.providers.length)),
-      ),
-    ),
-  );
-}
-
-function buildSidebar(): HTMLElement {
-  const newInput = el('input', {
-    type: 'text',
-    className: 'input',
-    placeholder: '新项目名称，回车创建',
-    value: state.newProjTitle,
-    'aria-label': '新项目名称',
-  }) as HTMLInputElement;
-  newInput.addEventListener('input', () => {
-    state.newProjTitle = newInput.value;
-  });
-
-  const form = el(
-    'form',
-    {
-      className: 'new-proj-form',
-      onsubmit: (e: Event) => {
-        e.preventDefault();
-        void handleCreateProject(newInput.value.trim());
+function buildTopbar() {
+  const projects = el('select', { className: 'project-picker', 'aria-label': '切换项目',
+    disabled: !state.projects.length, onchange: () => void selectProject(projects.value) },
+    ...state.projects.map(p => el('option', { value: p.id }, p.title)));
+  if (!state.projects.length) projects.append(el('option', { value: '' }, '素材画布'));
+  projects.value = state.activeProjectId ?? '';
+  const summary = generationSummary(state.canvas);
+  return el('header', { className: 'topbar' }, projects,
+    el('button', { className: 'btn ghost progress-toggle', 'aria-expanded': String(state.progressOpen),
+      onclick: () => {
+        state.progressOpen = !state.progressOpen;
+        renderOverlayOnly();
       },
-    },
-    newInput,
-    el('button', { type: 'submit', className: 'btn primary' }, '新建'),
-  );
-
-  const list = el('div', { className: 'proj-list' });
-  if (state.projects.length === 0) {
-    list.append(el('div', { className: 'stats', style: 'padding:10px 8px;line-height:1.5' }, '暂无项目，输入片名点新建，或直接让 Agent 推送素材。'));
-  } else {
-    for (const proj of state.projects) {
-      const active = proj.id === state.activeProjectId;
-      const confirming = state.confirmDeleteProj === proj.id;
-      const delBtn = el(
-        'button',
-        {
-          type: 'button',
-          className: `btn xs ghost proj-del${confirming ? ' confirming' : ''}`,
-          title: confirming ? '再次点击移出列表（不删外部目录）' : '移除项目',
-          onclick: (e: Event) => {
-            e.stopPropagation();
-            if (confirming) {
-              void handleDeleteProject(proj.id);
-            } else {
-              state.confirmDeleteProj = proj.id;
-              renderAll();
-              window.setTimeout(() => {
-                if (state.confirmDeleteProj === proj.id) {
-                  state.confirmDeleteProj = null;
-                  renderAll();
-                }
-              }, 3500);
-            }
-          },
-        },
-        confirming ? '确认?' : '移除',
-      );
-      list.append(
-        el(
-          'div',
-          {
-            className: `proj-item${active ? ' active' : ''}`,
-            role: 'button',
-            tabindex: '0',
-            onclick: () => void selectProject(proj.id),
-            onkeydown: (e: KeyboardEvent) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                void selectProject(proj.id);
-              }
-            },
-          },
-          el(
-            'div',
-            { className: 'proj-meta' },
-            el('div', { className: 'proj-name', title: proj.title }, proj.title),
-            el('div', { className: 'proj-sub' }, `${proj.node_count} 节点 · ${proj.approved_count} 已采用`),
-          ),
-          delBtn,
-        ),
-      );
-    }
-  }
-
-  return el(
-    'aside',
-    { className: `sidebar${state.sidebarOpen ? '' : ' collapsed'}`, 'aria-label': '项目列表' },
-    el(
-      'div',
-      { className: 'sidebar-head' },
-      el('div', { className: 'sidebar-title-row' }, el('span', null, '项目列表'), el('span', null, `${state.projects.length}`)),
-      form,
-    ),
-    list,
-  );
+    }, '生成进度', summary.active ? el('span', { className: 'badge warn' }, String(summary.active)) : null),
+    el('button', { className: 'btn api-settings', onclick: async (event: Event) => {
+      const button = event.currentTarget as HTMLButtonElement;
+      button.disabled = true;
+      state.progressOpen = false;
+      state.drawerOpen = true;
+      try {
+        await loadProviders();
+      } catch {
+        showToast('未能读取最新渠道配置');
+      } finally {
+        button.disabled = false;
+        renderOverlayOnly();
+      }
+    } }, 'API 渠道'));
 }
 
 function buildViewport(): HTMLElement {
@@ -849,10 +495,10 @@ function buildViewport(): HTMLElement {
     const desc = isSwitchingProject
       ? '正在读取该项目的节点与素材...'
       : (state.bootError
-        ? `${state.bootError}（点击右上角「刷新」重试）`
+        ? `${state.bootError}（正在自动重试）`
         : (state.activeProjectId
-          ? '直接告诉 Agent 你想生成的角色图或镜头，结果会通过你配好的 API（或 MJ/Flow 网页）自动推到这张画布。'
-          : '在左侧输入片名新建项目，每个项目独立保存互不干扰。'));
+          ? '在对话里告诉 Agent 想做什么，参考素材和生成结果会在这里连起来。'
+          : '在对话里开始制作，项目和素材会自动显示在这里。'));
     vp.append(
       el(
         'div',
@@ -866,7 +512,7 @@ function buildViewport(): HTMLElement {
 
   // Pan on empty canvas drag
   vp.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || isDragging) return;
+    if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest('.card, .zoom-bar, .empty-card')) return;
     isPanning = true;
     vp.classList.add('panning');
@@ -920,6 +566,73 @@ function buildViewport(): HTMLElement {
   return vp;
 }
 
+function modelSettings(provider: ProviderItem) {
+  const models = provider.models ?? [];
+  const list = el('div', { className: 'model-list' });
+  for (const m of models) {
+    const prices = (m.offerings ?? []).map(o => {
+      const price = o.pricing;
+      const label = price?.summary || (price?.base != null ? price.base + ' ' + (price.currency || '') : '未报价');
+      return [o.route_name, price?.local ? '本地估价' : '', label].filter(Boolean).join(' · ');
+    });
+    list.append(el('div', null, m.id, el('small', null, prices.join(' / ') || '未报价')));
+  }
+  const section = el('details', { className: 'adv-box model-settings' },
+    el('summary', null, '模型与价格'), list);
+  if (provider.kind !== 'custom') {
+    if (!models.length) list.append(el('p', null, '同步目录后查看渠道报价。'));
+    return section;
+  }
+  const choices = el('datalist', { id: 'models-' + provider.id },
+    ...models.map(m => el('option', { value: m.id })));
+  const id = el('input', { className: 'input', placeholder: '模型 ID', 'aria-label': '模型 ID', required: true, list: choices.id });
+  const amount = el('input', { className: 'input', type: 'number', min: 0, step: 'any',
+    required: true, placeholder: '单价', 'aria-label': '单价' });
+  const currency = el('input', { className: 'input', required: true, value: 'CNY', 'aria-label': '币种或积分', placeholder: 'CNY / credits' });
+  const mode = el('select', { className: 'select', 'aria-label': '计价方式' },
+    el('option', { value: 'fixed_request' }, '按次'), el('option', { value: 'per_second' }, '按秒'));
+  const submit = el('button', { className: 'btn xs primary', type: 'submit' }, '保存估价');
+  const clear = el('button', { className: 'btn xs', type: 'button', hidden: true }, '移除估价');
+  id.oninput = () => {
+    const rate = models.find(m => m.id === id.value.trim())?.local_rate;
+    clear.hidden = !rate;
+    amount.value = rate ? String(rate.base) : '';
+    currency.value = rate?.currency || 'CNY';
+    mode.value = rate?.mode || 'fixed_request';
+  };
+  async function save(remove: boolean) {
+    submit.disabled = clear.disabled = true;
+    try {
+      const model_rate = { model: id.value.trim(), amount: Number(amount.value), currency: currency.value.trim(),
+        mode: mode.value, clear: remove };
+      const result = await activeTransport.saveProviders({ providers: [{ id: provider.id, model_rate }] });
+      if (result.error || !result.providers) throw new Error(result.error || '保存失败');
+      state.providers = result.providers;
+      const updated = result.providers.find(p => p.id === provider.id);
+      if (updated) {
+        const next = modelSettings(updated);
+        next.open = true;
+        const count = section.closest('.prov-card')?.querySelector('.model-count');
+        if (count) count.textContent = (updated.model_count || 0) + ' 模型';
+        section.replaceWith(next);
+      }
+      showToast(remove ? '已移除本地估价' : '已保存本地估价');
+    } catch (error) {
+      showToast(String(error));
+    } finally {
+      submit.disabled = clear.disabled = false;
+    }
+  }
+  clear.onclick = () => void save(true);
+  section.append(el('form', { className: 'adv-content', onsubmit: (event: Event) => {
+    event.preventDefault();
+    if (!submit.disabled) void save(false);
+  } }, el('small', null, '可录入自定义模型。渠道有报价时优先使用渠道报价。'),
+    id, choices, el('div', { className: 'grid-2' }, amount, currency), mode,
+    el('div', { className: 'tpl-row' }, submit, clear)));
+  return section;
+}
+
 function buildProviderDrawer(): DocumentFragment {
   const frag = document.createDocumentFragment();
   if (!state.drawerOpen) return frag;
@@ -959,7 +672,7 @@ function buildProviderDrawer(): DocumentFragment {
               { className: 'prov-title-line' },
               el('strong', null, p.name || p.id),
               p.has_api_key ? el('span', { className: 'badge ok' }, p.api_key_masked || '已配 Key') : el('span', { className: 'badge warn' }, '未填 Key'),
-              el('span', { className: 'badge' }, `${p.model_count || 0} 模型`),
+              el('span', { className: 'badge model-count' }, `${p.model_count || 0} 模型`),
             ),
             el(
               'button',
@@ -1006,6 +719,7 @@ function buildProviderDrawer(): DocumentFragment {
               ),
             ),
           ),
+          modelSettings(p),
         ),
       );
     }
@@ -1106,9 +820,12 @@ function buildProviderDrawer(): DocumentFragment {
   const modeSel = el('select', { className: 'select' }) as HTMLSelectElement;
   for (const [val, label] of [
     ['none', '关闭（默认，不上传本地原图）'],
-    ['custom', '自定义私有上传接口'],
+    ['custom_http', '自定义私有上传接口'],
   ]) {
     modeSel.append(el('option', { value: val }, label));
+  }
+  if (['litterbox', 'uguu'].includes(state.uploaderMode)) {
+    modeSel.append(el('option', { value: state.uploaderMode }, state.uploaderMode));
   }
   modeSel.value = state.uploaderMode || 'none';
   const epIn = el('input', { className: 'input', placeholder: 'https://your-upload.example/api', value: state.uploaderUrl || '' }) as HTMLInputElement;
@@ -1140,7 +857,7 @@ function buildProviderDrawer(): DocumentFragment {
     el(
       'div',
       { className: 'drawer-head' },
-      el('h2', null, 'API 渠道（仅你按需增删）'),
+      el('h2', null, 'API 渠道'),
       el('button', { type: 'button', className: 'btn xs ghost', onclick: () => { state.drawerOpen = false; renderOverlayOnly(); } }, '关闭'),
     ),
     body,
@@ -1149,204 +866,19 @@ function buildProviderDrawer(): DocumentFragment {
   return frag;
 }
 
-function buildLightbox(): HTMLElement | null {
-  if (!state.lightboxNodeId || !state.canvas || !state.activeProjectId) return null;
-  const node = state.canvas.nodes.find((n) => n.id === state.lightboxNodeId);
-  if (!node) return null;
-  const take = activeTake(node);
-  const srcUrl = mediaUrl(state.activeProjectId, take);
-
-  const media = el('div', { className: 'modal-media' });
-  let lightboxVideo: HTMLVideoElement | null = null;
-  if (node.kind === 'video' && srcUrl) {
-    lightboxVideo = el('video', { controls: true, autoplay: false, preload: 'metadata', playsinline: true, src: srcUrl }) as HTMLVideoElement;
-    media.append(lightboxVideo);
-  } else if (node.kind !== 'prompt' && (srcUrl || (take?.local_path && take.exists !== false && activeTransport?.readMediaFallback))) {
-    const img = el('img', { ...(srcUrl ? { src: srcUrl } : {}), alt: node.title || node.id }) as HTMLImageElement;
-    attachImgFallback(img, state.activeProjectId, take);
-    media.append(img);
-  }
-
-  const headActions = el('div', { className: 'modal-head-actions' });
-  if (node.kind === 'video' && srcUrl) {
-    headActions.append(
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'btn xs primary',
-          onclick: () => {
-            const t = lightboxVideo && Number.isFinite(lightboxVideo.currentTime) ? lightboxVideo.currentTime : 0;
-            lightboxVideo?.pause();
-            openTheater(node.id, t);
-          },
-        },
-        '影院全屏',
-      ),
-    );
-  }
-  if (take?.local_path && take.exists !== false && activeTransport.openMediaExternal) {
-    const pid = state.activeProjectId;
-    const lp = take.local_path;
-    headActions.append(
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'btn xs',
-          onclick: () => {
-            lightboxVideo?.pause();
-            void handleOpenExternal(pid, lp);
-          },
-        },
-        '系统播放器',
-      ),
-    );
-  }
-  headActions.append(el('button', { type: 'button', className: 'btn xs ghost', onclick: () => closeLightbox() }, '关闭'));
-
-  const meta = el('div', { className: 'meta-row' });
-  if (take?.source || node.source) meta.append(el('span', { className: 'badge' }, take?.source || node.source));
-  if (take?.model || node.model) meta.append(el('span', { className: 'badge' }, take?.model || node.model));
-  if (take?.resolution) meta.append(el('span', { className: 'badge' }, take.resolution));
-  if (take?.duration) meta.append(el('span', { className: 'badge' }, `${Number(take.duration).toFixed(1)}s`));
-  if (take?.cost) meta.append(el('span', { className: 'badge' }, take.cost));
-  if (take?.cfr) meta.append(el('span', { className: 'badge ok' }, 'CFR'));
-
-  const modal = el(
-    'div',
-    {
-      className: 'modal-backdrop',
-      onclick: (e: Event) => {
-        if (e.target === modal) closeLightbox();
-      },
-    },
-    el(
-      'div',
-      { className: 'modal-card', role: 'dialog', 'aria-label': node.title || node.id },
-      el(
-        'div',
-        { className: 'modal-head' },
-        el('strong', null, node.title || node.id),
-        headActions,
-      ),
-      media.childNodes.length > 0 ? media : null,
-      el(
-        'div',
-        { className: 'modal-info' },
-        meta,
-        (take?.prompt || node.prompt) ? el('pre', { className: 'modal-prompt' }, take?.prompt || node.prompt) : null,
-      ),
-    ),
-  );
-  return modal;
-}
-
-function buildTheater(): HTMLElement | null {
-  if (!state.theaterNodeId || !state.canvas || !state.activeProjectId) return null;
-  const node = state.canvas.nodes.find((n) => n.id === state.theaterNodeId);
-  if (!node || node.kind !== 'video') return null;
-  const take = activeTake(node);
-  const srcUrl = mediaUrl(state.activeProjectId, take);
-  if (!srcUrl) return null;
-
-  const video = el('video', {
-    controls: true,
-    autoplay: true,
-    playsinline: true,
-    src: srcUrl,
-  }) as HTMLVideoElement;
-  const resumeAt = state.theaterStartTime;
-  if (resumeAt > 0) {
-    video.addEventListener('loadedmetadata', () => {
-      try {
-        video.currentTime = Math.min(resumeAt, Math.max(0, (video.duration || resumeAt) - 0.1));
-      } catch {
-        // ignore seek before ready
-      }
-    }, { once: true });
-  }
-
-  const actions = el('div', { className: 'theater-actions' });
-  if (typeof document.fullscreenEnabled === 'boolean' && document.fullscreenEnabled) {
-    actions.append(
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'btn xs',
-          onclick: () => {
-            void video.requestFullscreen?.().catch(() => {
-              showToast('当前面板不支持原生全屏，可点「系统播放器」', 2800);
-            });
-          },
-        },
-        '原生全屏',
-      ),
-    );
-  }
-  if (take?.local_path && take.exists !== false && activeTransport.openMediaExternal) {
-    const pid = state.activeProjectId;
-    const lp = take.local_path;
-    actions.append(
-      el(
-        'button',
-        {
-          type: 'button',
-          className: 'btn xs',
-          onclick: () => {
-            video.pause();
-            void handleOpenExternal(pid, lp);
-          },
-        },
-        '系统播放器',
-      ),
-    );
-  }
-  actions.append(
-    el(
-      'button',
-      {
-        type: 'button',
-        className: 'btn xs primary',
-        onclick: () => closeTheater(),
-      },
-      '退出 (Esc)',
-    ),
-  );
-
-  const stage = el('div', { className: 'theater-stage' }, video);
-  const overlay = el(
-    'div',
-    {
-      className: 'theater-overlay',
-      role: 'dialog',
-      'aria-modal': 'true',
-      'aria-label': node.title || node.id,
-      onclick: (e: Event) => {
-        if (e.target === overlay || e.target === stage) closeTheater();
-      },
-    },
-    el(
-      'div',
-      { className: 'theater-bar' },
-      el('strong', { className: 'theater-title', title: node.title || node.id }, node.title || node.id),
-      actions,
-    ),
-    stage,
-  );
-  return overlay;
-}
-
 function renderOverlayOnly() {
   const host = document.getElementById('overlay-root');
   if (!host) return;
-  host.replaceChildren();
-  host.append(buildProviderDrawer());
-  const lb = buildLightbox();
-  if (lb) host.append(lb);
-  const theater = buildTheater();
-  if (theater) host.append(theater);
+  document.querySelector('.progress-toggle')?.setAttribute('aria-expanded', String(state.progressOpen));
+  if (state.progressOpen) {
+    const scroll = host.querySelector('.progress-body')?.scrollTop ?? 0;
+    host.replaceChildren(progressPanel(state.canvas, () => {
+      state.progressOpen = false;
+      renderOverlayOnly();
+    }));
+    const body = host.querySelector('.progress-body');
+    if (body) body.scrollTop = scroll;
+  } else host.replaceChildren(buildProviderDrawer());
 }
 
 function renderToastOnly() {
@@ -1360,85 +892,51 @@ function renderAll() {
   const app = document.getElementById('app');
   if (!app) return;
   resetVideoLoadQueue();
-  const focusedNew = document.activeElement?.getAttribute('aria-label') === '新项目名称';
   app.replaceChildren(
     el(
       'div',
       { className: 'shell' },
       buildTopbar(),
-      el('div', { className: 'workspace' }, buildSidebar(), buildViewport()),
+      state.projectsError ? el('div', { className: 'load-error', role: 'status' }, `项目列表读取失败：${state.projectsError}`) : null,
+      state.bootError ? el('div', { className: 'load-error', role: 'status' }, state.bootError) : null,
+      el('div', { className: 'workspace' }, buildViewport()),
     ),
     el('div', { id: 'overlay-root' }),
   );
   pumpVideoLoadQueue();
   renderOverlayOnly();
   renderToastOnly();
-  if (focusedNew) {
-    const inp = app.querySelector('input[aria-label="新项目名称"]') as HTMLInputElement | null;
-    inp?.focus();
-  }
   if (needsAutoFit && state.canvas && state.canvas.nodes.length > 0) {
     needsAutoFit = false;
     requestAnimationFrame(() => fitViewport());
   }
 }
 
-async function handleCreateProject(title: string) {
-  if (!title) return;
-  const res = await activeTransport.createProject(title);
-  if (res.error || !res.project) {
-    showToast(`创建失败：${res.error || '未知错误'}`);
-    return;
-  }
+function resetProject(projectId: string | null) {
+  state.progressOpen = false;
   switchSeq += 1;
   isSwitchingProject = false;
-  state.newProjTitle = '';
-  state.activeProjectId = res.project.id;
-  state.canvas = res.canvas || null;
-  needsAutoFit = true;
-  await loadProjects();
-  state.canvasSig = computeCanvasSig(state.canvas);
-  showToast(`已创建项目「${res.project.title}」`);
-  renderAll();
-}
-
-async function handleDeleteProject(projectId: string) {
-  state.confirmDeleteProj = null;
-  const res = await activeTransport.deleteProject(projectId);
-  if (res.error) {
-    showToast(`移除失败：${res.error}`);
-    return;
-  }
-  switchSeq += 1;
-  isSwitchingProject = false;
-  if (state.activeProjectId === projectId) {
-    state.activeProjectId = res.active_project_id || null;
-    state.canvas = null;
-    needsAutoFit = true;
-  }
-  await refreshAll(true);
-  showToast('已从列表移除');
-}
-
-async function selectProject(projectId: string) {
-  if (state.activeProjectId === projectId && state.canvas?.project_id === projectId && !isSwitchingProject) return;
-  const mySwitch = ++switchSeq;
+  isPanning = false;
   pauseAllStageVideos();
-  isSwitchingProject = true;
   state.activeProjectId = projectId;
   state.canvas = null;
   state.canvasSig = '';
   state.projectsSig = computeProjectsSig(state.projects, projectId);
   state.bootError = '';
-  state.confirmDeleteProj = null;
-  state.lightboxNodeId = null;
-  state.theaterNodeId = null;
   needsAutoFit = true;
+}
+
+async function selectProject(projectId: string) {
+  if (state.activeProjectId === projectId && state.canvas?.project_id === projectId && !isSwitchingProject) return;
+  userSelectedProject = true;
+  resetProject(projectId);
+  const mySwitch = switchSeq;
+  isSwitchingProject = true;
   saveBootCache();
   renderAll();
   try {
-    const ok = await loadCanvas(projectId, true);
-    if (!ok && mySwitch === switchSeq && state.activeProjectId === projectId && state.bootError) {
+    await loadCanvas(projectId, true);
+    if (mySwitch === switchSeq && state.activeProjectId === projectId && state.bootError) {
       showToast(`切换项目失败：${state.bootError}`, 3200);
     }
   } finally {
@@ -1450,20 +948,25 @@ async function selectProject(projectId: string) {
 }
 
 async function loadProjects(): Promise<boolean> {
-  const res = await activeTransport.getProjects();
-  if (res.aborted) return false;
+  const seq = ++projectsLoadSeq;
+  const epoch = switchSeq;
+  const res = await activeTransport.getProjects().catch((error): ProjectsListResponse => ({ error: String(error) }));
+  if (res.aborted || seq !== projectsLoadSeq || epoch !== switchSeq || state.drawerOpen) return false;
   if (res.error || !Array.isArray(res.projects)) {
     const msg = res.error || '项目列表响应异常';
-    const changed = state.bootError !== msg;
-    state.bootError = msg;
+    const changed = state.projectsError !== msg;
+    state.projectsError = msg;
     return changed;
   }
-  state.bootError = '';
-  const nextActive = state.activeProjectId && res.projects.some((p) => p.id === state.activeProjectId)
+  const previousError = state.projectsError;
+  state.projectsError = '';
+  const nextActive = !userSelectedProject && res.active_project_id
+    ? res.active_project_id : state.activeProjectId && res.projects.some((p) => p.id === state.activeProjectId)
     ? state.activeProjectId
     : (res.active_project_id || res.projects[0]?.id || null);
   const sig = computeProjectsSig(res.projects, nextActive);
-  const changed = sig !== state.projectsSig;
+  const changed = Boolean(previousError) || sig !== state.projectsSig;
+  if (nextActive !== state.activeProjectId) resetProject(nextActive);
   state.projects = res.projects;
   state.activeProjectId = nextActive;
   state.projectsSig = sig;
@@ -1472,18 +975,21 @@ async function loadProjects(): Promise<boolean> {
 
 async function loadCanvas(projectId: string, force = false): Promise<boolean> {
   const seq = ++canvasLoadSeq;
-  const res = await activeTransport.getCanvas(projectId);
+  const epoch = switchSeq;
+  const res = await activeTransport.getCanvas(projectId).catch((error) => ({ error: String(error), canvas: undefined, aborted: false }));
   if (res.aborted) return false;
-  if (seq !== canvasLoadSeq || projectId !== state.activeProjectId) return false;
-  if (res.error || !res.canvas) {
-    if (force) {
-      state.bootError = res.error || '画布加载失败';
-    }
-    return false;
+  if (seq !== canvasLoadSeq || !stillHere(projectId, epoch) || state.drawerOpen) return false;
+  if (res.error || res.canvas?.project_id !== projectId) {
+    const msg = res.error || '画布加载失败';
+    const changed = state.bootError !== msg;
+    state.bootError = msg;
+    return changed;
   }
+  const previousError = state.bootError;
   state.bootError = '';
+  if (state.canvas && res.canvas.revision < state.canvas.revision) return Boolean(previousError);
   const sig = computeCanvasSig(res.canvas);
-  if (!force && sig === state.canvasSig) return false;
+  if (!force && sig === state.canvasSig) return Boolean(previousError);
   state.canvas = res.canvas;
   state.canvasSig = sig;
   return true;
@@ -1591,6 +1097,10 @@ async function handleTestProvider(id: string) {
 }
 
 async function handleSaveUploader(mode: string, url: string) {
+  if (mode === 'custom_http' && !/^https?:\/\//i.test(url)) {
+    showToast('请填写上传接口地址');
+    return;
+  }
   const res = await activeTransport.saveProviders({
     uploader: { mode, url },
   });
@@ -1604,51 +1114,29 @@ async function handleSaveUploader(mode: string, url: string) {
 }
 
 async function refreshAll(force = false) {
-  const mySwitch = force ? ++switchSeq : switchSeq;
-  try {
-    const projChanged = await loadProjects();
-    let canvasChanged = false;
-    if (state.activeProjectId) {
-      canvasChanged = await loadCanvas(state.activeProjectId, force);
-    }
-    if (force || !state.providers.length) {
-      await loadProviders();
-    }
-    if (!force && (projChanged || canvasChanged)) {
-      renderAll();
-    }
-  } finally {
-    if (force && mySwitch === switchSeq) {
-      isSwitchingProject = false;
-      renderAll();
-    }
-  }
+  if (state.drawerOpen) return;
+  const projChanged = await loadProjects();
+  if (isSwitchingProject || state.drawerOpen) return;
+  const epoch = switchSeq;
+  const canvasChanged = state.activeProjectId ? await loadCanvas(state.activeProjectId, force) : false;
+  if (epoch === switchSeq && !state.drawerOpen && (force || projChanged || canvasChanged)) renderAll();
 }
 
 function schedulePoll() {
   if (pollTimer !== null) window.clearTimeout(pollTimer);
   pollTimer = window.setTimeout(async () => {
-    if (!isDragging && !isPanning && !isSwitchingProject && !state.drawerOpen && !state.lightboxNodeId && !state.theaterNodeId && !document.hidden) {
-      const projChanged = await loadProjects();
-      if (!isDragging && !isPanning && !isSwitchingProject && !state.drawerOpen && !state.lightboxNodeId && !state.theaterNodeId && !document.hidden) {
-        const canvasChanged = state.activeProjectId ? await loadCanvas(state.activeProjectId, false) : false;
-        if (!isSwitchingProject && (projChanged || canvasChanged)) {
-          renderAll();
-        }
-      }
+    try {
+      if (!isPanning && !isSwitchingProject && !document.hidden) await refreshAll();
+    } finally {
+      schedulePoll();
     }
-    schedulePoll();
   }, 2500);
 }
 
-window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    if (state.theaterNodeId) closeTheater();
-    else if (state.lightboxNodeId) closeLightbox();
-    else if (state.drawerOpen) {
-      state.drawerOpen = false;
-      renderOverlayOnly();
-    }
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && (state.drawerOpen || state.progressOpen)) {
+    state.drawerOpen = state.progressOpen = false;
+    renderOverlayOnly();
   }
 });
 
@@ -1718,9 +1206,9 @@ export function mountCanvasApp(transport: CanvasTransport) {
     if (!boot) return false;
     let applied = false;
     if (boot.projects && Array.isArray(boot.projects.projects)) {
-      const nextActive = boot.projects.active_project_id || boot.projects.projects[0]?.id || null;
+      const nextActive = userSelectedProject ? state.activeProjectId : boot.projects.active_project_id || boot.projects.projects[0]?.id || null;
       state.projects = boot.projects.projects;
-      state.activeProjectId = nextActive;
+      if (nextActive !== state.activeProjectId) resetProject(nextActive);
       state.projectsSig = computeProjectsSig(state.projects, nextActive);
       applied = true;
     }
@@ -1733,7 +1221,7 @@ export function mountCanvasApp(transport: CanvasTransport) {
       state.uploaderUrl = boot.providers.uploader?.url || '';
       applied = true;
     }
-    if (boot.active_canvas?.canvas) {
+    if (!userSelectedProject && !state.canvas && boot.active_canvas?.canvas?.project_id === state.activeProjectId) {
       state.canvas = boot.active_canvas.canvas;
       state.canvasSig = computeCanvasSig(state.canvas);
       needsAutoFit = true;
@@ -1751,6 +1239,12 @@ export function mountCanvasApp(transport: CanvasTransport) {
   };
 
   transport.onExternalUpdate?.(() => {
+    if (state.drawerOpen) return;
+    if (receivedBootData || userSelectedProject) {
+      void refreshAll();
+      ensurePoll();
+      return;
+    }
     applyInitial();
     if (state.activeProjectId && !state.canvas) {
       void loadCanvas(state.activeProjectId, true).then(() => {

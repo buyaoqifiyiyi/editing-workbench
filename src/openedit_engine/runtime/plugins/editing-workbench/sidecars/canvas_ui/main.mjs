@@ -240,7 +240,8 @@ function resolveAuthorizedMedia(projectId, requestedPath) {
   const resolved = path.resolve(requestedPath);
   if (!existsSync(resolved)) return { error: 'Media file not found', status: 404 };
 
-  let authorized = isInsideDir(resolved, projDir);
+  let authorized = isInsideDir(resolved, projDir)
+    || Boolean(rec.review?.local_path && path.resolve(rec.review.local_path) === resolved);
   if (!authorized) {
     const canvasPath = path.join(projDir, 'canvas.json');
     if (existsSync(canvasPath)) {
@@ -528,6 +529,13 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === 'POST' && pathname === '/api/canvas/production') {
+    const body = await readJsonBody(req);
+    const data = await runOpenEdit(['canvas', 'panel'], { stdinJson: body, timeoutMs: 7200000 });
+    sendJson(res, data.error ? 400 : 200, data);
+    return;
+  }
+
   if (req.method === 'POST' && pathname === '/api/canvas/node') {
     let body;
     try {
@@ -545,6 +553,10 @@ const server = http.createServer(async (req, res) => {
     const args = ['canvas', 'update-node', '--project', project, '--id', id];
     if (typeof body.approved === 'boolean') args.push('--approved', body.approved ? 'true' : 'false');
     if (Number.isInteger(body.active_take)) args.push('--active-take', String(body.active_take));
+    if (Number.isInteger(body.expected_revision)) args.push('--expected-revision', String(body.expected_revision));
+    if (typeof body.locked === 'boolean') args.push('--locked', String(body.locked));
+    if (typeof body.comment === 'string') args.push(`--comment=${body.comment}`);
+    if (typeof body.time_sec === 'number' && Number.isFinite(body.time_sec)) args.push('--time-sec', String(body.time_sec));
     if (typeof body.x === 'number' && Number.isFinite(body.x)) args.push('--x', String(body.x));
     if (typeof body.y === 'number' && Number.isFinite(body.y)) args.push('--y', String(body.y));
     const data = await runOpenEdit(args);

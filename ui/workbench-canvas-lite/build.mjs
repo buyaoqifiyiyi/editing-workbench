@@ -55,4 +55,5 @@ const [sidecarBytes, mcpBytes] = await Promise.all([
   buildTarget('src/entry-mcp.ts', outMcpHtml, { includePreload: false }),
 ]);
 
+await fs.copyFile(path.join(__dirname, 'src/sidecar.mjs'), path.join(path.dirname(outSidecarHtml), 'main.mjs'));
 console.log(`Built ${outSidecarHtml} (${sidecarBytes} bytes) & ${outMcpHtml} (${mcpBytes} bytes)`);

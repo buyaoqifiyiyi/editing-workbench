@@ -1,0 +1,12 @@
+{
+  "name": "openedit-local",
+  "interface": {"displayName": "OpenEdit"},
+  "plugins": [
+    {
+      "name": "openedit-panels",
+      "source": {"source": "local", "path": "./openedit-panels"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+      "category": "Productivity"
+    }
+  ]
+}
