@@ -267,17 +267,17 @@ class ExtensionsTests(unittest.TestCase):
     def test_pinned_addon_versions_and_repo_anchored_workbench_update(self):
         registry = extensions.load_registry()
         by_id = {item['id']: item for item in registry['extensions']}
-        self.assertEqual(by_id['gflow'].get('pinned_version'), '0.119.0')
+        self.assertEqual(by_id['gflow'].get('pinned_version'), '0.122.0')
         self.assertEqual(by_id['colab'].get('pinned_version'), '0.8.1')
 
         with patch('shutil.which', return_value='uv'), patch('subprocess.run') as mock_run:
             mock_run.return_value.returncode = 0
             mock_run.return_value.stdout = ''
             mock_run.return_value.stderr = ''
-            res = extensions._run_uv_tool_install('gflow-cli', {}, pinned_version='0.119.0')
+            res = extensions._run_uv_tool_install('gflow-cli', {}, pinned_version='0.122.0')
         self.assertTrue(res['installed'])
         cmd = mock_run.call_args.args[0]
-        self.assertEqual(cmd, ['uv', 'tool', 'install', '--force', 'gflow-cli==0.119.0'])
+        self.assertEqual(cmd, ['uv', 'tool', 'install', '--force', 'gflow-cli==0.122.0'])
 
         with tempfile.TemporaryDirectory(prefix='openedit-ext-upd-') as tmp:
             root = Path(tmp)

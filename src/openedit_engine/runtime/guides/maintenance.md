@@ -79,7 +79,7 @@ FC/EC 新版本进入 `upstream-upgrade` 的候选验证时，完整 `contract-c
 ### 工作台发布
 
 1. 开发者在维护环境收集 FilmCraft 和 EffectCraft 变更，根据受影响的工作台能力适配并验证。保留逐版台账、组合回执和仍待专项验证的项目。
-2. 发版前，在 `bootstrap_tools.py` 的核心组件清单固定两个后端的版本及各架构便携包的 SHA-256。同步修改 `pyproject.toml`、`openedit_engine.__version__` 和更新日志。在对应源码提交上创建 `vX.Y.Z` 正式 Release。发布说明写清用户可见变化、验证平台和已知限制。GitHub 自动生成的标签源码包对应这次发布。
+2. 发版前，在 `bootstrap_tools.py` 的核心组件清单固定两个后端的版本及各架构便携包的 SHA-256，并对照组件验收台账核对本轮实际升级且通过验收的上游依赖版本，同步 `bootstrap_tools.py`、`extensions_registry.json` 的固定版本及相关测试、文档与更新日志（区分历史、暂缓及云端未冒烟项；严禁提交本机安装目录、模型权重、凭据或回退包）。同步修改 `pyproject.toml`、`openedit_engine.__version__` 和更新日志。在对应源码提交上创建 `vX.Y.Z` 正式 Release。发布说明写清用户可见变化、验证平台和已知限制。GitHub 自动生成的标签源码包对应这次发布。
 3. 用户通过工作台仓库的 Releases 接收更新，也可在仓库 Watch 设置中只订阅 Releases。Agent 连接时自动查询该仓库的最新正式版，使用 `describe_operations` 查看版本及发布链接。后端的上游扫描、候选验证与切换由开发者按需运行。
 
 ### 学习新知识与经验复盘的「代码 + 知识库」双向并行规则（三层消化门禁）

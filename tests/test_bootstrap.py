@@ -576,6 +576,76 @@ class CraftReleaseInstallTests(unittest.TestCase):
         self.assertIn('MB/s', out)
         self.assertIn('%', out)
 
+    def test_pinned_hyperframes_and_blender_skills_installers(self):
+        hf_entry = bootstrap_tools.CATALOG_BY_ID['hyperframes']
+        self.assertEqual(hf_entry['packages'], ('hyperframes@0.10.67', 'gsap@3.15.1'))
+
+        bs_entry = bootstrap_tools.CATALOG_BY_ID['blender_skills']
+        self.assertEqual(bs_entry.get('git_tag'), 'v2.1.2')
+        self.assertEqual(bs_entry.get('pinned_revision'), '04fbfe6f4e93a9c9df623144e4ba64e43645a58b')
+
+        with tempfile.TemporaryDirectory(prefix='openedit-pin-inst-') as tmp:
+            tools = Path(tmp) / 'tools'
+            tools.mkdir(parents=True)
+
+            with patch('shutil.which', return_value='npm'), patch('subprocess.run') as mock_npm:
+                res = bootstrap_tools._install_npm_hyperframes(hf_entry, tools)
+            self.assertEqual(res['action'], 'installed')
+            npm_cmd = mock_npm.call_args.args[0]
+            self.assertIn('--save-exact', npm_cmd)
+            self.assertEqual(npm_cmd[-2:], ['hyperframes@0.10.67', 'gsap@3.15.1'])
+
+            # Pinned git clone verifies exact SHA before replacing an existing dir
+            existing = tools / 'blender-skills'
+            existing.mkdir(parents=True)
+            (existing / 'keep.txt').write_text('old-baseline', encoding='utf-8')
+
+            def _fake_git_bad(cmd, **_kwargs):
+                if 'clone' in cmd:
+                    stage = Path(cmd[-1])
+                    stage.mkdir(parents=True, exist_ok=True)
+                    (stage / 'README.md').write_text('new', encoding='utf-8')
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+                if 'rev-parse' in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, 'deadbeef' * 5 + '\n', '')
+                raise AssertionError(cmd)
+
+            with patch('shutil.which', return_value='git'), \
+                    patch('subprocess.run', side_effect=_fake_git_bad):
+                with self.assertRaisesRegex(RuntimeError, 'Git revision mismatch'):
+                    bootstrap_tools._install_git_clone(bs_entry, tools)
+            self.assertEqual((existing / 'keep.txt').read_text(encoding='utf-8'), 'old-baseline')
+
+            clone_cmds = []
+
+            def _fake_git_ok(cmd, **_kwargs):
+                clone_cmds.append(list(cmd))
+                if 'clone' in cmd:
+                    stage = Path(cmd[-1])
+                    stage.mkdir(parents=True, exist_ok=True)
+                    (stage / 'README.md').write_text('v2.1.2', encoding='utf-8')
+                    return subprocess.CompletedProcess(cmd, 0, '', '')
+                if 'rev-parse' in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, bs_entry['pinned_revision'] + '\n', '')
+                raise AssertionError(cmd)
+
+            with patch('shutil.which', return_value='git'), \
+                    patch('subprocess.run', side_effect=_fake_git_ok):
+                ok_res = bootstrap_tools._install_git_clone(bs_entry, tools)
+            self.assertEqual(ok_res['action'], 'installed')
+            self.assertEqual((existing / 'README.md').read_text(encoding='utf-8'), 'v2.1.2')
+            self.assertFalse((existing / 'keep.txt').exists())
+            self.assertIn('--branch', clone_cmds[0])
+            self.assertIn('v2.1.2', clone_cmds[0])
+
+            # Unpinned git_clone entries keep default branch clone behavior
+            unpinned = bootstrap_tools.CATALOG_BY_ID['matanyone2_vendor']
+            with patch('shutil.which', return_value='git'), patch('subprocess.run') as mock_unpinned:
+                bootstrap_tools._install_git_clone(unpinned, tools)
+            unpinned_cmd = mock_unpinned.call_args.args[0]
+            self.assertNotIn('--branch', unpinned_cmd)
+            self.assertEqual(unpinned_cmd[:4], ['git', 'clone', '--depth', '1'])
+
 
 if __name__ == '__main__':
     unittest.main()

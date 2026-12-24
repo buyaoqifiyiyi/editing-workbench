@@ -47,4 +47,4 @@
 | 上游仓库 | 协议 | 吸收组件与本地演化 |
 |---|---|---|
 | [`gnipbao/video-to-mannequin`](https://github.com/gnipbao/video-to-mannequin) | MIT | 吸收两阶段白模/红白模规范、`ceil` 时长规则、防审核着装与睁眼对比写法、FFmpeg 无损合轨思路；新增 PySceneDetect/FFmpeg 自动拆镜、`<1.5s` 短镜 `i2v` 分流、`blank_joint` 无性别无五官默认档及 `prompt_guard` 去粉红大象污染 |
-| [`alchaincyf/seedance-skill`](https://github.com/alchaincyf/seedance-skill) | MIT | 吸收 `scene.json` 唯一真源、11 种纯数学相机 `solver`、`probe` 渲染前体检、`make_prompt` 实测几何编译、`photo_grid`（补齐 Windows 中文路径兼容）、`f0` 幂等修复；渲染器重写为 **0 外链 100% 离线 WebGL1 + 平面接触阴影 + `preserveDrawingBuffer: true`**，无缝对接 HyperFrames `0.10.46` |
+| [`alchaincyf/seedance-skill`](https://github.com/alchaincyf/seedance-skill) | MIT | 吸收 `scene.json` 唯一真源、11 种纯数学相机 `solver`、`probe` 渲染前体检、`make_prompt` 实测几何编译、`photo_grid`（补齐 Windows 中文路径兼容）、`f0` 幂等修复；渲染器重写为 **0 外链 100% 离线 WebGL1 + 平面接触阴影 + `preserveDrawingBuffer: true`**，无缝对接 HyperFrames `0.10.67` |

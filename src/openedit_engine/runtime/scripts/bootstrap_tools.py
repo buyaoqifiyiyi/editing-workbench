@@ -365,7 +365,7 @@ CATALOG = (
         'id': 'hyperframes',
         'tier': 'full',
         'kind': 'npm_hyperframes',
-        'packages': ('hyperframes@0.10.46', 'gsap@3.15.1'),
+        'packages': ('hyperframes@0.10.67', 'gsap@3.15.1'),
         'license': 'Apache-2.0',
         'size_mb': 112,
         'display_name': 'HyperFrames 动态排版',
@@ -381,6 +381,8 @@ CATALOG = (
         'tier': 'full',
         'kind': 'git_clone',
         'repo_url': 'https://github.com/EL4CTEO/blender-skills.git',
+        'git_tag': 'v2.1.2',
+        'pinned_revision': '04fbfe6f4e93a9c9df623144e4ba64e43645a58b',
         'target_dir': 'blender-skills',
         'license': 'MIT',
         'size_mb': 5,
@@ -1178,8 +1180,15 @@ def _install_npm_hyperframes(entry, tools_dir):
     pkg_json = hf_dir / 'package.json'
     if not pkg_json.is_file():
         pkg_json.write_text(json.dumps({'name': 'hyperframes', 'version': '1.0.0', 'private': True}, indent=2), encoding='utf-8')
-    subprocess.run([npm, 'install', '--prefix', str(hf_dir), *entry['packages']], check=True)
+    subprocess.run([npm, 'install', '--prefix', str(hf_dir), '--save-exact', *entry['packages']], check=True)
     return {'action': 'installed', 'path': str(hf_dir)}
+
+
+def _rmtree_force(path):
+    def _handle_err(func, p, _exc):
+        os.chmod(p, 0o700)
+        func(p)
+    shutil.rmtree(path, onexc=_handle_err)
 
 
 def _install_git_clone(entry, tools_dir):
@@ -1188,9 +1197,46 @@ def _install_git_clone(entry, tools_dir):
         raise RuntimeError('git not found in PATH; install Git and re-run')
     dest = (tools_dir / entry['target_dir']).resolve()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        shutil.rmtree(dest)
-    subprocess.run([git, 'clone', '--depth', '1', entry['repo_url'], str(dest)], check=True)
+    git_tag = entry.get('git_tag')
+    expected_rev = entry.get('pinned_revision')
+    if not git_tag and not expected_rev:
+        if dest.exists():
+            _rmtree_force(dest)
+        subprocess.run([git, 'clone', '--depth', '1', entry['repo_url'], str(dest)], check=True)
+        return {'action': 'installed', 'path': str(dest)}
+
+    stage_root = Path(tempfile.mkdtemp(prefix=f'.{dest.name}-stage-', dir=str(dest.parent)))
+    backup = None
+    try:
+        stage = stage_root / dest.name
+        clone_cmd = [git, 'clone', '--depth', '1']
+        if git_tag:
+            clone_cmd.extend(['--branch', git_tag])
+        clone_cmd.extend([entry['repo_url'], str(stage)])
+        subprocess.run(clone_cmd, check=True)
+        if expected_rev:
+            actual_rev = subprocess.run(
+                [git, '-C', str(stage), 'rev-parse', 'HEAD'],
+                capture_output=True, text=True, check=True,
+            ).stdout.strip()
+            if actual_rev != expected_rev:
+                raise RuntimeError(
+                    f"Git revision mismatch for {entry['id']}: expected {expected_rev}, got {actual_rev}"
+                )
+        if dest.exists():
+            backup = dest.with_name(f'.{dest.name}.bak.{uuid4().hex[:8]}')
+            dest.rename(backup)
+        try:
+            stage.rename(dest)
+        except Exception:
+            if backup is not None and backup.exists() and not dest.exists():
+                backup.rename(dest)
+            raise
+        if backup is not None and backup.exists():
+            _rmtree_force(backup)
+    finally:
+        if stage_root.exists():
+            _rmtree_force(stage_root)
     return {'action': 'installed', 'path': str(dest)}
 
 

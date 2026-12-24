@@ -1,6 +1,6 @@
 {
   "name": "openedit-panels",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "在 Codex 侧栏打开本机 OpenEdit 视频工作台和制片画布。",
   "mcpServers": "./.mcp.json",
   "requires_local_executor": true,
