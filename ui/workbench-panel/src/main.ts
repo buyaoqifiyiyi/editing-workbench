@@ -41,6 +41,36 @@ let cancellingJob = false;
 let lastDoneMarkers = 0;
 let pollTimer: number | null = null;
 let authWatchTimer: number | null = null;
+let compUpdateTimer: number | null = null;
+let compUpdateWatchStarted = 0;
+
+function stopComponentUpdateWatch() {
+  if (compUpdateTimer !== null) {
+    window.clearTimeout(compUpdateTimer);
+    compUpdateTimer = null;
+  }
+}
+
+function syncComponentUpdateWatch() {
+  const rec = state?.core?.component_update || updateFeedback?.componentUpdate;
+  if (!rec || rec.status !== 'running') {
+    compUpdateWatchStarted = 0;
+    stopComponentUpdateWatch();
+    return;
+  }
+  if (!compUpdateWatchStarted) {
+    compUpdateWatchStarted = Date.now();
+  }
+  if (Date.now() - compUpdateWatchStarted > 120000) {
+    stopComponentUpdateWatch();
+    return;
+  }
+  if (compUpdateTimer !== null) return;
+  compUpdateTimer = window.setTimeout(() => {
+    compUpdateTimer = null;
+    void refreshState({ force: true }).finally(() => syncComponentUpdateWatch());
+  }, 2500);
+}
 
 function syncInitialTab() {
   if (!userPickedTab && state && !state.core?.ready) {
@@ -772,6 +802,7 @@ async function runWorkbenchUpdate(itemId: string) {
       updateFeedback = parseWorkbenchUpdateLog(finalLog, finalState);
     }
     await refreshState({ force: true });
+    syncComponentUpdateWatch();
   } catch (err) {
     updateFeedback = {
       phase: 'failed',
@@ -882,10 +913,20 @@ app.ontoolresult = (result) => {
     saveCachedState(state);
     syncInitialTab();
     syncActiveJobFromState(state);
+    syncComponentUpdateWatch();
     notice = '';
   }
   draw();
 };
+
+window.addEventListener('pagehide', () => {
+  stopPoll();
+  stopComponentUpdateWatch();
+});
+window.addEventListener('beforeunload', () => {
+  stopPoll();
+  stopComponentUpdateWatch();
+});
 
 app.onhostcontextchanged = (ctx) => {
   applyContextTheme(ctx);

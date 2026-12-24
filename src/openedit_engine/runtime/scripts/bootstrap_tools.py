@@ -49,8 +49,11 @@ _ALLIN1_FOLDS = (
 )
 
 
-def _hf_file(repo, remote_path, local_rel, *, sha256=None):
-    return {'kind': 'hf', 'repo': repo, 'remote': remote_path, 'local': local_rel, 'sha256': sha256}
+def _hf_file(repo, remote_path, local_rel, *, sha256=None, size_bytes=None):
+    spec = {'kind': 'hf', 'repo': repo, 'remote': remote_path, 'local': local_rel, 'sha256': sha256}
+    if size_bytes is not None:
+        spec['size_bytes'] = int(size_bytes)
+    return spec
 
 
 def _url_file(url, local_rel, *, sha256=None):
@@ -135,7 +138,15 @@ CATALOG = (
         'id': 'demucs',
         'tier': 'ai',
         'kind': 'files',
-        'files': (_hf_file('StemSplitio/htdemucs-onnx', 'htdemucs_fp16weights.onnx', 'models/demucs/htdemucs_fp16weights.onnx'),),
+        'files': (
+            _hf_file(
+                'StemSplitio/htdemucs-onnx',
+                'htdemucs_fp16weights.onnx',
+                'models/demucs/htdemucs_fp16weights.onnx',
+                sha256='d05c269d0178d2a72ad484b10b11dd370193fc923201c3b27a99f848745db70a',
+                size_bytes=165612636,
+            ),
+        ),
         'license': 'MIT',
         'size_mb': 158,
         'display_name': 'Demucs 人声分轨',
@@ -152,7 +163,13 @@ CATALOG = (
         'kind': 'files',
         'files': (
             _hf_file('deepdml/faster-whisper-large-v3-turbo-ct2', 'config.json', 'models/faster-whisper-large-v3-turbo/config.json'),
-            _hf_file('deepdml/faster-whisper-large-v3-turbo-ct2', 'model.bin', 'models/faster-whisper-large-v3-turbo/model.bin'),
+            _hf_file(
+                'deepdml/faster-whisper-large-v3-turbo-ct2',
+                'model.bin',
+                'models/faster-whisper-large-v3-turbo/model.bin',
+                sha256='e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da',
+                size_bytes=1617884929,
+            ),
             _hf_file('deepdml/faster-whisper-large-v3-turbo-ct2', 'preprocessor_config.json', 'models/faster-whisper-large-v3-turbo/preprocessor_config.json'),
             _hf_file('deepdml/faster-whisper-large-v3-turbo-ct2', 'tokenizer.json', 'models/faster-whisper-large-v3-turbo/tokenizer.json'),
             _hf_file('deepdml/faster-whisper-large-v3-turbo-ct2', 'vocabulary.json', 'models/faster-whisper-large-v3-turbo/vocabulary.json'),
@@ -176,7 +193,15 @@ CATALOG = (
         'id': 'vad',
         'tier': 'ai',
         'kind': 'files',
-        'files': (_hf_file('onnx-community/silero-vad', 'onnx/model.onnx', 'models/vad/silero_vad.onnx'),),
+        'files': (
+            _hf_file(
+                'onnx-community/silero-vad',
+                'onnx/model.onnx',
+                'models/vad/silero_vad.onnx',
+                sha256='a4a068cd6cf1ea8355b84327595838ca748ec29a25bc91fc82e6c299ccdc5808',
+                size_bytes=2243022,
+            ),
+        ),
         'license': 'MIT',
         'size_mb': 2,
         'display_name': 'Silero VAD',
@@ -206,7 +231,15 @@ CATALOG = (
         'id': 'birefnet',
         'tier': 'ai',
         'kind': 'files',
-        'files': (_hf_file('onnx-community/BiRefNet-ONNX', 'onnx/model_fp16.onnx', 'models/matting/birefnet_fp16.onnx'),),
+        'files': (
+            _hf_file(
+                'onnx-community/BiRefNet-ONNX',
+                'onnx/model_fp16.onnx',
+                'models/matting/birefnet_fp16.onnx',
+                sha256='3654c741eb80bd926ada8fed1713b506ccf8d30eb1f6487e87eb9f234f33df09',
+                size_bytes=489666272,
+            ),
+        ),
         'legacy_paths': (
             'models/matting/birefnet_lite.onnx',
             'models/matting/birefnet_lite_fp16.onnx',
@@ -244,10 +277,12 @@ CATALOG = (
             _hf_file(
                 'nilsbc/beat-this-onnx', 'beat_this_final0.onnx', 'models/beats/beat_this_final0.onnx',
                 sha256='a7e2c68b27f9db6a73416017f784ea8551a01373f4955a98db018827760c4a14',
+                size_bytes=83162700,
             ),
             _hf_file(
                 'nilsbc/beat-this-onnx', 'logmel.onnx', 'models/beats/logmel.onnx',
                 sha256='f5afa499f5a42b05ea89a214561170cd4b76f92d67d3227f7c9833e8d79bbb43',
+                size_bytes=4468830,
             ),
             _hf_file('nilsbc/beat-this-onnx', 'SHA256SUMS.txt', 'models/beats/SHA256SUMS.txt'),
         ),
@@ -269,8 +304,20 @@ CATALOG = (
             _hf_file('Xenova/clap-htsat-unfused', 'config.json', 'models/clap/config.json'),
             _hf_file('Xenova/clap-htsat-unfused', 'preprocessor_config.json', 'models/clap/preprocessor_config.json'),
             _hf_file('Xenova/clap-htsat-unfused', 'tokenizer.json', 'models/clap/tokenizer.json'),
-            _hf_file('Xenova/clap-htsat-unfused', 'onnx/audio_model_fp16.onnx', 'models/clap/onnx/audio_model_fp16.onnx'),
-            _hf_file('Xenova/clap-htsat-unfused', 'onnx/text_model_fp16.onnx', 'models/clap/onnx/text_model_fp16.onnx'),
+            _hf_file(
+                'Xenova/clap-htsat-unfused',
+                'onnx/audio_model_fp16.onnx',
+                'models/clap/onnx/audio_model_fp16.onnx',
+                sha256='65963cfa5e903e0a8df475137252d618663df88ecf0b55a3fb327e6c1ca63a97',
+                size_bytes=60414065,
+            ),
+            _hf_file(
+                'Xenova/clap-htsat-unfused',
+                'onnx/text_model_fp16.onnx',
+                'models/clap/onnx/text_model_fp16.onnx',
+                sha256='c1fd1e4cdd02acbcacaafe7a8e608dcfc8f84a00bfea3e2ca7df710957b4c3a5',
+                size_bytes=251029088,
+            ),
         ),
         'license': 'Apache-2.0',
         'size_mb': 299,
@@ -286,7 +333,15 @@ CATALOG = (
         'id': 'flow',
         'tier': 'ai',
         'kind': 'files',
-        'files': (_hf_file('bukuroo/NeuFlowV2-ONNX', 'neuflow_mixed.onnx', 'models/flow/neuflow_mixed.onnx'),),
+        'files': (
+            _hf_file(
+                'bukuroo/NeuFlowV2-ONNX',
+                'neuflow_mixed.onnx',
+                'models/flow/neuflow_mixed.onnx',
+                sha256='7a07929423133f9267e33aec322873ef1dfcb17224020f30c794e569d353624d',
+                size_bytes=42202229,
+            ),
+        ),
         'license': 'Apache-2.0',
         'size_mb': 40,
         'display_name': 'NeuFlow 光流分析',
@@ -304,7 +359,13 @@ CATALOG = (
         'files': (
             _hf_file('onnx-community/depth-anything-v2-small', 'config.json', 'models/depth/depth-anything-v2-small/config.json'),
             _hf_file('onnx-community/depth-anything-v2-small', 'preprocessor_config.json', 'models/depth/depth-anything-v2-small/preprocessor_config.json'),
-            _hf_file('onnx-community/depth-anything-v2-small', 'onnx/model_fp16.onnx', 'models/depth/depth-anything-v2-small/onnx/model_fp16.onnx'),
+            _hf_file(
+                'onnx-community/depth-anything-v2-small',
+                'onnx/model_fp16.onnx',
+                'models/depth/depth-anything-v2-small/onnx/model_fp16.onnx',
+                sha256='2df6223f206b5164e21f664ace61dabeb9bb6a49b8b5a3e00510b4807d0f5b04',
+                size_bytes=49642442,
+            ),
         ),
         'license': 'Apache-2.0',
         'size_mb': 48,
@@ -325,9 +386,27 @@ CATALOG = (
             _hf_file('onnx-community/siglip2-so400m-patch16-384-ONNX', 'preprocessor_config.json', 'models/siglip2-so400m/preprocessor_config.json'),
             _hf_file('onnx-community/siglip2-so400m-patch16-384-ONNX', 'special_tokens_map.json', 'models/siglip2-so400m/special_tokens_map.json'),
             _hf_file('onnx-community/siglip2-so400m-patch16-384-ONNX', 'tokenizer_config.json', 'models/siglip2-so400m/tokenizer_config.json'),
-            _hf_file('onnx-community/siglip2-so400m-patch16-384-ONNX', 'tokenizer.json', 'models/siglip2-so400m/tokenizer.json'),
-            _hf_file('onnx-community/siglip2-so400m-patch16-384-ONNX', 'onnx/text_model_fp16.onnx', 'models/siglip2-so400m/onnx/text_model_fp16.onnx'),
-            _hf_file('onnx-community/siglip2-so400m-patch16-384-ONNX', 'onnx/vision_model_fp16.onnx', 'models/siglip2-so400m/onnx/vision_model_fp16.onnx'),
+            _hf_file(
+                'onnx-community/siglip2-so400m-patch16-384-ONNX',
+                'tokenizer.json',
+                'models/siglip2-so400m/tokenizer.json',
+                sha256='cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322',
+                size_bytes=34363039,
+            ),
+            _hf_file(
+                'onnx-community/siglip2-so400m-patch16-384-ONNX',
+                'onnx/text_model_fp16.onnx',
+                'models/siglip2-so400m/onnx/text_model_fp16.onnx',
+                sha256='6aed8a7f6fbfbbc1464e57ac7dc3582557bd9da8d7abe761163e2eaf7ad66994',
+                size_bytes=1416135143,
+            ),
+            _hf_file(
+                'onnx-community/siglip2-so400m-patch16-384-ONNX',
+                'onnx/vision_model_fp16.onnx',
+                'models/siglip2-so400m/onnx/vision_model_fp16.onnx',
+                sha256='7a8059233d8076973f8f754b8bf588674baa3ac4982bd605bd1f25986e85096a',
+                size_bytes=857096382,
+            ),
         ),
         'legacy_paths': ('models/siglip2',),
         'license': 'Apache-2.0',
@@ -1171,7 +1250,7 @@ def _install_pyscenedetect(entry, engine_dir):
     return {'action': 'installed', 'path': str(target_dir)}
 
 
-def _install_npm_hyperframes(entry, tools_dir):
+def _install_npm_hyperframes(entry, tools_dir, *, env=None, ignore_scripts=False, capture_output=False, timeout=None):
     npm = shutil.which('npm.cmd') or shutil.which('npm')
     if not npm:
         raise RuntimeError('npm not found in PATH; install Node.js >=22.19 and re-run bootstrap --tier full')
@@ -1180,7 +1259,21 @@ def _install_npm_hyperframes(entry, tools_dir):
     pkg_json = hf_dir / 'package.json'
     if not pkg_json.is_file():
         pkg_json.write_text(json.dumps({'name': 'hyperframes', 'version': '1.0.0', 'private': True}, indent=2), encoding='utf-8')
-    subprocess.run([npm, 'install', '--prefix', str(hf_dir), '--save-exact', *entry['packages']], check=True)
+    cmd = [npm, 'install', '--prefix', str(hf_dir), '--save-exact']
+    if ignore_scripts:
+        cmd.extend(['--ignore-scripts', '--no-audit', '--no-fund'])
+    cmd.extend(entry['packages'])
+    subprocess.run(
+        cmd,
+        env=env,
+        capture_output=capture_output,
+        text=capture_output,
+        encoding='utf-8' if capture_output else None,
+        errors='replace' if capture_output else None,
+        timeout=timeout,
+        check=True,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+    )
     return {'action': 'installed', 'path': str(hf_dir)}
 
 

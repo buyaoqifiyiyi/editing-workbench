@@ -70,6 +70,36 @@ let cancellingJob = false;
 let lastDoneMarkers = 0;
 let pollTimer: number | null = null;
 let authWatchTimer: number | null = null;
+let compUpdateTimer: number | null = null;
+let compUpdateWatchStarted = 0;
+
+function stopComponentUpdateWatch() {
+  if (compUpdateTimer !== null) {
+    window.clearTimeout(compUpdateTimer);
+    compUpdateTimer = null;
+  }
+}
+
+function syncComponentUpdateWatch() {
+  const rec = state?.core?.component_update || updateFeedback?.componentUpdate;
+  if (!rec || rec.status !== 'running') {
+    compUpdateWatchStarted = 0;
+    stopComponentUpdateWatch();
+    return;
+  }
+  if (!compUpdateWatchStarted) {
+    compUpdateWatchStarted = Date.now();
+  }
+  if (Date.now() - compUpdateWatchStarted > 120000) {
+    stopComponentUpdateWatch();
+    return;
+  }
+  if (compUpdateTimer !== null) return;
+  compUpdateTimer = window.setTimeout(() => {
+    compUpdateTimer = null;
+    void refreshState({ force: true }).finally(() => syncComponentUpdateWatch());
+  }, 2500);
+}
 
 function syncInitialTab() {
   if (!userPickedTab && state && !state.core?.ready) {
@@ -741,6 +771,7 @@ async function runWorkbenchUpdate(itemId: string) {
       updateFeedback = parseWorkbenchUpdateLog(finalLog, finalState);
     }
     await refreshState({ force: true });
+    syncComponentUpdateWatch();
   } catch (err) {
     updateFeedback = {
       phase: 'failed',
@@ -836,6 +867,17 @@ const bridge: WorkbenchHostBridge = {
 
 draw();
 syncActiveJobFromState(state);
+syncComponentUpdateWatch();
+window.addEventListener('pagehide', () => {
+  stopPoll();
+  stopAuthWatch();
+  stopComponentUpdateWatch();
+});
+window.addEventListener('beforeunload', () => {
+  stopPoll();
+  stopAuthWatch();
+  stopComponentUpdateWatch();
+});
 if (!boot.fromInline || (boot.state && '_stale' in (boot.state as unknown as Record<string, unknown>))) {
   void refreshState();
 } else if (boot.state) {

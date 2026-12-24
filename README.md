@@ -1,4 +1,4 @@
-# OpenEdit Engine（纯开源 Agent 剪辑引擎 v1.7.1）
+# OpenEdit Engine（纯开源 Agent 剪辑引擎 v1.7.2）
 
 **OpenEdit Engine** 是一个面向 AI Agent（Codex、Antigravity、DSH、OpenCode 等）与命令行的**纯开源视频剪辑、动效合成与媒体处理引擎**，由 **ArtCraft FilmCraft**、**ArtCraft EffectCraft**、**FFmpeg / FFprobe** 以及可插拔本地开源 AI 音频/视觉工具组成，支持 **Windows x64 与 macOS（Apple Silicon / Intel）双平台一键部署**。
 
@@ -8,7 +8,7 @@
 
 在 [Codex 侧栏](docs/mcp.md#codex-侧栏)打开「制片画布」，可查看素材关联、跟踪生成进度和费用，或在「API 渠道」管理密钥、模型与报价。图片和试看片直接发到当前对话，用户在对话里提意见，Agent 负责修改和交付。
 
-[制片操作指南](src/openedit_engine/runtime/references/production-canvas.md)包含可复制的分镜示例、跨集复用、预算、故障恢复和增量导出步骤。引擎和 Codex 面板的正式版本均为 1.7.1。
+[制片操作指南](src/openedit_engine/runtime/references/production-canvas.md)包含可复制的分镜示例、跨集复用、预算、故障恢复和增量导出步骤。当前正式版本为 1.7.2。
 
 ## 新用户与 AI Agent 一键接入（傻瓜式 3 步）
 

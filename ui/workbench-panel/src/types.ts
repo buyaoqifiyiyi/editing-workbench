@@ -252,11 +252,56 @@ export interface CompanionWorkbenchItem {
   capabilities?: string[];
 }
 
+export type ComponentUpdateItemStatus =
+  | 'updated'
+  | 'skipped'
+  | 'failed'
+  | 'rolled_back'
+  | 'rollback_failed'
+  | 'review';
+
+export interface ComponentUpdateItem {
+  id: string;
+  label: string;
+  category?: string;
+  from_version?: string | null;
+  to_version?: string | null;
+  status: ComponentUpdateItemStatus;
+  reason?: string;
+  download_bytes?: number | null;
+  download_mb?: number | null;
+}
+
+export interface ComponentUpdateSummary {
+  updated: number;
+  skipped: number;
+  failed: number;
+  rolled_back: number;
+  rollback_failed: number;
+  review: number;
+}
+
+export interface ComponentUpdateReceipt {
+  schema_version?: number;
+  run_id?: string | null;
+  workbench_version?: string | null;
+  from_version?: string | null;
+  trigger?: string | null;
+  status: 'running' | 'completed' | 'partial' | 'failed';
+  started_at?: number | null;
+  updated_at?: number | null;
+  finished_at?: number | null;
+  message?: string;
+  summary?: ComponentUpdateSummary;
+  items?: ComponentUpdateItem[];
+}
+
 export interface UpdateFeedback {
   phase: 'checking' | 'verifying' | 'updating' | 'succeeded' | 'failed';
   status?: string;
   message: string;
   detail?: string;
+  componentUpdate?: ComponentUpdateReceipt | null;
 }
 
 export interface ActiveJobSnapshot {
@@ -300,6 +345,7 @@ export interface WorkbenchState {
       installed_version?: string;
       finished_at?: number;
     };
+    component_update?: ComponentUpdateReceipt | null;
   };
   tiers?: TierItem[];
   hardware?: HardwareProfile;

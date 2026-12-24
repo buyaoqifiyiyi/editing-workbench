@@ -36,6 +36,7 @@ for _p in (str(_SRC_DIR), str(_SCRIPTS_DIR)):
 
 import bootstrap_tools
 import cloud_runtime
+import component_update
 from openedit_engine import __version__, api, software_detection
 import runtime_common
 import runtime_paths
@@ -2316,6 +2317,16 @@ def install_extension(
                 tools_root=tools_root,
                 pinned_version=entry.get('pinned_version'),
             )
+            try:
+                component_update.record_managed_tool(
+                    tools_root,
+                    ext_id,
+                    installer='uv_tool',
+                    package=entry['package'],
+                    version=entry.get('pinned_version'),
+                )
+            except OSError:
+                pass
             if ext_id == 'colab':
                 try:
                     rc_path = cloud_runtime.ensure_rclone_installed(tools_dir=tools_root, engine_dir=engine_root)
@@ -2671,7 +2682,132 @@ def _clear_release_cache():
         pass
 
 
-def _install_core_plugin_fresh(plugins_dir, tools_dir, engine_root, env):
+def _extract_stable_release_version(full_ref, *, repo=WORKBENCH_REPO):
+    if str(repo or '').strip().lower() != WORKBENCH_REPO.lower():
+        return None
+    if not isinstance(full_ref, str) or not full_ref.startswith('refs/tags/'):
+        return None
+    tag = full_ref.removeprefix('refs/tags/').strip()
+    parsed = software_detection.parse_semver(tag)
+    if not parsed or not parsed[3]:
+        return None
+    return tag.lstrip('vV')
+
+
+def _is_official_release_direct_url(version_str):
+    """Verify pip PEP 610 direct_url.json points to the exact official GitHub release tag archive."""
+    from importlib.metadata import PackageNotFoundError, distribution
+    from urllib.parse import urlparse
+
+    ver = str(version_str or '').strip().lstrip('vV')
+    if not ver:
+        return False
+    try:
+        raw = distribution('openedit-engine').read_text('direct_url.json')
+    except (PackageNotFoundError, OSError):
+        return False
+    if not raw:
+        return False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return False
+    if not isinstance(data, dict):
+        return False
+    url = str(data.get('url') or '').strip()
+    if not url:
+        return False
+    parsed = urlparse(url)
+    if parsed.scheme != 'https' or parsed.params or parsed.query or parsed.fragment or parsed.username or parsed.password:
+        return False
+    host = (parsed.hostname or '').lower()
+    if parsed.port is not None:
+        return False
+    repo_low = WORKBENCH_REPO.lower()
+    path_low = parsed.path.lower()
+    tag_low = f'v{ver}'.lower()
+    return (
+        (host == 'github.com' and path_low == f'/{repo_low}/archive/refs/tags/{tag_low}.zip')
+        or (host == 'codeload.github.com' and path_low == f'/{repo_low}/zip/refs/tags/{tag_low}')
+    )
+
+
+def _maybe_launch_linked_component_update(
+    *,
+    plugins_dir,
+    tools_dir,
+    engine_dir,
+    prev_marker,
+    prev_version,
+    cli_args,
+):
+    """Trigger detached linked component update only on explicit release upgrade or verified legacy 1.7.1 -> 1.7.2 migration."""
+    explicit_target = os.environ.get(component_update.LINKED_UPDATE_ENV, '').strip()
+    cur_parsed = software_detection.parse_semver(__version__)
+    if not cur_parsed or not cur_parsed[3]:
+        return None
+
+    # Only _install_core_plugin_fresh invokes install-core-plugin with --engine-dir and without --python/--skill-source/--state-dir.
+    fresh_cli_shape = bool(
+        getattr(cli_args, 'engine_dir', None)
+        and getattr(cli_args, 'python', None) is None
+        and getattr(cli_args, 'skill_source', None) is None
+        and getattr(cli_args, 'state_dir', None) is None
+    )
+    if not fresh_cli_shape:
+        return None
+
+    trigger = None
+    if explicit_target:
+        if explicit_target.lower() == 'disabled':
+            return None
+        exp_parsed = software_detection.parse_semver(explicit_target)
+        if exp_parsed and exp_parsed[3] and explicit_target.lstrip('vV') == __version__:
+            trigger = 'linked_release'
+    else:
+        # Legacy 1.7.1 -> 1.7.2 transition: strictly require matching 1.7.1 managed core marker and official v1.7.2 direct_url.json.
+        marker_ver = str(prev_marker.get('version') or '').strip() if isinstance(prev_marker, dict) else ''
+        old_managed = bool(
+            isinstance(prev_marker, dict)
+            and prev_marker.get('managed_by') == 'openedit-workbench'
+            and prev_marker.get('id') == 'core'
+            and prev_version == '1.7.1'
+            and marker_ver == prev_version
+        )
+        if (
+            __version__ == '1.7.2'
+            and old_managed
+            and not _is_editable_repo_checkout()
+            and _is_official_release_direct_url(__version__)
+        ):
+            trigger = 'legacy_migration'
+
+    if not trigger:
+        return None
+
+    try:
+        return component_update.launch_background_update(
+            plugins_dir=_resolve_plugins_dir(plugins_dir),
+            tools_dir=_resolve_tools_dir(tools_dir),
+            engine_dir=_resolve_engine_dir(engine_dir),
+            target_version=__version__,
+            from_version=prev_version,
+            trigger=trigger,
+        )
+    except Exception as exc:
+        return {
+            'schema_version': 1,
+            'workbench_version': __version__,
+            'from_version': prev_version,
+            'trigger': trigger,
+            'status': 'failed',
+            'message': f'核心插件已刷新，但未能启动组件联动更新：{component_update._classify_error(exc)}',
+            'summary': {'updated': 0, 'skipped': 0, 'failed': 0, 'rolled_back': 0, 'rollback_failed': 0, 'review': 0},
+            'items': [],
+        }
+
+
+def _install_core_plugin_fresh(plugins_dir, tools_dir, engine_root, env, *, linked_update_version=None):
     cmd = [
         sys.executable,
         '-I',
@@ -2686,9 +2822,11 @@ def _install_core_plugin_fresh(plugins_dir, tools_dir, engine_root, env):
         cmd.extend(['--plugins-dir', str(_resolve_plugins_dir(plugins_dir))])
     if tools_dir is not None:
         cmd.extend(['--tools-dir', str(_resolve_tools_dir(tools_dir))])
+    child_env = dict(env) if env is not None else os.environ.copy()
+    child_env[component_update.LINKED_UPDATE_ENV] = str(linked_update_version or 'disabled')
     proc = subprocess.run(
         cmd,
-        env=env,
+        env=child_env,
         capture_output=True,
         text=True,
         encoding='utf-8',
@@ -2857,15 +2995,25 @@ def update_workbench(
                 'plugin': plugin_res,
             }
         _clear_release_cache()
-        plugin_res = _install_core_plugin_fresh(plugins_dir, tools_dir, engine_root, env)
-        return {
+        linked_target = _extract_stable_release_version(full_ref, repo=repo)
+        plugin_res = _install_core_plugin_fresh(
+            plugins_dir, tools_dir, engine_root, env, linked_update_version=linked_target,
+        )
+        comp_upd = plugin_res.get('component_update') if isinstance(plugin_res, dict) else None
+        msg = f'已从仓库 {repo} ({ref_text}) 更新代码并刷新插件，请重启 Antigravity 生效。'
+        if isinstance(comp_upd, dict):
+            msg = f'已从仓库 {repo} ({ref_text}) 更新核心并启动已装组件联动同步（模型仅核对哈希），请刷新查看结果或重启生效。'
+        out = {
             'status': 'updated',
             'source': git_outcome['source'],
             'repo': repo,
             'ref': ref_text,
-            'message': f'已从仓库 {repo} ({ref_text}) 更新代码并刷新插件，请重启 Antigravity 生效。',
+            'message': msg,
             'plugin': plugin_res,
         }
+        if isinstance(comp_upd, dict):
+            out['component_update'] = comp_upd
+        return out
 
     archive_url = f'https://github.com/{repo}/archive/{full_ref}.zip'
     proc = subprocess.run(
@@ -2883,15 +3031,25 @@ def update_workbench(
         err_tail = (proc.stderr or proc.stdout or '').strip()[-600:]
         raise RuntimeError(f'pip install --upgrade {archive_url} failed (exit {proc.returncode}): {err_tail}')
     _clear_release_cache()
-    plugin_res = _install_core_plugin_fresh(plugins_dir, tools_dir, engine_root, env)
-    return {
+    linked_target = _extract_stable_release_version(full_ref, repo=repo)
+    plugin_res = _install_core_plugin_fresh(
+        plugins_dir, tools_dir, engine_root, env, linked_update_version=linked_target,
+    )
+    comp_upd = plugin_res.get('component_update') if isinstance(plugin_res, dict) else None
+    msg = f'已从仓库 {repo} ({ref_text}) 更新工作台并刷新插件，请刷新或重启 Antigravity 生效。'
+    if isinstance(comp_upd, dict):
+        msg = f'已从仓库 {repo} ({ref_text}) 更新核心并启动已装组件联动同步（模型仅核对哈希），可在面板查看逐项结果。'
+    out = {
         'status': 'updated',
         'source': archive_url,
         'repo': repo,
         'ref': ref_text,
-        'message': f'已从仓库 {repo} ({ref_text}) 更新工作台并刷新插件，请刷新或重启 Antigravity 生效。',
+        'message': msg,
         'plugin': plugin_res,
     }
+    if isinstance(comp_upd, dict):
+        out['component_update'] = comp_upd
+    return out
 
 
 def uninstall_extension(ext_id, plugins_dir=None):
@@ -3291,6 +3449,7 @@ def list_state(
             'ready': core_ready,
             'backends': backends_summary,
             'release': release_info,
+            'component_update': component_update.read_receipt(engine_root, current_version=__version__),
         },
         'tiers': tiers_out,
         'hardware': hardware_info,
@@ -4104,6 +4263,9 @@ def main(argv=None):
         elif args.subcommand == 'uninstall':
             result = uninstall_extension(args.id, plugins_dir=args.plugins_dir)
         elif args.subcommand == 'install-core-plugin':
+            prev_core_dir = _resolve_plugins_dir(args.plugins_dir) / CORE_PLUGIN_DIR
+            prev_marker = _read_managed_marker(prev_core_dir) if prev_core_dir.is_dir() else None
+            prev_version = _read_core_plugin_version(prev_core_dir / 'plugin.json')
             result = install_core_plugin(
                 plugins_dir=args.plugins_dir,
                 python_exe=args.python,
@@ -4112,6 +4274,16 @@ def main(argv=None):
                 skill_source=args.skill_source,
                 state_dir=args.state_dir,
             )
+            linked = _maybe_launch_linked_component_update(
+                plugins_dir=args.plugins_dir,
+                tools_dir=args.tools_dir,
+                engine_dir=args.engine_dir,
+                prev_marker=prev_marker,
+                prev_version=prev_version,
+                cli_args=args,
+            )
+            if linked is not None:
+                result['component_update'] = linked
         elif args.subcommand == 'save-settings':
             hf_val = None if args.hf_mirror is None else (args.hf_mirror == 'true')
             comm_val = None if args.commercial_only is None else (args.commercial_only == 'true')

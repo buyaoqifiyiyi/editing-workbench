@@ -2,6 +2,9 @@ import { formatJobPresentation, humanizeErrorMessage } from './job-format';
 import type {
   ActiveTab,
   CloudProfile,
+  ComponentUpdateItem,
+  ComponentUpdateItemStatus,
+  ComponentUpdateReceipt,
   ComputeMode,
   EgoSitePreset,
   JobView,
@@ -1092,6 +1095,19 @@ function renderSummaryStrip(s: WorkbenchState, ctx: RenderContext): HTMLElement 
   );
 }
 
+function extractComponentUpdateReceipt(obj: Record<string, unknown>): ComponentUpdateReceipt | null {
+  const direct = obj.component_update;
+  const nested = (obj.plugin && typeof obj.plugin === 'object')
+    ? (obj.plugin as Record<string, unknown>).component_update
+    : null;
+  const raw = (direct && typeof direct === 'object') ? direct : nested;
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const status = typeof rec.status === 'string' ? rec.status : '';
+  if (!['running', 'completed', 'partial', 'failed'].includes(status)) return null;
+  return rec as unknown as ComponentUpdateReceipt;
+}
+
 export function parseWorkbenchUpdateLog(rawLog: string, jobState: string): UpdateFeedback {
   const detail = rawLog.trim();
   const firstBrace = detail.indexOf('{');
@@ -1103,6 +1119,7 @@ export function parseWorkbenchUpdateLog(rawLog: string, jobState: string): Updat
         const status = typeof parsed.status === 'string' ? parsed.status : '';
         const rawErr = typeof parsed.error === 'string' && parsed.error.trim() ? parsed.error.trim() : '';
         const phase: UpdateFeedback['phase'] = (jobState === 'succeeded' && status !== 'failed') ? 'succeeded' : 'failed';
+        const componentUpdate = extractComponentUpdateReceipt(parsed);
         let msg = '';
         if (typeof parsed.message === 'string' && parsed.message.trim()) {
           msg = parsed.message.trim();
@@ -1114,7 +1131,13 @@ export function parseWorkbenchUpdateLog(rawLog: string, jobState: string): Updat
             ? '工作台已更新并刷新插件，请重启 Antigravity 生效。'
             : '更新未能完成，可展开下方技术详情查看原因。';
         }
-        return { phase, ...(status ? { status } : {}), message: msg, ...(detail ? { detail } : {}) };
+        return {
+          phase,
+          ...(status ? { status } : {}),
+          message: msg,
+          ...(detail ? { detail } : {}),
+          ...(componentUpdate ? { componentUpdate } : {}),
+        };
       }
     } catch {
       // fall through to plain-text parsing
@@ -1127,6 +1150,103 @@ export function parseWorkbenchUpdateLog(rawLog: string, jobState: string): Updat
   const hum = humanizeErrorMessage(detail);
   const message = hum.hint ? `${hum.summary}（${hum.hint}）` : hum.summary;
   return { phase, message, ...(detail ? { detail } : {}) };
+}
+
+const COMP_STATUS_META: Record<ComponentUpdateItemStatus, { label: string; tone: string }> = {
+  updated: { label: '已更新', tone: 'ok' },
+  skipped: { label: '已跳过', tone: '' },
+  review: { label: '待核对', tone: 'warn' },
+  rolled_back: { label: '已回退', tone: 'warn' },
+  failed: { label: '保留旧版', tone: 'err' },
+  rollback_failed: { label: '回退异常', tone: 'err' },
+};
+
+function renderComponentUpdateBox(receipt: ComponentUpdateReceipt | null | undefined): HTMLElement | null {
+  if (!receipt || typeof receipt !== 'object') return null;
+  const items: ComponentUpdateItem[] = Array.isArray(receipt.items) ? receipt.items : [];
+  const sum = receipt.summary || {
+    updated: items.filter((i) => i.status === 'updated').length,
+    skipped: items.filter((i) => i.status === 'skipped').length,
+    failed: items.filter((i) => i.status === 'failed').length,
+    rolled_back: items.filter((i) => i.status === 'rolled_back').length,
+    rollback_failed: items.filter((i) => i.status === 'rollback_failed').length,
+    review: items.filter((i) => i.status === 'review').length,
+  };
+  const hasAttention = sum.failed > 0 || sum.rolled_back > 0 || sum.rollback_failed > 0 || sum.review > 0;
+
+  let pillText = '已装组件已同步';
+  let pillTone = 'ok';
+  if (receipt.status === 'running') {
+    pillText = '组件同步中...';
+    pillTone = 'warn';
+  } else if (receipt.status === 'failed' || sum.rollback_failed > 0) {
+    pillText = '联动同步异常';
+    pillTone = 'err';
+  } else if (receipt.status === 'partial' || hasAttention) {
+    pillText = '部分需处理';
+    pillTone = 'warn';
+  }
+
+  const statParts: string[] = [];
+  if (sum.updated > 0) statParts.push(`已更新 ${sum.updated}`);
+  if (sum.skipped > 0) statParts.push(`跳过 ${sum.skipped}`);
+  if (sum.review > 0) statParts.push(`待核对 ${sum.review}`);
+  if (sum.rolled_back > 0) statParts.push(`已回退 ${sum.rolled_back}`);
+  if (sum.failed > 0) statParts.push(`失败 ${sum.failed}`);
+  if (sum.rollback_failed > 0) statParts.push(`回退异常 ${sum.rollback_failed}`);
+  const statsText = statParts.length > 0
+    ? statParts.join(' · ')
+    : (receipt.status === 'running' ? '正在逐项核对已安装插件与工具...' : '无可更新的已装组件');
+
+  const verTag = receipt.workbench_version ? `v${String(receipt.workbench_version).replace(/^v/i, '')}` : '';
+  const bodyChildren: Array<Node | string> = [
+    el(
+      'div',
+      { className: 'ver-sync-head' },
+      el('span', { className: 'ver-sync-title' }, verTag ? `组件联动同步（${verTag}）` : '组件联动同步'),
+      el('span', { className: `badge${pillTone ? ` ${pillTone}` : ''}` }, pillText),
+    ),
+    el('div', { className: 'ver-sync-stats' }, statsText),
+  ];
+
+  if (receipt.message) {
+    bodyChildren.push(el('div', { className: 'ver-sync-msg' }, receipt.message));
+  }
+
+  if (items.length > 0) {
+    const rows = items.map((item) => {
+      const meta = COMP_STATUS_META[item.status] || { label: item.status, tone: '' };
+      const verSpan = item.from_version && item.to_version && item.from_version !== item.to_version
+        ? `${item.from_version} → ${item.to_version}`
+        : (item.to_version || item.from_version || '');
+      const dlHint = typeof item.download_mb === 'number' && item.download_mb > 0
+        ? `约 ${item.download_mb} MB`
+        : '';
+      const subParts = [verSpan, item.reason || '', dlHint].filter(Boolean).join(' · ');
+      return el(
+        'li',
+        { className: 'ver-sync-item' },
+        el(
+          'div',
+          { className: 'ver-sync-item-top' },
+          el('span', { className: 'ver-sync-item-name' }, item.label || item.id),
+          el('span', { className: `badge${meta.tone ? ` ${meta.tone}` : ''}` }, meta.label),
+        ),
+        subParts ? el('div', { className: 'ver-sync-item-sub' }, subParts) : '',
+      );
+    });
+    const openByDefault = hasAttention || sum.updated > 0;
+    bodyChildren.push(
+      el(
+        'details',
+        { className: 'ver-sync-details', ...(openByDefault ? { open: true } : {}) },
+        el('summary', null, `逐项结果（共 ${items.length} 项）`),
+        el('ul', { className: 'ver-sync-list' }, ...rows),
+      ),
+    );
+  }
+
+  return el('div', { className: `ver-sync-box${pillTone === 'err' ? ' is-err' : (pillTone === 'warn' ? ' is-warn' : '')}` }, ...bodyChildren);
 }
 
 function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTMLElement {
@@ -1205,7 +1325,7 @@ function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTML
   } else if (hasUpdate && !updateItemId) {
     msgText = '正式版标签无效，请重新检查更新。';
   } else if (hasUpdate) {
-    msgText = `发现 GitHub 新正式版 ${release?.latest_tag || rawLatest}，点击「更新至 ${release?.latest_tag || `v${rawLatest}`}」即可拉取并刷新插件。`;
+    msgText = `发现 GitHub 新正式版 ${release?.latest_tag || rawLatest}，点击「更新至 ${release?.latest_tag || `v${rawLatest}`}」将升级核心并同步已装的受管插件与工具，模型仅核对哈希、云端保持锁定。`;
   } else if (versionMismatch) {
     msgText = `检测到界面插件 (${uiVer}) 与实际运行后台 (${backendVer}) 版本不一致，可点击「重新同步」或重启 Antigravity。`;
   } else if (localAhead) {
@@ -1218,7 +1338,13 @@ function renderVersionUpdateSection(s: WorkbenchState, ctx: RenderContext): HTML
     msgText = 'GitHub Releases 暂未发布正式版本，点击检查更新可随时重试。';
   }
 
+  const compReceipt = s.core?.component_update || ctx.updateFeedback?.componentUpdate || null;
+  const compSyncBox = renderComponentUpdateBox(compReceipt);
+
   const msgChildren: Array<Node | string> = [el('div', null, msgText)];
+  if (compSyncBox) {
+    msgChildren.push(compSyncBox);
+  }
   if (ctx.updateFeedback?.detail) {
     msgChildren.push(
       el(
