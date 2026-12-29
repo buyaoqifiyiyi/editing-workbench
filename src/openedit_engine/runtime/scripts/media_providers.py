@@ -8,6 +8,8 @@ Pre-configured providers (verified against live API schemas):
 - wuwu: https://wuwu055.top (catalog: https://wuwu055.top/v1/public/catalog.json)
   Async /v1/videos with idempotency_key, poll /v1/videos/{id} (never calls /cancel -> 403),
   download /v1/videos/{id}/content WITH Bearer auth.
+- up8: https://api.up8.me (UpUp Open API v1: Bearer GET /v1/models, POST /v1/files,
+  POST /v1/generations/estimate, POST /v1/generations with Idempotency-Key, GET /v1/generations/{id}).
 - custom: User-defined OpenAI-compatible providers (openai-tasks, openai-images, wuwu-videos).
 """
 from __future__ import annotations
@@ -39,6 +41,7 @@ for _p in (str(_SRC_DIR), str(_SCRIPTS_DIR)):
 import bootstrap_tools
 from generation_ledger import GenerationLedger
 import runtime_common
+import up8_provider
 
 CONFIG_FILE = 'canvas-providers.json'
 CATALOG_CACHE_DIR = 'catalog-cache'
@@ -73,6 +76,16 @@ PROVIDER_TEMPLATES: dict[str, dict] = {
         'protocol': 'auto',
         'download_auth': 'same_origin',
         'notes': '按量中转站，支持智能 Key 或按线路独立 Key；按目录自动匹配协议。',
+    },
+    'up8': {
+        'id': 'up8',
+        'name': 'UpUp（UP8）',
+        'kind': 'up8',
+        'base_url': up8_provider.UP8_DEFAULT_BASE_URL,
+        'catalog_url': '',
+        'protocol': up8_provider.UP8_PROTOCOL,
+        'download_auth': 'never',
+        'notes': 'UpUp 开放平台 API（POST /v1/generations，带幂等键）；需填 API Key 同步 /v1/models；下载签名链接不透传 Key。',
     },
     'openai_tasks': {
         'id': '',
@@ -154,8 +167,8 @@ def mask_secret(value: str) -> str:
         return ''
     if len(text) <= 8:
         return '*' * len(text)
-    if text.startswith(('sk-', 'wwu_')) and len(text) > 10:
-        prefix_len = 6 if text.startswith('wwu_') else 5
+    if text.startswith(('sk-', 'wwu_', 'upwow_')) and len(text) > 10:
+        prefix_len = 6 if text.startswith(('wwu_', 'upwow_')) else 5
         return f'{text[:prefix_len]}***{text[-4:]}'
     return f'{text[:3]}***{text[-4:]}'
 
@@ -254,7 +267,9 @@ def update_providers_config(payload: dict, engine_dir=None) -> dict:
             rid = _validate_provider_id(remove_id)
         except ValueError:
             continue
-        doc['providers'].pop(rid, None)
+        removed = doc['providers'].pop(rid, None)
+        if removed is not None:
+            catalog_cache_path(rid, engine_dir).unlink(missing_ok=True)
 
     if isinstance(incoming_providers, list):
         incoming_map = {}
@@ -270,16 +285,21 @@ def update_providers_config(payload: dict, engine_dir=None) -> dict:
         if not isinstance(patch, dict):
             continue
         safe_id = _validate_provider_id(pid)
-        existing = dict(doc['providers'].get(safe_id) or {
+        prev = doc['providers'].get(safe_id)
+        is_new = prev is None
+        default_kind = str(patch.get('kind') or ('up8' if patch.get('protocol') == up8_provider.UP8_PROTOCOL else 'custom')).strip()
+        default_proto = up8_provider.UP8_PROTOCOL if default_kind == 'up8' else 'openai-tasks'
+        default_dl_auth = 'never' if default_kind == 'up8' else 'same_origin'
+        existing = dict(prev or {
             'id': safe_id,
             'name': str(patch.get('name') or safe_id).strip(),
-            'kind': str(patch.get('kind') or 'custom').strip(),
+            'kind': default_kind,
             'base_url': '',
             'catalog_url': '',
             'api_key': '',
             'route_keys': {},
-            'protocol': 'openai-tasks',
-            'download_auth': 'same_origin',
+            'protocol': default_proto,
+            'download_auth': default_dl_auth,
             'enabled': True,
             'notes': '',
             'models': [],
@@ -287,16 +307,27 @@ def update_providers_config(payload: dict, engine_dir=None) -> dict:
         for field in ('name', 'notes'):
             if field in patch and patch[field] is not None:
                 existing[field] = str(patch[field]).strip()
-        if 'kind' in patch and patch['kind'] in ('orbis', 'wuwu', 'custom'):
+        if 'kind' in patch and patch['kind'] in ('orbis', 'wuwu', 'up8', 'custom'):
             existing['kind'] = patch['kind']
-        if 'protocol' in patch and patch['protocol'] in ('auto', 'openai-tasks', 'openai-images', 'wuwu-videos'):
+        if 'protocol' in patch and patch['protocol'] in ('auto', 'openai-tasks', 'openai-images', 'wuwu-videos', up8_provider.UP8_PROTOCOL):
             existing['protocol'] = patch['protocol']
+        if existing.get('protocol') == up8_provider.UP8_PROTOCOL:
+            existing['kind'] = 'up8'
+        elif existing.get('kind') == 'up8':
+            existing['protocol'] = up8_provider.UP8_PROTOCOL
         if 'download_auth' in patch and patch['download_auth'] in ('same_origin', 'always', 'never'):
             existing['download_auth'] = patch['download_auth']
+        elif is_new and existing.get('kind') == 'up8':
+            existing['download_auth'] = 'never'
         if 'enabled' in patch:
             existing['enabled'] = bool(patch['enabled'])
         if 'base_url' in patch and patch['base_url'] is not None:
-            existing['base_url'] = _validate_http_url(patch['base_url'], 'base_url', allow_empty=(safe_id in PROVIDER_TEMPLATES))
+            raw_url = _validate_http_url(patch['base_url'], 'base_url', allow_empty=(safe_id in PROVIDER_TEMPLATES))
+            if raw_url and up8_provider.is_up8_provider(existing):
+                raw_url = up8_provider.normalize_up8_base_url(raw_url)
+            existing['base_url'] = raw_url
+        elif existing.get('base_url') and up8_provider.is_up8_provider(existing):
+            existing['base_url'] = up8_provider.normalize_up8_base_url(existing['base_url'])
         if 'catalog_url' in patch and patch['catalog_url'] is not None:
             existing['catalog_url'] = _validate_http_url(patch['catalog_url'], 'catalog_url', allow_empty=True)
         if 'clear_api_key' in patch and patch['clear_api_key']:
@@ -339,6 +370,13 @@ def update_providers_config(payload: dict, engine_dir=None) -> dict:
                 unit = '秒' if mode == 'per_second' else '次'
                 rates[mid] = dict(local=True, mode=mode, base=amount, currency=currency,
                                   summary=f'{amount:g} {currency}/{unit}')
+        if prev is not None and (up8_provider.is_up8_provider(prev) or up8_provider.is_up8_provider(existing)):
+            changed = any(
+                (prev.get(k) or '') != (existing.get(k) or '')
+                for k in ('kind', 'protocol', 'base_url', 'api_key')
+            )
+            if changed:
+                catalog_cache_path(safe_id, engine_dir).unlink(missing_ok=True)
         doc['providers'][safe_id] = existing
 
     uploader_patch = payload.get('uploader')
@@ -397,6 +435,8 @@ def mask_provider_config(doc: dict | None = None, *, engine_dir=None, include_mo
     providers_out = []
     for pid, p in (cfg.get('providers') or {}).items():
         cache = load_cached_catalog(pid, engine_dir) if include_models else None
+        if cache is not None and up8_provider.is_up8_provider(p) and not _up8_cache_matches(p, cache):
+            cache = None
         models = _effective_models(p, cache) if include_models else []
         raw_rk = p.get('route_keys') or {}
         masked_rk = {rk: mask_secret(rv) for rk, rv in raw_rk.items() if rv}
@@ -880,6 +920,24 @@ def sync_wuwu_catalog(provider: dict, *, engine_dir=None, timeout: int = 20) -> 
     return catalog
 
 
+def sync_up8_catalog(provider: dict, *, engine_dir=None, timeout: int = 20) -> dict:
+    api_key = str(provider.get('api_key') or '').strip()
+    if not api_key:
+        raise ValueError('UpUp（UP8）需要填写 API Key 后才能同步模型目录（不支持匿名拉取）。')
+    raw_base = provider.get('base_url') or up8_provider.UP8_DEFAULT_BASE_URL
+    base = up8_provider.normalize_up8_base_url(_validate_http_url(raw_base, 'provider.base_url'))
+    raw = up8_provider.up8_http_json(f'{base}/v1/models', api_key=api_key, timeout=timeout, retryable=True)
+    catalog = up8_provider.normalize_up8_catalog(
+        raw if isinstance(raw, dict) else {},
+        provider_id=provider['id'],
+        base_url=base,
+        base_url_digest=_fingerprint(base),
+        api_key_digest=_fingerprint(api_key),
+    )
+    save_cached_catalog(provider['id'], catalog, engine_dir)
+    return catalog
+
+
 def sync_custom_catalog(provider: dict, *, engine_dir=None, timeout: int = 20) -> dict:
     base = str(provider.get('base_url') or '').rstrip('/')
     catalog_url = provider.get('catalog_url') or (f'{base}/v1/models' if base else '')
@@ -973,8 +1031,32 @@ def _custom_models(provider, items):
     return models
 
 
+def _up8_cache_matches(provider: dict, cache: dict | None) -> bool:
+    if not isinstance(cache, dict):
+        return False
+    api_key = str(provider.get('api_key') or '').strip()
+    if not api_key:
+        return False
+    base_raw = str(provider.get('base_url') or '').strip()
+    if not base_raw:
+        return False
+    try:
+        base = up8_provider.normalize_up8_base_url(base_raw)
+    except ValueError:
+        return False
+    if cache.get('base_url_digest') and cache['base_url_digest'] != _fingerprint(base):
+        return False
+    if cache.get('api_key_digest') and cache['api_key_digest'] != _fingerprint(api_key):
+        return False
+    return True
+
+
 def _effective_models(provider, cache):
     # A locally supplied estimate fills missing prices only. Never replace catalog billing rules.
+    if up8_provider.is_up8_provider(provider):
+        if not _up8_cache_matches(provider, cache):
+            return []
+        return list((cache or {}).get('models') or [])
     models = list((cache or {}).get('models') or provider.get('models') or [])
     rates = provider.get('local_rates') or {}
     if not rates or provider.get('kind') != 'custom':
@@ -1008,7 +1090,9 @@ def sync_provider_catalog(provider_id: str | None = None, *, engine_dir=None) ->
             continue
         try:
             kind = prov.get('kind') or 'custom'
-            if kind == 'orbis':
+            if up8_provider.is_up8_provider(prov):
+                cat = sync_up8_catalog(prov, engine_dir=engine_dir)
+            elif kind == 'orbis':
                 cat = sync_orbis_catalog(prov, engine_dir=engine_dir)
             elif kind == 'wuwu':
                 cat = sync_wuwu_catalog(prov, engine_dir=engine_dir)
@@ -1141,6 +1225,7 @@ def build_provider_payload(
     offering: dict,
     *,
     prompt: str,
+    kind: str | None = None,
     params: dict | None = None,
     ref_images: list[str] | None = None,
     style_images: list[str] | None = None,
@@ -1149,8 +1234,24 @@ def build_provider_payload(
     ref_videos: list[str] | None = None,
     ref_audios: list[str] | None = None,
     idempotency_key: str | None = None,
+    allow_dry_run_local_refs: bool = False,
 ) -> tuple[str, str, dict]:
     """Validate inputs against offering schema and return (protocol, endpoint_path, json_payload)."""
+    protocol = str(offering.get('protocol') or 'openai-tasks')
+    if protocol == up8_provider.UP8_PROTOCOL:
+        return up8_provider.build_up8_payload(
+            offering,
+            prompt=prompt,
+            kind=kind,
+            params=params,
+            ref_images=ref_images,
+            style_images=style_images,
+            first_frame=first_frame,
+            last_frame=last_frame,
+            ref_videos=ref_videos,
+            ref_audios=ref_audios,
+            allow_dry_run_local_refs=allow_dry_run_local_refs,
+        )
     params = params or {}
     text = str(prompt or '').strip()
     if not text:
@@ -1260,7 +1361,8 @@ def build_provider_payload(
 
 def generation_preflight(
     offering: dict, *, kind: str, prompt: str, params: dict | None = None,
-    budget: float | None = None, force: bool = False, dry_run: bool = False, **media,
+    budget: float | None = None, force: bool = False, dry_run: bool = False,
+    allow_local_refs: bool = False, genre: str | None = None, medium: str | None = None, **media,
 ) -> dict:
     """Validate payload, creative blockers and single-request budget without I/O."""
     import prompt_guard
@@ -1268,14 +1370,35 @@ def generation_preflight(
     if kind not in ('image', 'video'):
         raise ValueError('Generation kind must be image or video.')
     protocol, endpoint, payload = build_provider_payload(
-        offering, prompt=prompt, params=params, **media,
+        offering, prompt=prompt, kind=kind, params=params,
+        allow_dry_run_local_refs=bool(dry_run or allow_local_refs), **media,
     )
-    # Quote the rounded/clamped values actually sent, including custom field names.
-    quoted_params = {**(params or {}), **payload}
+    # Quote the rounded/clamped values actually sent, including custom field names or nested UpUp parameters.
+    nested = payload.get('parameters') if isinstance(payload.get('parameters'), dict) else {}
+    quoted_params = {**(params or {}), **payload, **nested}
+    duration_val = (
+        nested.get('durationSeconds')
+        if protocol == up8_provider.UP8_PROTOCOL
+        else payload.get(offering.get('duration_field') or 'duration_sec')
+    )
+    if duration_val is None:
+        duration_val = (offering.get('durations') or {}).get('default')
+    resolution_val = (
+        nested.get('resolution') or nested.get('quality')
+        if protocol == up8_provider.UP8_PROTOCOL
+        else payload.get(offering.get('resolution_field'))
+    )
+    aspect_val = (
+        nested.get('aspectRatio')
+        if protocol == up8_provider.UP8_PROTOCOL
+        else payload.get(offering.get('aspect_field') or 'aspect_ratio')
+    )
+    count_val = nested.get('count', 1) if protocol == up8_provider.UP8_PROTOCOL else payload.get('n', 1)
     quoted_params.update(
-        duration=payload.get(offering.get('duration_field') or 'duration_sec', (offering.get('durations') or {}).get('default')),
-        resolution=payload.get(offering.get('resolution_field')),
-        n=payload.get('n', 1),
+        duration=duration_val,
+        resolution=resolution_val,
+        aspect_ratio=aspect_val or quoted_params.get('aspect_ratio'),
+        n=count_val,
     )
     quoted_params.update(
         duration_sec=quoted_params['duration'], quality=quoted_params['resolution'], spec=quoted_params['resolution'],
@@ -1289,9 +1412,13 @@ def generation_preflight(
         aspect=quoted_params.get('aspect_ratio'),
         has_initial_frame=bool(media.get('first_frame')),
         has_end_frame=bool(media.get('last_frame')),
+        genre=genre,
+        medium=medium,
     )
     guard['forced'] = bool(force and guard['blockers'])
     cost = estimate_request_cost(offering, quoted_params)
+    if protocol == up8_provider.UP8_PROTOCOL:
+        cost = {**cost, 'source': 'local_catalog'}
     limit = _nonnegative_amount(budget) if budget is not None else None
     budget_error = None
     if limit is not None:
@@ -1461,6 +1588,10 @@ def _extract_result_media(resp: dict, *, kind: str) -> list[dict]:
     items = []
     if not isinstance(resp, dict):
         return items
+    if resp.get('outputsExpired') is True or isinstance(resp.get('outputs'), list):
+        up8_items = up8_provider.extract_up8_outputs(resp)
+        if up8_items:
+            return up8_items
     meta = resp.get('metadata') if isinstance(resp.get('metadata'), dict) else {}
     output = resp.get('output') if isinstance(resp.get('output'), dict) else {}
     for candidate in (meta.get('url'), output.get('url'), resp.get('url'), resp.get('video_url'), resp.get('image_url')):
@@ -1506,7 +1637,10 @@ def _should_send_download_auth(provider: dict, provider_base_url: str, target_ur
     return bool(base.netloc and (base.scheme, base.netloc.lower()) == (target.scheme, target.netloc.lower()))
 
 
-def _guess_ext(url: str | None, kind: str) -> str:
+def _guess_ext(url: str | None, kind: str, content_type: str | None = None) -> str:
+    by_ct = up8_provider.guess_ext_from_content_type(content_type)
+    if by_ct:
+        return by_ct
     if url:
         path = urllib.parse.urlparse(url).path
         suffix = Path(path).suffix.lower()
@@ -1550,17 +1684,41 @@ def _completed_locally(job: dict) -> bool:
     return job['status'] == 'completed' and all(Path(p).is_file() for p in job['local_paths'])
 
 
+def _extract_bearer_token(headers: dict | None) -> str:
+    auth = str((headers or {}).get('Authorization') or '').strip()
+    if auth.lower().startswith('bearer '):
+        return auth[7:].strip()
+    return ''
+
+
 def _poll_generation(job, base_url, headers, *, intervals, max_wait_seconds, notify):
-    default_intervals = (6.0, 8.0, 10.0) if job['protocol'] == 'wuwu-videos' else (5.0, 8.0, 15.0)
+    if job['protocol'] == up8_provider.UP8_PROTOCOL:
+        default_intervals = (2.0, 3.0, 5.0)
+    elif job['protocol'] == 'wuwu-videos':
+        default_intervals = (6.0, 8.0, 10.0)
+    else:
+        default_intervals = (5.0, 8.0, 15.0)
     intervals = intervals or default_intervals
     url = f"{base_url}{job['endpoint']}/{urllib.parse.quote(job['task_id'], safe='')}"
     deadline = time.monotonic() + max_wait_seconds
     attempt = 0
+    api_key = _extract_bearer_token(headers)
     while time.monotonic() < deadline:
-        response = _http_json(url, headers=headers, timeout=min(45, max(1, deadline - time.monotonic())))
+        timeout = min(45, max(1, deadline - time.monotonic()))
+        if job['protocol'] == up8_provider.UP8_PROTOCOL:
+            response = up8_provider.up8_http_json(url, api_key=api_key, timeout=timeout, retryable=True)
+        else:
+            response = _http_json(url, headers=headers, timeout=timeout)
         if isinstance(response, dict) and _generation_status(response) in (*_SUCCEEDED, *_FAILED):
             return response
-        notify('polling', min(90, 10 + attempt * 5), '')
+        pct = min(90, 10 + attempt * 5)
+        detail = ''
+        if isinstance(response, dict) and job['protocol'] == up8_provider.UP8_PROTOCOL:
+            raw_prog = response.get('progress')
+            if isinstance(raw_prog, (int, float)) and not isinstance(raw_prog, bool):
+                pct = max(5, min(95, int(raw_prog)))
+            detail = _generation_status(response)
+        notify('polling', pct, detail)
         remaining = max(0, deadline - time.monotonic())
         time.sleep(min(remaining, intervals[min(attempt, len(intervals) - 1)]))
         attempt += 1
@@ -1569,13 +1727,35 @@ def _poll_generation(job, base_url, headers, *, intervals, max_wait_seconds, not
 
 def _download_generated(job, media_items, provider, base_url, headers):
     saved_paths = []
+    api_key = _extract_bearer_token(headers)
+    is_up8 = job['protocol'] == up8_provider.UP8_PROTOCOL
     for idx, item in enumerate(media_items):
         suffix = f'_{idx + 1}' if len(media_items) > 1 else ''
         url = item.get('url')
-        ext = _guess_ext(url, job['kind'])
+        file_id = item.get('file_id')
+        ext = _guess_ext(url, job['kind'], item.get('content_type'))
         dest = Path(job['out_dir']) / f"{job['kind']}_{job['id']}{suffix}{ext}"
         if not dest.is_file():
-            if url:
+            if is_up8:
+                downloaded = False
+                if url:
+                    if urllib.parse.urlsplit(url).scheme not in ('http', 'https'):
+                        raise ValueError('Unsupported generated media URL.')
+                    try:
+                        # Signed UpUp CDN URLs must NEVER receive the Bearer API key.
+                        _http_download(url, dest, headers=None)
+                        downloaded = True
+                    except RuntimeError as dl_exc:
+                        if not file_id or not any(tok in str(dl_exc) for tok in ('HTTP 401', 'HTTP 403', 'HTTP 404', 'HTTP 410')):
+                            raise
+                if not downloaded:
+                    if not file_id:
+                        raise RuntimeError('UpUp output has neither a downloadable URL nor a fileId.')
+                    mode, target = up8_provider.up8_resolve_file_download(base_url, api_key, file_id, dest)
+                    if mode == 'redirect':
+                        # Download redirected signed URL without Authorization.
+                        _http_download(str(target), dest, headers=None)
+            elif url:
                 if urllib.parse.urlsplit(url).scheme not in ('http', 'https'):
                     raise ValueError('Unsupported generated media URL.')
                 send_auth = _should_send_download_auth(provider, base_url, url)
@@ -1606,8 +1786,17 @@ def _finish_generation(
                     max_wait_seconds=max_wait_seconds, notify=notify,
                 )
             if _generation_status(response) in _FAILED:
-                ledger.update(job_id, status='failed', error='Provider reported a terminal generation failure.')
-                raise RuntimeError('Provider reported a terminal generation failure.')
+                fail_msg = 'Provider reported a terminal generation failure.'
+                if job['protocol'] == up8_provider.UP8_PROTOCOL and isinstance(response, dict):
+                    err_obj = response.get('error') if isinstance(response.get('error'), dict) else {}
+                    code = str(err_obj.get('code') or '').strip()
+                    req_id = str(err_obj.get('requestId') or '').strip()
+                    status_name = _generation_status(response)
+                    tags = [t for t in (status_name, code, f'requestId={req_id}' if req_id else '') if t]
+                    if tags:
+                        fail_msg = f"Provider reported a terminal generation failure ({', '.join(tags)})."
+                ledger.update(job_id, status='failed', error=fail_msg)
+                raise RuntimeError(fail_msg)
             media_items = _extract_result_media(response, kind=job['kind'])
             if not media_items and job['protocol'] == 'wuwu-videos' and job.get('task_id'):
                 task_path = urllib.parse.quote(job['task_id'], safe='')
@@ -1617,14 +1806,20 @@ def _finish_generation(
         ledger.update(job_id, status='downloading', error=None)
         notify('downloading', 92, f'{len(media_items)} file(s)')
         paths = _download_generated(job, media_items, provider, base_url, headers)
+        first_url = media_items[0].get('url')
+        safe_remote_url = None if (first_url and '?' in str(first_url)) else first_url
         done = ledger.update(
             job_id, status='completed', error=None, local_paths=paths, primary_path=paths[0],
-            remote_url=media_items[0].get('url'),
+            remote_url=safe_remote_url,
         )
     except Exception as exc:
         current = ledger.get(job_id)
         if _completed_locally(current):
             return _generation_result(current, payload)
+        if isinstance(exc, up8_provider.Up8ApiError) and (exc.status == 410 or exc.code == 'FILE_EXPIRED'):
+            message = exc.safe_message
+            ledger.update(job_id, status='failed', error=message)
+            raise RuntimeError(f'{message} Local job ID: {job_id}') from None
         if current['status'] == 'failed':
             message = current['error']
         elif isinstance(exc, TimeoutError):
@@ -1657,6 +1852,11 @@ def _resume_generation(ledger, job, provider, *, payload=None, poll_intervals=No
         )
     provider = provider or {}
     base_url = str(provider.get('base_url') or '').strip().rstrip('/')
+    if job.get('protocol') == up8_provider.UP8_PROTOCOL and base_url:
+        try:
+            base_url = up8_provider.normalize_up8_base_url(base_url)
+        except ValueError:
+            base_url = ''
     api_key = _resolve_api_key(provider, job['route'])
     # A provider ID may now point to a different server. Never poll that server with the old job ID.
     if _fingerprint(base_url) != job['base_url_digest'] or not api_key:
@@ -1700,14 +1900,18 @@ def execute_generation(
     force: bool = False,
     project_budget: dict[str, float] | None = None,
     stage=None,
+    genre: str | None = None,
+    medium: str | None = None,
 ) -> dict:
     """Submit one paid job or continue the previously claimed job.
 
     An explicit, unused idempotency key requests a new take. Project budget
     limits apply to new reservations in this engine directory, per currency.
     """
+    is_up8 = offering.get('protocol') == up8_provider.UP8_PROTOCOL
     preflight = generation_preflight(
         offering, kind=kind, prompt=prompt, params=params, budget=budget, force=force,
+        allow_local_refs=is_up8, genre=genre, medium=medium,
         ref_images=ref_images, style_images=style_images, first_frame=first_frame, last_frame=last_frame,
         ref_videos=ref_videos, ref_audios=ref_audios, idempotency_key='preflight',
     )
@@ -1726,12 +1930,14 @@ def execute_generation(
         raise ValueError('The provider has no API key configured.')
     try:
         base_url = _validate_http_url(provider.get('base_url') or '', 'provider.base_url')
+        if is_up8:
+            base_url = up8_provider.normalize_up8_base_url(base_url)
     except ValueError:
         raise ValueError('The provider must have a valid HTTP(S) endpoint.') from None
 
-    def notify(stage, pct, detail):
+    def notify(stage_name, pct, detail):
         if on_progress is not None:
-            on_progress(stage, pct, detail)
+            on_progress(stage_name, pct, detail)
 
     protocol, endpoint = preflight['protocol'], preflight['endpoint']
     payload = preflight['payload_preview']
@@ -1740,7 +1946,28 @@ def execute_generation(
     route = {key: offering.get(key) for key in ('offering_key', 'source_key', 'invocation_id')}
     base_url_digest = _fingerprint(base_url)
     identity_payload = payload
-    if stage:
+    up8_raw_refs: list[tuple[str, str]] = []
+    if is_up8:
+        import file_hash
+        clean_payload = {k: v for k, v in payload.items() if k != 'references'}
+        ref_tokens = []
+        for group_name, group in (('image', ref_images), ('video', ref_videos), ('audio', ref_audios)):
+            for raw_ref in (group or []):
+                ref = str(raw_ref or '').strip()
+                if not ref:
+                    continue
+                if up8_provider.is_up8_file_id(ref):
+                    ref_tokens.append(('file_id', ref))
+                    up8_raw_refs.append(('file_id', ref))
+                else:
+                    p = Path(ref)
+                    if not p.is_file():
+                        raise ValueError(f'UpUp 参考素材文件不存在：{p.name}')
+                    digest = file_hash.sha256(p)
+                    ref_tokens.append(('sha256', digest))
+                    up8_raw_refs.append(('local', str(p.resolve())))
+        identity_payload = [clean_payload, ref_tokens]
+    elif stage:
         import file_hash
         local = [x for x in [*(ref_images or []), *(style_images or []), *(ref_videos or []),
                              *(ref_audios or []), first_frame, last_frame]
@@ -1750,7 +1977,10 @@ def execute_generation(
     fingerprint = _fingerprint([
         provider_id, base_url_digest, project_id, node_id, protocol, kind, route, identity_payload,
     ])
-    explicit_key = str(idempotency_key)[:160] if idempotency_key else None
+    if is_up8:
+        explicit_key = up8_provider.validate_up8_idempotency_key(idempotency_key) if idempotency_key is not None else None
+    else:
+        explicit_key = str(idempotency_key)[:160] if idempotency_key else None
     dedup_key = _fingerprint(['explicit', provider_id, explicit_key]) if explicit_key else fingerprint
     job_id = uuid.uuid4().hex
     key = explicit_key or f'openedit-{job_id}'
@@ -1777,7 +2007,44 @@ def execute_generation(
             max_wait_seconds=max_wait_seconds, notify=notify,
         )
 
-    if stage:
+    if is_up8:
+        try:
+            uploaded_by_sha: dict[str, str] = {}
+            resolved_file_ids: list[str] = []
+            if up8_raw_refs:
+                import file_hash
+                notify('uploading', 8, f'POST /v1/files ({len(up8_raw_refs)})')
+                for idx, (ref_kind, ref_val) in enumerate(up8_raw_refs):
+                    if ref_kind == 'file_id':
+                        resolved_file_ids.append(ref_val)
+                    else:
+                        digest = file_hash.sha256(ref_val)
+                        fid = uploaded_by_sha.get(digest)
+                        if not fid:
+                            upload_key = f'up8file-{digest[:32]}'
+                            up_res = up8_provider.up8_upload_file(
+                                base_url, api_key, ref_val, idempotency_key=upload_key,
+                            )
+                            fid = str(up_res['fileId']).strip()
+                            uploaded_by_sha[digest] = fid
+                        resolved_file_ids.append(fid)
+            _, _, payload = build_provider_payload(
+                offering, prompt=prompt, kind=kind, params=params,
+                ref_images=resolved_file_ids, allow_dry_run_local_refs=False,
+            )
+            # Zero-billing live estimate before charging / submitting.
+            est_raw = up8_provider.up8_http_json(
+                f'{base_url}/v1/generations/estimate', api_key=api_key,
+                method='POST', payload=payload, timeout=30, retryable=True,
+            )
+            live_cost = up8_provider.parse_up8_estimate(est_raw)
+            if budget is not None and _nonnegative_amount(live_cost['amount']) > _nonnegative_amount(budget):
+                raise ValueError('Estimated generation cost exceeds the budget.')
+            job = ledger.update_reserved_cost(job_id, live_cost)
+        except Exception:
+            ledger.release_unsubmitted(job_id)
+            raise
+    elif stage:
         try:
             _, _, payload = build_provider_payload(offering, prompt=prompt, params=params,
                                                    idempotency_key=key, **stage())
@@ -1786,10 +2053,16 @@ def execute_generation(
             raise
     headers = {'Authorization': f'Bearer {api_key}'}
     try:
-        response = _http_json(
-            f'{base_url}{endpoint}', method='POST', headers={**headers, 'Idempotency-Key': key},
-            payload=payload, timeout=90,
-        )
+        if is_up8:
+            response = up8_provider.up8_http_json(
+                f'{base_url}{endpoint}', api_key=api_key, method='POST',
+                headers={'Idempotency-Key': key}, payload=payload, timeout=90, retryable=True,
+            )
+        else:
+            response = _http_json(
+                f'{base_url}{endpoint}', method='POST', headers={**headers, 'Idempotency-Key': key},
+                payload=payload, timeout=90,
+            )
         if not isinstance(response, dict):
             raise ValueError('Invalid submit response.')
         task_id = str(response.get('id') or response.get('task_id') or '').strip() or None
@@ -1803,6 +2076,13 @@ def execute_generation(
                 if not media:
                     raise ValueError('No recoverable provider response.')
                 job = ledger.update(job_id, status='downloading', media=media)
+    except up8_provider.Up8ApiError as exc:
+        if 400 <= exc.status < 500:
+            ledger.release_unsubmitted(job_id)
+            raise RuntimeError(exc.safe_message) from None
+        message = 'Submission outcome is unknown. Check the original job before starting another generation.'
+        ledger.update(job_id, status='submission_unknown', error=message)
+        raise RuntimeError(f'{message} Local job ID: {job_id}') from None
     except Exception:
         message = 'Submission outcome is unknown. Check the original job before starting another generation.'
         ledger.update(job_id, status='submission_unknown', error=message)
@@ -1820,6 +2100,51 @@ def test_provider_connection(provider_id: str, *, engine_dir=None) -> dict:
     prov = doc['providers'].get(pid)
     if not prov:
         return {'status': 'failed', 'error': f'Unknown provider: {pid}'}
+    if up8_provider.is_up8_provider(prov):
+        out = {'provider_id': pid, 'catalog_ok': False, 'auth_ok': False, 'model_count': 0, 'message': ''}
+        api_key = str(prov.get('api_key') or '').strip()
+        if not api_key:
+            out['auth_error'] = 'UpUp（UP8）未填写 API Key，请填入后再测试连通或同步目录。'
+            out['message'] = out['auth_error']
+            out['status'] = 'failed'
+            return out
+        try:
+            base = up8_provider.normalize_up8_base_url(_validate_http_url(prov.get('base_url') or up8_provider.UP8_DEFAULT_BASE_URL, 'base_url'))
+        except ValueError as exc:
+            out['auth_error'] = str(exc)
+            out['status'] = 'failed'
+            return out
+        try:
+            res = up8_provider.up8_http_json(f'{base}/v1/models', api_key=api_key, timeout=15, retryable=True)
+            out['auth_ok'] = True
+            out['catalog_ok'] = True
+            raw_models = res.get('data') if isinstance(res, dict) and isinstance(res.get('data'), list) else []
+            out['auth_model_count'] = len(raw_models)
+            norm = up8_provider.normalize_up8_catalog(res if isinstance(res, dict) else {}, provider_id=pid, base_url=base)
+            out['model_count'] = len(norm['models'])
+        except Exception as exc:
+            out['auth_ok'] = False
+            out['auth_error'] = str(exc)
+            out['status'] = 'failed'
+            return out
+        try:
+            acc = up8_provider.up8_http_json(f'{base}/v1/account', api_key=api_key, timeout=15, retryable=True)
+            if isinstance(acc, dict):
+                out['account_ok'] = True
+                if acc.get('balancePoints') is not None:
+                    out['balance_points'] = acc.get('balancePoints')
+                if acc.get('balanceCny') is not None:
+                    out['balance_cny'] = acc.get('balanceCny')
+                if acc.get('pointsPerCny') is not None:
+                    out['points_per_cny'] = acc.get('pointsPerCny')
+                if acc.get('currency'):
+                    out['currency'] = str(acc.get('currency'))
+        except Exception as exc:
+            out['account_ok'] = False
+            out['account_error'] = str(exc)
+            out['message'] = '模型鉴权通过，但余额接口未可读。'
+        out['status'] = 'ok'
+        return out
     base_url = str(prov.get('base_url') or '').rstrip('/')
     out = {'provider_id': pid, 'catalog_ok': False, 'auth_ok': None, 'model_count': 0, 'message': ''}
     # 1. Public catalog check
@@ -1862,7 +2187,7 @@ def main(argv=None):
     if hasattr(sys.stdin, 'reconfigure'):
         sys.stdin.reconfigure(encoding='utf-8')
 
-    parser = argparse.ArgumentParser(description='Lightweight pluggable media API CLI (Wuwu / Orbis / OpenAI-compatible BYOK)')
+    parser = argparse.ArgumentParser(description='Lightweight pluggable media API CLI (Wuwu / Orbis / UpUp UP8 / OpenAI-compatible BYOK)')
     sub = parser.add_subparsers(dest='subcommand', required=True)
 
     p_list = sub.add_parser('providers', help='List masked providers and optional quick-fill templates')
@@ -1871,11 +2196,11 @@ def main(argv=None):
     p_add = sub.add_parser('add', help='Add or update a provider')
     p_add.add_argument('--id', required=True)
     p_add.add_argument('--name')
-    p_add.add_argument('--kind', choices=('orbis', 'wuwu', 'custom'), default='custom')
+    p_add.add_argument('--kind', choices=('orbis', 'wuwu', 'up8', 'custom'), default='custom')
     p_add.add_argument('--base-url', required=True)
     p_add.add_argument('--catalog-url')
-    p_add.add_argument('--protocol', choices=('auto', 'openai-tasks', 'openai-images', 'wuwu-videos'), default='openai-tasks')
-    p_add.add_argument('--download-auth', choices=('same_origin', 'always', 'never'), default='same_origin')
+    p_add.add_argument('--protocol', choices=('auto', 'openai-tasks', 'openai-images', 'wuwu-videos', up8_provider.UP8_PROTOCOL), default=None)
+    p_add.add_argument('--download-auth', choices=('same_origin', 'always', 'never'), default=None)
     p_add.add_argument('--api-key')
 
     p_rate = sub.add_parser('model-rate', help='Set or clear a local estimate for a custom model')
@@ -1895,13 +2220,14 @@ def main(argv=None):
     p_test = sub.add_parser('test', help='Zero-billing connectivity & auth check')
     p_test.add_argument('--provider', required=True)
 
-    p_est = sub.add_parser('estimate', help='Estimate request cost from cached catalog pricing rules')
+    p_est = sub.add_parser('estimate', help='Estimate request cost from cached catalog pricing rules (or live UpUp estimate with --prompt)')
     p_est.add_argument('--provider', required=True)
     p_est.add_argument('--model', required=True)
     p_est.add_argument('--offering-key')
     p_est.add_argument('--duration', type=float)
     p_est.add_argument('--resolution')
     p_est.add_argument('--aspect-ratio')
+    p_est.add_argument('--prompt')
 
     p_jobs = sub.add_parser('jobs', help='List local generation jobs')
     p_jobs.add_argument('--project-id')
@@ -1942,13 +2268,14 @@ def main(argv=None):
     if cmd == 'providers':
         res = mask_provider_config(include_models=bool(args.include_models))
     elif cmd == 'add':
+        is_up8_cmd = args.kind == 'up8' or args.protocol == up8_provider.UP8_PROTOCOL
         patch = {
             'id': args.id,
-            'name': args.name or args.id,
-            'kind': args.kind,
+            'name': args.name or ('UpUp（UP8）' if is_up8_cmd and args.id == 'up8' else args.id),
+            'kind': 'up8' if is_up8_cmd else args.kind,
             'base_url': args.base_url,
-            'protocol': args.protocol,
-            'download_auth': args.download_auth,
+            'protocol': args.protocol or (up8_provider.UP8_PROTOCOL if is_up8_cmd else 'openai-tasks'),
+            'download_auth': args.download_auth or ('never' if is_up8_cmd else 'same_origin'),
             'enabled': True,
         }
         if args.catalog_url is not None:
@@ -1966,7 +2293,7 @@ def main(argv=None):
     elif cmd == 'test':
         res = test_provider_connection(args.provider)
     elif cmd == 'estimate':
-        _, model_entry, offering = resolve_model_offering(args.provider, args.model, args.offering_key)
+        prov_cfg, model_entry, offering = resolve_model_offering(args.provider, args.model, args.offering_key)
         params = {}
         if args.duration is not None:
             params['duration'] = args.duration
@@ -1974,11 +2301,29 @@ def main(argv=None):
             params['resolution'] = args.resolution
         if args.aspect_ratio:
             params['aspect_ratio'] = args.aspect_ratio
+        if args.prompt and offering.get('protocol') == up8_provider.UP8_PROTOCOL:
+            api_key = _resolve_api_key(prov_cfg, offering)
+            if not api_key:
+                raise ValueError('UpUp 远程实时报价需要已配置 API Key。')
+            base = up8_provider.normalize_up8_base_url(_validate_http_url(prov_cfg.get('base_url') or up8_provider.UP8_DEFAULT_BASE_URL, 'provider.base_url'))
+            _, _, up8_payload = build_provider_payload(offering, prompt=args.prompt, params=params)
+            est_raw = up8_provider.up8_http_json(
+                f'{base}/v1/generations/estimate', api_key=api_key,
+                method='POST', payload=up8_payload, timeout=30, retryable=True,
+            )
+            cost_est = up8_provider.parse_up8_estimate(est_raw)
+            pricing_source = 'live_estimate'
+        else:
+            cost_est = estimate_request_cost(offering, params)
+            pricing_source = 'local_catalog'
+            if offering.get('protocol') == up8_provider.UP8_PROTOCOL:
+                cost_est = {**cost_est, 'source': 'local_catalog'}
         res = {
             'provider': args.provider,
             'model': model_entry['id'],
             'offering_key': offering['offering_key'],
-            'cost_estimate': estimate_request_cost(offering, params),
+            'pricing_source': pricing_source,
+            'cost_estimate': cost_est,
         }
     elif cmd == 'jobs':
         res = generation_jobs(args.project_id, engine_dir=args.engine_dir)

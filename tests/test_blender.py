@@ -89,6 +89,34 @@ class BlenderBackendUnitTests(unittest.TestCase):
             self.assertEqual(st_missing['status'], 'unavailable')
             self.assertFalse(st_missing['available'])
 
+    def test_discover_blender_exe_supports_official_blender_path_and_precedence(self):
+        with tempfile.TemporaryDirectory(prefix='oe-bl-env-') as tmp:
+            root = Path(tmp)
+            p_explicit = root / 'explicit' / 'blender.exe'
+            p_oe = root / 'oe' / 'blender.exe'
+            p_legacy = root / 'legacy' / 'blender.exe'
+            p_official = root / 'official' / 'blender.exe'
+            for p in (p_explicit, p_oe, p_legacy, p_official):
+                p.parent.mkdir(parents=True)
+                p.write_text('exe', encoding='utf-8')
+
+            with patch.dict(os.environ, {'BLENDER_PATH': str(p_official)}, clear=True):
+                self.assertEqual(runtime_paths.discover_blender_exe(), p_official.resolve())
+                self.assertEqual(runtime_paths.discover_blender_exe(str(p_explicit)), p_explicit.resolve())
+            with patch.dict(os.environ, {'BLENDER_EXE': str(p_legacy), 'BLENDER_PATH': str(p_official)}, clear=True):
+                self.assertEqual(runtime_paths.discover_blender_exe(), p_legacy.resolve())
+            with patch.dict(
+                os.environ,
+                {
+                    'OPENEDIT_BLENDER_EXE': str(p_oe),
+                    'BLENDER_EXE': str(p_legacy),
+                    'BLENDER_PATH': str(p_official),
+                },
+                clear=True,
+            ):
+                self.assertEqual(runtime_paths.discover_blender_exe(), p_oe.resolve())
+                self.assertEqual(runtime_paths.discover_blender_exe(str(p_explicit)), p_explicit.resolve())
+
     def test_skills_search_and_read_skill_safety(self):
         with tempfile.TemporaryDirectory(prefix='oe-bl-sk-') as tmp:
             skills_root = _create_fake_skills_tree(Path(tmp))

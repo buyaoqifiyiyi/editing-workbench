@@ -7,6 +7,11 @@ import re
 import sys
 import unicodedata
 
+from .ec_motion_bindings import (
+    EC_MOTION_RECIPE_BINDINGS,
+    match_recipe_bindings,
+)
+
 RUNTIME = Path(__file__).resolve().parent / 'runtime'
 
 FILMCRAFT_SEARCH_BINS_TOOL = {
@@ -63,6 +68,7 @@ _SCRIPTS = {
     'captions': ('captions.py', 'Map transcript or SRT cues into editable captions and optional karaoke highlights.'),
     'tracking': ('tracking.py', 'Offline single-object ROI tracking via OpenCV CSRT.'),
     'tracking-apply': ('tracking_apply.py', 'Apply tracked trajectory into position keyframes on an edit plan.'),
+    'mixed-media': ('mixed_media.py', 'Offline multi-track LK/homography mixed-media tracking, EffectCraft keyframe bridge, occluded compositing, and drift/diversity audit.'),
     'sam2': ('sam2_mask.py', 'Optional Meta SAM 2 (Apache-2.0) point/box arbitrary-object segmentation -> ProRes 4444 matte + tracking.json.'),
     'music-gen': ('music_gen.py', 'Optional ACE-Step 1.5 (MIT) commercial-ready BGM generation via local CUDA venv or Google Colab GPU.'),
     'auto-cut': ('auto_cut.py', 'Remove silence via Silero VAD ONNX or FFmpeg silencedetect and generate a validated rough-cut plan.'),
@@ -87,13 +93,13 @@ _SCRIPTS = {
     'manim': ('manim_render.py', 'Optional Manim Community (MIT) math/science/algorithm animation renderer -> locked ProRes 4444 RGBA .mov or CFR MP4.'),
     'blender': ('blender_backend.py', 'Optional local Blender 5.2+ headless renderer, GLB studio/turntable renderer (colab-3d local bridge), and on-demand EL4CTEO/blender-skills runner -> locked ProRes 4444 RGBA .mov or CFR MP4.'),
     'audit': ('audit_project.py', 'Audit an edit plan, optional export/overlays strict decode, source overlaps, beat alignment, loudness QC, and contact sheet.'),
-    'editorial-ops': ('editorial_ops.py', 'Deterministic editorial craft ops: match-cut alignment, multicam timecode/audio sync & switching, rhythmic pause injection, and pacing reshapers.'),
+    'editorial-ops': ('editorial_ops.py', 'Deterministic editorial craft ops: 36 FilmCraft editorial recipes (list-fc-recipes/try-edit/review-edit), match-cut alignment, multicam sync & switching, pause injection, and pacing reshapers.'),
     'style-profile': ('style_profiles.py', 'Inspect executable genre style profiles (13 presets including theatrical_anime) or scaffold a starter edit plan with style_profile and action_card.'),
     'bootstrap': ('bootstrap_tools.py', 'Tiered installer and readiness checker for external open-source tools and offline AI model weights.'),
     'cloud': ('cloud_runtime.py', 'Inspect 3-layer zero-compute Colab+Drive cloud readiness, manage cloud-manifest.json, stop active Colab sessions, and run rclone-backed high-VRAM cloud tasks.'),
     'extensions': ('extensions.py', 'Inspect, install, or uninstall the Antigravity Video Workbench core plugin, on-demand sub-plugins (gflow/colab/libtv/hyperframes/motion), and optional offline AI packs.'),
     'retouch-bridge': ('retouch_bridge.py', 'Exchange frames, layered .pcraft compositions, RGBA overlays, and .cube LUTs with Retouch Workbench (PS).'),
-    'media-api': ('media_providers.py', 'Lightweight pluggable BYOK media API CLI (Wuwu / Orbis / OpenAI-compatible): manage providers, sync catalogs, estimate cost, test auth, and generate media with optional auto-CFR normalization.'),
+    'media-api': ('media_providers.py', 'Lightweight pluggable BYOK media API CLI (Wuwu / Orbis / UpUp UP8 / OpenAI-compatible): manage providers, sync catalogs, estimate cost, test auth, and generate media with optional auto-CFR normalization.'),
     'canvas': ('canvas_store.py', 'Lightweight multi-project visual canvas store: manage isolated projects, upsert assets/prompts/shots, generate directly via BYOK media APIs onto canvas, and export starter edit-plan.json.'),
     'checks': ('run_checks.py', 'Run registered open-source self-checks in isolated temporary directories.'),
 }
@@ -220,6 +226,20 @@ def _list_param(flag, item_type='string', *, required=False, repeat=False, lengt
         spec['description'] = description
     return spec
 
+
+_PROMPT_CRAFT_GENRE_CHOICES = (
+    'beauty_cosmetics', 'food_beverage', 'hardware_3c', 'fashion_luxury', 'automotive_brand',
+    'short_drama', 'ai_comic_drama', 'theatrical_anime', 'ecommerce_ugc', 'corporate_promo',
+    'explainer_mv_trailer', 'mixed_media', 'mixed-media', 'mixedmedia',
+)
+_PROMPT_CRAFT_MODEL_CHOICES = (
+    'veo', 'omni', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan',
+    'vidu', 'luma', 'pixverse', 'omnihuman', 'flux', 'midjourney', 'gpt_image', 'seedream',
+    'nano3', 'qwen_image', 'omni-1.2', 'omni-1.2-flash', 'omni_1_2_flash', 'seedance-2.6',
+    'seedance-2.5', 'happywan-prime', 'kling-o3', 'kling-v3-omni', 'kling-v4', 'kling-v4-5',
+    'kling-motion', 'kling-v3-motion-control', 'mj', 'niji', 'niji6', 'niji7', 'niji8',
+)
+_KNOWLEDGE_STAGE_CHOICES = ('script', 'storyboard', 'prompt', 'edit', 'review')
 
 OPERATION_SCHEMAS = {
     'voiceover': {'params': {
@@ -625,6 +645,10 @@ OPERATION_SCHEMAS = {
         'offset_y': _num_param('--offset-y'),
         'out': _str_param('--out', required=True, description='New output plan JSON path'),
     }},
+    'mixed-media': {'params': {
+        'spec': _str_param('--spec', required=True, description='Path to mixed-media multi-track spec JSON'),
+        'out': _str_param('--out', required=True, description='New output directory for tracked JSON and diagnostic PNGs'),
+    }},
     'auto-cut': {'params': {
         'input': _str_param('--input', required=True, description='Local video or audio file with an audio stream'),
         'out': _str_param('--out', required=True, description='New output directory for cuts.json and edit-plan.json'),
@@ -964,7 +988,7 @@ OPERATION_SCHEMAS = {
                 'cast_bible': _str_param('--cast-bible'),
                 'shots': _str_param('--shots'),
                 'workflow_mode': _str_param('--workflow-mode', choices=('motion_first', 'hybrid_precision', 'continuity_first', 'performance_driven')),
-                'genre': _str_param('--genre', choices=('beauty_cosmetics', 'food_beverage', 'hardware_3c', 'fashion_luxury', 'automotive_brand', 'short_drama', 'ai_comic_drama', 'theatrical_anime', 'ecommerce_ugc', 'corporate_promo', 'explainer_mv_trailer')),
+                'genre': _str_param('--genre', choices=_PROMPT_CRAFT_GENRE_CHOICES),
             },
             'image': {
                 'prompt': _str_param('--prompt', required=True),
@@ -1036,11 +1060,22 @@ OPERATION_SCHEMAS = {
                 'category': _str_param('--category', choices=('all', 'camera', 'phase', 'scale', 'lens', 'lighting', 'film_stock', 'optical_filter', 'reference_strategies', 'models', 'workflows', 'genres', 'model_profiles', 'blueprints', 'prompt_blueprints')),
             },
             'route': {
-                'genre': _str_param('--genre', required=True, choices=('beauty_cosmetics', 'food_beverage', 'hardware_3c', 'fashion_luxury', 'automotive_brand', 'short_drama', 'ai_comic_drama', 'theatrical_anime', 'ecommerce_ugc', 'corporate_promo', 'explainer_mv_trailer')),
+                'genre': _str_param('--genre', choices=_PROMPT_CRAFT_GENRE_CHOICES, description='Optional production genre; omit when routing directly from --brief'),
+                'brief': _str_param('--brief', description='Optional creative brief or scene summary for cross-genre automatic knowledge routing'),
+                'stage': _str_param('--stage', choices=_KNOWLEDGE_STAGE_CHOICES, description='Workflow stage: script, storyboard, prompt, edit, or review'),
                 'shot_role': _str_param('--shot-role', choices=('sensory_broll', 'product_action', 'hero_packshot', 'dialogue_continuity', 'performance_ugc', 'complex_vfx')),
+                'model': _str_param('--model', choices=_PROMPT_CRAFT_MODEL_CHOICES),
+                'submodel': _str_param('--submodel'),
+                'medium': _str_param('--medium', choices=('live_action', '3d_animation', '2d_anime')),
+                'duration': _num_param('--duration'),
+                'ref': _list_param('--ref', 'string', repeat=True),
+                'is_video': _bool_param('--is-video'),
+                'has_initial_frame': _bool_param('--has-initial-frame'),
+                'has_end_frame': _bool_param('--has-end-frame'),
+                'project_dir': _str_param('--project-dir', description='Optional local project directory to read project-scoped edit review and feedback memory (read-only)'),
             },
             'compile': {
-                'model': _str_param('--model', choices=('veo', 'omni', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan', 'vidu', 'luma', 'pixverse', 'omnihuman', 'flux', 'midjourney', 'gpt_image', 'seedream', 'nano3', 'qwen_image')),
+                'model': _str_param('--model', choices=_PROMPT_CRAFT_MODEL_CHOICES),
                 'submodel': _str_param('--submodel'),
                 'medium': _str_param('--medium', choices=('live_action', '3d_animation', '2d_anime')),
                 'lang': _str_param('--lang', choices=('zh', 'en')),
@@ -1090,13 +1125,13 @@ OPERATION_SCHEMAS = {
                 'shots': _str_param('--shots'),
                 'cast_bible': _str_param('--cast-bible'),
                 'workflow_mode': _str_param('--workflow-mode', choices=('motion_first', 'hybrid_precision', 'continuity_first', 'performance_driven')),
-                'genre': _str_param('--genre', choices=('beauty_cosmetics', 'food_beverage', 'hardware_3c', 'fashion_luxury', 'automotive_brand', 'short_drama', 'ai_comic_drama', 'theatrical_anime', 'ecommerce_ugc', 'corporate_promo', 'explainer_mv_trailer')),
+                'genre': _str_param('--genre', choices=_PROMPT_CRAFT_GENRE_CHOICES),
                 'quick': _bool_param('--quick', 'Skip default triad/richness/viral storyboard checks for a quick compile'),
                 'out': _str_param('--out'),
             },
             'lint': {
                 'prompt': _str_param('--prompt'),
-                'model': _str_param('--model', choices=('veo', 'omni', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan', 'vidu', 'luma', 'pixverse', 'omnihuman', 'flux', 'midjourney', 'gpt_image', 'seedream', 'nano3', 'qwen_image')),
+                'model': _str_param('--model', choices=_PROMPT_CRAFT_MODEL_CHOICES),
                 'submodel': _str_param('--submodel'),
                 'medium': _str_param('--medium', choices=('live_action', '3d_animation', '2d_anime')),
                 'duration': _num_param('--duration'),
@@ -1117,8 +1152,51 @@ OPERATION_SCHEMAS = {
                 'triad_gate': _bool_param('--triad-gate', 'Run pre-shoot Screenwriter + Director + Editor paper-edit triad audit on --shots'),
                 'paper_edit_out': _str_param('--paper-edit-out', description='Write openedit.paper_edit.v1 pre-shoot timeline skeleton JSON from --shots'),
                 'workflow_mode': _str_param('--workflow-mode', choices=('motion_first', 'hybrid_precision', 'continuity_first', 'performance_driven')),
-                'genre': _str_param('--genre', choices=('beauty_cosmetics', 'food_beverage', 'hardware_3c', 'fashion_luxury', 'automotive_brand', 'short_drama', 'ai_comic_drama', 'theatrical_anime', 'ecommerce_ugc', 'corporate_promo', 'explainer_mv_trailer')),
+                'genre': _str_param('--genre', choices=_PROMPT_CRAFT_GENRE_CHOICES),
                 'quick': _bool_param('--quick', 'Opt out of default triad/richness/viral checks when linting --shots'),
+            },
+            'optimize': {
+                'prompt': _str_param('--prompt', description='Single prompt text to optimize or verify (mutually exclusive with --shots)'),
+                'shots': _str_param('--shots', description='Storyboard JSON path to optimize per shot (mutually exclusive with --prompt)'),
+                'model': _str_param('--model', choices=_PROMPT_CRAFT_MODEL_CHOICES),
+                'submodel': _str_param('--submodel'),
+                'medium': _str_param('--medium', choices=('live_action', '3d_animation', '2d_anime')),
+                'genre': _str_param('--genre', choices=_PROMPT_CRAFT_GENRE_CHOICES),
+                'duration': _num_param('--duration'),
+                'aspect': _str_param('--aspect'),
+                'ref': _list_param('--ref', 'string', repeat=True),
+                'is_video': _bool_param('--is-video'),
+                'has_initial_frame': _bool_param('--has-initial-frame'),
+                'has_end_frame': _bool_param('--has-end-frame'),
+                'feedback': _str_param('--feedback', description='Free-text revision feedback for a single shot'),
+                'review': _str_param('--review', description='Path to structured review JSON (issues/keep/edits/reference_checks/outcome)'),
+                'media': _str_param('--media', description='Local generated image or video path for on-demand motion/visual evidence'),
+                'candidate': _str_param('--candidate', description='External or hand-edited candidate prompt to verify against original constraints'),
+                'record_case': _bool_param('--record-case', 'Explicitly record a reviewed outcome into the local sanitized SQLite case library'),
+                'out': _str_param('--out', description='Optional new JSON output path (refuses overwrite)'),
+            },
+            'corpus-build': {
+                'source': _str_param('--source', required=True, description='Local directory containing public canvas JSON files or research root with canvases/'),
+                'out': _str_param('--out', description='Optional new JSON output path (refuses overwrite)'),
+            },
+            'corpus-status': {
+                'out': _str_param('--out', description='Optional new JSON output path (refuses overwrite)'),
+            },
+            'corpus-search': {
+                'brief': _str_param('--brief', required=True, description='Creative brief or shot description for similar real-work example search'),
+                'model': _str_param('--model', choices=_PROMPT_CRAFT_MODEL_CHOICES),
+                'submodel': _str_param('--submodel'),
+                'medium': _str_param('--medium', choices=('live_action', '3d_animation', '2d_anime')),
+                'genre': _str_param('--genre', choices=_PROMPT_CRAFT_GENRE_CHOICES),
+                'duration': _num_param('--duration'),
+                'ref': _list_param('--ref', 'string', repeat=True),
+                'is_video': _bool_param('--is-video'),
+                'limit': _num_param('--limit', 'integer'),
+                'out': _str_param('--out', description='Optional new JSON output path (refuses overwrite)'),
+            },
+            'compare': {
+                'input': _str_param('--input', required=True, description='Local JSON file describing base_prompt, baseline_config, and variants for A/B comparison'),
+                'out': _str_param('--out', description='Optional new JSON output path (refuses overwrite)'),
             },
         },
     },
@@ -1597,6 +1675,21 @@ OPERATION_SCHEMAS = {
                 'preset': _str_param('--preset', required=True, choices=('contrast_3s1l', 'decel_to_slowmo', 'trailer_accel_brake', 'prune_dead_process', 'scene_group_order')),
                 'scale_syntax': _str_param('--scale-syntax', choices=('detail_to_reveal', 'establish_to_detail')),
             },
+            'try-edit': {
+                'plan': _str_param('--plan', required=True, description='Path to existing baseline edit-plan.json (never modified)'),
+                'out': _str_param('--out', required=True, description='New output path for candidate edit-plan.json (refuses overwrite)'),
+                'brief': _str_param('--brief', required=True, description='Natural-language viewer goal or editorial problem (no recipe flag)'),
+                'clip_index': _num_param('--clip-index', 'integer', description='0-based target clip index on main_track (default 0)'),
+                'inputs': _str_param('--inputs', description='Optional local JSON path or inline JSON object binding real text, media paths, window, or audio_index/offset_sec'),
+            },
+            'review-edit': {
+                'audit': _str_param('--audit', required=True, description='Path to an existing audit-report.json with openedit.edit_review.v1'),
+                'feedback': _str_param('--feedback', required=True, description='Local JSON path or inline JSON object recording verified Agent inspection or explicit user feedback'),
+                'export': _str_param('--export', description='Optional exported media path to verify SHA-256 against audit-report.json before recording'),
+            },
+            'list-fc-recipes': {
+                'family': _str_param('--family', choices=('narrative', 'emotion', 'transition', 'rhythm', 'audiovisual', 'information'), description='Optional editorial family filter (6 families x 6 = 36 FC recipes)'),
+            },
         },
     },
     'style-profile': {
@@ -1718,10 +1811,10 @@ OPERATION_SCHEMAS = {
             'add': {
                 'id': _str_param('--id', required=True),
                 'name': _str_param('--name'),
-                'kind': _str_param('--kind', choices=('orbis', 'wuwu', 'custom')),
+                'kind': _str_param('--kind', choices=('orbis', 'wuwu', 'up8', 'custom')),
                 'base_url': _str_param('--base-url', required=True),
                 'catalog_url': _str_param('--catalog-url'),
-                'protocol': _str_param('--protocol', choices=('auto', 'openai-tasks', 'openai-images', 'wuwu-videos')),
+                'protocol': _str_param('--protocol', choices=('auto', 'openai-tasks', 'openai-images', 'wuwu-videos', 'up8-generations')),
                 'download_auth': _str_param('--download-auth', choices=('same_origin', 'always', 'never')),
                 'api_key': _str_param('--api-key'),
             },
@@ -1749,6 +1842,7 @@ OPERATION_SCHEMAS = {
                 'duration': _num_param('--duration', 'number'),
                 'resolution': _str_param('--resolution'),
                 'aspect_ratio': _str_param('--aspect-ratio'),
+                'prompt': _str_param('--prompt'),
             },
             'jobs': {'project_id': _str_param('--project-id'), 'engine_dir': _str_param('--engine-dir')},
             'resume': {'job_id': _str_param('--job-id', required=True), 'engine_dir': _str_param('--engine-dir')},
@@ -2225,6 +2319,8 @@ def read_guide(name):
 
 _KNOWLEDGE_SYNONYMS = (
     (('剧情', '故事', '叙事', '因果', '人物动机'), ('剧情', '故事', '叙事', '人物', '目标', '障碍', '因果')),
+    (('追逐', '跑酷', '踩踏', '蹬跳', '格挡', '闪避', '蓄力', '受力', '反作用力', '动力链', '打击感', '动作设计', '软绵绵'),
+     ('动作', '追逐', '蓄力', '受力', '重心', '预备动作', '跟随', '动力链', '打击感', '失衡')),
     (('平淡', '太平', '节奏', '拖沓', '卡点', '拍点'), ('节奏', '反差', '重音', '动作', '停留', '拍点')),
     (('转场', '接管', '换场', '镜头连接', '画面切换'), ('连接', '转场', '接管', '遮挡', '锚点', '画面')),
     (('小窗', '分屏', '画中画', '蒙版'), ('分层', '分屏', '窗口', '蒙版', '主体', '接管')),
@@ -2336,18 +2432,191 @@ _KNOWLEDGE_SYNONYMS = (
      ('midjourney', 'mj', 'niji', 'ego-browser', 'midjourney.com', 'sref', 'oref', 'raw', '艺术总监', '审美母图', 'look', 'reference/midjourney')),
     (('prompt-craft', '运镜提示词', '电影运镜', '分镜编译', '镜头语言编译', 'dolly_in', 'rack_focus', 'prompt_guard', '媒介防泄漏', '多轨冲突运镜',
       'director-prompt-architecture', 'prompt_blueprints', '空间坐标系', '空间基准', '道具账本', '口型锁', 'speaker lock', '参考图权限', 'reference authority',
-      '俯视图', '多角度分镜', '破站桩', '微距补镜', '局部重拍', '立意反差', '反轮流摆姿势', '微表演'),
-     ('prompt-craft', '运镜', '提示词', '编译', 'dolly_in', 'rack_focus', 'lint', 'prompt_guard', '2d_anime', '3d_animation',
-      'director-prompt-architecture', '空间基准', '道具账本', 'speaker lock', '多角度分镜', '微距补镜', '立意反差')),
+      '俯视图', '多角度分镜', '破站桩', '微距补镜', '局部重拍', '立意反差', '反轮流摆姿势', '微表演',
+      '提示词优化', 'prompt-optimization', '反馈修订', '反向验证', '语义约束', '案例库', 'scmapr', 'rapo',
+      '真实作品检索', '相似案例', 'corpus-build', 'corpus-search', 'corpus-status', '导演转译', '资产适用性', '知识完整性', 'ab对照', 'compare'),
+     ('prompt-craft', '运镜', '提示词', '编译', 'dolly_in', 'rack_focus', 'lint', 'optimize', 'prompt_guard', '2d_anime', '3d_animation',
+      'director-prompt-architecture', 'prompt-optimization', '空间基准', '道具账本', 'speaker lock', '多角度分镜', '微距补镜', '立意反差', '反馈修订', '案例库',
+      'corpus-build', 'corpus-search', 'corpus-status', 'compare', '相似案例', '导演转译', '资产适用性', '知识完整性')),
     (('白模', '白膜', '红白模', '素体', '球关节', '白盒', '预演', '照片反解', '渲染前体检', 'whitebox', 'mannequin', 'video-to-mannequin', 'scene.json', 'photo-grid'),
      ('whitebox', '白模', '红白模', '白盒', '预演', '照片反解', 'probe', 'scene.json', 'mannequin', 'whitebox-mannequin')),
     (('aigc工作流', '动势优先', 'motion_first', '美妆', '化妆品', '护肤', '香氛', '死板', '不用关键帧', 'r2v', 't2v', 'i2v', 'v2v', 'ingredients', '多图参考', '全能参考', '动作迁移', '产品替换', '重打光'),
      ('aigc', '动势优先', 'motion_first', '美妆', '化妆品', 'r2v', 't2v', 'i2v', 'v2v', 'ingredients', '多图参考', '产品替换', 'aigc-production-workflows', 'product-promo')),
     (('vidu', 'luma', 'ray 3', 'pixverse', 'omnihuman', 'aleph', 'vace', 'ltx-2', 'hunyuanvideo', 'qwen image', 'qwen-image', 'flux.2', 'kling 3.0', 'kling 4.0', 'wan 2.6', 'wan 2.7', 'wan 3.0', 'seedance 2.5', 'sora停服', '漫剧', 'ugc带货'),
      ('vidu', 'luma', 'pixverse', 'omnihuman', 'aleph', 'vace', 'ltx-2', 'hunyuanvideo', 'qwen', 'flux', 'kling', 'wan', 'seedance', 'sora', 'aigc-production-workflows', 'prompt-compilation-craft')),
+    (('mixed-media', '混合媒介', '动作匹配', '遮挡转场', '拔刀变装', '掌心接物', '手机边框', '虚实合成', '虚实互动', '机位配准', '平面单应', '接触阴影', '规则反转'),
+     ('mixed-media', 'mixed-media-direction', '动作匹配', '遮挡转场', '拼贴', '拔刀变装', '掌心接物', '虚实合成', '机位配准', 'blender', 'effectcraft', 'filmcraft')),
+    (('主体穿插', '图文穿插', '前后穿插', '标题遮挡', '主体遮挡', '人物遮挡文字', 'subject_interleave_stage'),
+     ('subject_interleave_stage', '主体', '穿插', '遮挡', 'headline_image', 'headline_image_y', 'interleave', 'matting')),
+    (('字内视频', '字中视频', '字中画', '文字镂空', '镂空文字', '文字遮罩', 'text_video_knockout'),
+     ('text_video_knockout', '字内', '字中', '镂空', '遮罩', 'track_matte', 'alpha', 'video')),
 )
 _KNOWLEDGE_STOP = frozenset(('如何', '怎么', '这个', '那个', '一个', '我们', '需要', '可以', '应该', '一下', '问题', '什么'))
 _ANCHOR_RE = re.compile(r'^<a\s+id=["\']([^"\']+)["\']\s*>\s*</a>\s*$')
+
+# Cross-workbench unified capability grading levels.
+_CAPABILITY_LEVELS = frozenset({'executable', 'approximation', 'reference'})
+
+_EXECUTABLE_RECIPE_BINDINGS = (
+    {
+        'recipe': 'subject_interleave_stage',
+        'status': 'executable',
+        'guide': 'reference/subject-graphic-interleave',
+        'guides': ('reference/subject-graphic-interleave', 'reference/layered-reveal', 'reference/recipes'),
+        'triggers': (
+            'subject_interleave_stage',
+            '主体穿插', '图文穿插', '前后穿插', '标题遮挡', '主体遮挡',
+            '人物遮挡文字', '大字在主体背后', '文字在人物后面', '破框穿插',
+        ),
+        'key_param_names': (
+            'foreground', 'background', 'headline_image', 'headline_image_x', 'headline_image_y',
+            'headline', 'headline_y', 'fg_scale', 'parallax_depth', 'ring_count', 'interleave_split',
+            'camera_motion', 'kicker',
+        ),
+        'verification': (
+            'openedit render-overlay --spec <overlay.json> --out <dir> --no-video',
+            'openedit audit --plan <edit-plan.json> --out <dir> (editorial_qc.interleave_qc)',
+        ),
+        'limitations': (
+            '默认 audit 仅对静态本地 RGBA 前景图与 headline_image 按计划变换做 plan_transform_estimate 估算；'
+            '纯原生 headline 文本、视频前景或无 Alpha 通道素材返回 unverifiable，须实渲染抽帧复核；'
+            '非绿幕复杂背景人物须先经 openedit matting 输出透明 Alpha。'
+        ),
+        'overlay_template': {
+            'name': 'subject_interleave',
+            'track': 'overlay',
+            'start': 0.0,
+            'duration': 3.0,
+            'recipe': 'subject_interleave_stage',
+            'params': {
+                'foreground': '<local-rgba-cutout-or-prores4444>',
+                'headline_image': '<local-rgba-headline-plate>',
+                'headline_image_x': 0.5,
+                'headline_image_y': 0.42,
+                'fg_scale': 100.0,
+                'parallax_depth': 0.35,
+                'ring_count': 0,
+            },
+        },
+    },
+    {
+        'recipe': 'text_video_knockout',
+        'status': 'executable',
+        'guide': 'reference/text-in-scene',
+        'guides': ('reference/text-in-scene', 'reference/recipes', 'reference/course-techniques-openedit'),
+        'triggers': (
+            'text_video_knockout',
+            '字内视频', '字中视频', '字中画', '文字镂空', '镂空文字', '文字遮罩', '字形内放活视频',
+        ),
+        'key_param_names': (
+            'video', 'text', 'subtitle', 'bg_color', 'bg_opacity',
+            'stroke_color', 'stroke_width', 'size', 'zoom_start', 'zoom_end', 'position_y',
+        ),
+        'verification': (
+            'openedit render-overlay --spec <overlay.json> --out <dir> --no-video',
+            'openedit preview / openedit audit --plan <edit-plan.json> --out <dir>',
+        ),
+        'limitations': (
+            '依赖 EffectCraft 文本 Alpha 轨道遮罩实时透视下方视频；细笔划字体或高光过曝素材会降低可读性，'
+            'bg_opacity=0 透明直叠主轨时须实渲染抽帧核验反差。'
+        ),
+        'overlay_template': {
+            'name': 'text_knockout',
+            'track': 'overlay',
+            'start': 0.0,
+            'duration': 2.5,
+            'recipe': 'text_video_knockout',
+            'params': {
+                'video': '<local-fill-video>',
+                'text': '<DISPLAY TEXT>',
+                'bg_opacity': 0.0,
+                'stroke_width': 2.0,
+                'position_y': 0.5,
+            },
+        },
+    },
+) + EC_MOTION_RECIPE_BINDINGS
+
+_OVERLAY_RECIPES_META_CACHE = None
+
+
+def _load_overlay_recipes_metadata():
+    global _OVERLAY_RECIPES_META_CACHE
+    if _OVERLAY_RECIPES_META_CACHE is not None:
+        return _OVERLAY_RECIPES_META_CACHE
+    scripts_dir = str((RUNTIME / 'scripts').resolve())
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import overlay_recipes
+    _OVERLAY_RECIPES_META_CACHE = {
+        'recipes': overlay_recipes.list_recipes(),
+        'path_params': {k: tuple(v) for k, v in overlay_recipes.RECIPE_PATH_PARAMS.items()},
+    }
+    return _OVERLAY_RECIPES_META_CACHE
+
+
+def _executable_recipe_entries(bindings):
+    """Assemble live structured executable recipe entries for explicit binding dicts."""
+    if not bindings:
+        return [], {}
+    meta_bundle = _load_overlay_recipes_metadata()
+    recipes_meta = meta_bundle['recipes']
+    path_params = meta_bundle['path_params']
+    entries = []
+    by_guide = {}
+    for binding in bindings:
+        rname = binding['recipe']
+        rmeta = recipes_meta.get(rname)
+        if not rmeta:
+            continue
+        params_meta = rmeta.get('params') or {}
+        required_inputs = [
+            k for k, desc in params_meta.items()
+            if str(desc).strip().lower().startswith('required')
+        ]
+        ordered_keys = [k for k in binding['key_param_names'] if k in params_meta]
+        for k in params_meta:
+            if k not in ordered_keys:
+                ordered_keys.append(k)
+        entry = {
+            'status': binding['status'],
+            'recipe': rname,
+            'description': rmeta.get('description', ''),
+            'required_inputs': required_inputs,
+            'path_inputs': list(path_params.get(rname, ())),
+            'key_params': {k: params_meta[k] for k in ordered_keys},
+            'overlay_template': json.loads(json.dumps(binding['overlay_template'])),
+            'verification': list(binding['verification']),
+            'limitations': binding['limitations'],
+            'guide': binding['guide'],
+        }
+        if binding.get('source_slug'):
+            entry['source_slug'] = binding['source_slug']
+        if binding.get('source_fidelity'):
+            entry['source_fidelity'] = binding['source_fidelity']
+        entries.append(entry)
+        for gname in binding['guides']:
+            by_guide.setdefault(gname, []).append(entry)
+    return entries, by_guide
+
+
+def _matching_executable_recipes(query_norm):
+    """Assemble live structured executable recipe entries from overlay_recipes.py for explicit recipe topic queries."""
+    matched_bindings, _ = match_recipe_bindings(query_norm, _EXECUTABLE_RECIPE_BINDINGS)
+    return _executable_recipe_entries(matched_bindings)
+
+
+def _section_matches_recipe(sec, entry):
+    """Return True if a guide section heading or body explicitly mentions the recipe ID or source_slug."""
+    head_norm = sec['head_norm']
+    body_norm = sec['body_norm']
+    rname = str(entry.get('recipe') or '').casefold()
+    slug = str(entry.get('source_slug') or '').casefold()
+    if rname and (_knowledge_match(rname, head_norm) or _knowledge_match(rname, body_norm)):
+        return True
+    if slug and (_knowledge_match(slug, head_norm) or _knowledge_match(slug, body_norm)):
+        return True
+    return False
 
 _CAPABILITY_TOPIC_ANCHORS = (
     ('filmcraft-editing', ('剪辑', '时间轴', '多轨', '转场', 'filmcraft')),
@@ -2363,6 +2632,7 @@ _CAPABILITY_TOPIC_ANCHORS = (
     ('offline-denoise', ('降噪', 'denoise', 'deepfilternet', 'deep-filter', '神经降噪')),
     ('beat-editing', ('按拍切镜', 'beats', 'beat-apply')),
     ('offline-tracking', ('单目标跟踪', 'tracking')),
+    ('mixed-media', ('mixed-media', '混合媒介', '虚实合成', '动作匹配', '拔刀变装', '掌心接物', '平面单应', '单应追踪', '机位配准', 'camera solver', 'homography', '接触阴影', 'contact shadow', 'shadow catcher')),
     ('sam2-segmentation', ('sam2', 'sam2-segmentation', '任意物体蒙版', '物体抠像', '点选追踪')),
     ('music-gen', ('music-gen', 'ace-step', '原创配乐', '生成配乐', 'mit bgm')),
     ('auto-cut', ('气口', '粗剪', '静音', 'auto-cut', 'silero', 'vad')),
@@ -2380,14 +2650,14 @@ _CAPABILITY_TOPIC_ANCHORS = (
     ('shader-fx', ('shader-fx', 'gl-transitions', 'isf', 'moderngl', 'shader', 'glsl', 'halation', '滤镜', '转场', 'light_wrap', 'layer_motion_blur', '边缘包裹', '亮度蒙版', '不规则转场', 'luma_highlight', 'luma_shadow', 'organic_diagonal_wipe', 'crystal_prism_dissolve', 'anamorphic_whip', 'god_rays', 'glass_refraction', '丁达尔光束', '长虹玻璃', '折射', '宽银幕甩镜', 'impact_flash_invert', 'wushan_hitstop_impact', 'knk_motivated_noir')),
     ('mesh-avatar', ('mesh-avatar', 'mesh_avatar', 'live2d', '立绘动起来', '眨眼', '发丝', '头发飘动', '呼吸', '骨骼', '网格立绘', '虚拟形象', 'mavatar')),
     ('gflow-media', ('gflow', 'google flow', 'veo', 'omni', 'nano banana', 'ai补镜头', 'ai生成素材', '首尾帧桥接', '抽帧桥接')),
-    ('prompt-craft', ('prompt-craft', '运镜提示词', '电影运镜', '分镜编译', '镜头语言编译', 'dolly_in', 'rack_focus', 'prompt_guard', '媒介防泄漏', '多轨冲突运镜', 'viral_gate', 'viral_discipline', '去ai光滑', '无背景音乐', 'canvas blueprint', 'blueprints', '画布蓝图', '断链引用', 'bgm冲突', '辅助板泄漏', 'libtv-canvas-workflows', 'triad-gate', 'triad_gate', '三脑门禁', '纸面粗剪', 'handles_sec', 'cut_motivation', '30度跳切', 'midjourney', 'niji', 'midjourney.com', '--sref', '--oref', 'director-prompt-architecture', 'prompt_blueprints', '空间坐标系', '空间基准', '道具账本', '口型锁', 'speaker lock', '参考图权限', 'reference authority', '俯视图', '多角度分镜', '破站桩', '微距补镜', '局部重拍', '立意反差', '反轮流摆姿势', '微表演')),
+    ('prompt-craft', ('prompt-craft', '运镜提示词', '电影运镜', '分镜编译', '镜头语言编译', 'dolly_in', 'rack_focus', 'prompt_guard', '媒介防泄漏', '多轨冲突运镜', 'viral_gate', 'viral_discipline', '去ai光滑', '无背景音乐', 'canvas blueprint', 'blueprints', '画布蓝图', '断链引用', 'bgm冲突', '辅助板泄漏', 'libtv-canvas-workflows', 'triad-gate', 'triad_gate', '三脑门禁', '纸面粗剪', 'handles_sec', 'cut_motivation', '30度跳切', 'midjourney', 'niji', 'midjourney.com', '--sref', '--oref', 'director-prompt-architecture', 'prompt_blueprints', '空间坐标系', '空间基准', '道具账本', '口型锁', 'speaker lock', '参考图权限', 'reference authority', '俯视图', '多角度分镜', '破站桩', '微距补镜', '局部重拍', '立意反差', '反轮流摆姿势', '微表演', '提示词优化', 'prompt-optimization', '反馈修订', '语义约束', '案例库', 'corpus-build', 'corpus-status', 'corpus-search', 'compare', '相似案例', '导演转译', '资产适用性', '知识完整性', 'ab对照')),
     ('whitebox-previs', ('whitebox', '白模', '白膜', '红白模', '白盒', '素体', '球关节', '照片反解', '渲染前体检', 'mannequin', 'scene.json', 'photo-grid')),
     ('colab-sr', ('colab', 'colab-sr', '超分', '画质增强', '清晰度', 'realesrgan', 'seedvr2', '模糊素材', '视频超分')),
     ('colab-3d', ('colab-3d', 'colab_3d', 'hunyuan3d', '图生3d', 'blender', 'hdri', '3d渲染', '3d拆解', 'poly haven', 'glb')),
     ('blender-3d', ('blender-3d', 'blender-skills', '本机blender', '本机3d', 'render-glb', '3d透明叠层', 'blender渲染', 'blender脚本')),
     ('manim-animation', ('manim', '数学动画', '公式推导', '算法动画', '几何科普', '3b1b', 'manim-animation')),
     ('project-audit', ('audit', '质检', '联系表', 'source_overlaps', '去重审计', 'viral_pacing', '节奏方差', '黑场开场')),
-    ('media-api', ('media-api', 'wuwu', 'orbis', 'openai-video', 'media_providers', 'byok', 'canvas', '制片画布', '多项目画布', 'extract-frame', 'extract-voice', '音色自回灌', '截帧补镜')),
+    ('media-api', ('media-api', 'wuwu', 'orbis', 'up8', 'upup', 'upwow', 'openai-video', 'media_providers', 'byok', 'canvas', '制片画布', '多项目画布', 'extract-frame', 'extract-voice', '音色自回灌', '截帧补镜')),
 )
 
 
@@ -2420,7 +2690,7 @@ def _knowledge_terms(query):
         seen.add(term)
         terms.append(term)
     groups = [targets for triggers, targets in _KNOWLEDGE_SYNONYMS
-              if any(trigger in normalized for trigger in triggers)]
+              if any(_knowledge_match(trigger, normalized) for trigger in triggers)]
     return normalized, terms, groups, hyphen_parts
 
 
@@ -2520,24 +2790,36 @@ def _matching_capability_hints(query_norm, section_norm, capability_index):
     return matched
 
 
-def search_knowledge(query, limit=5):
-    """Search registered bundled Markdown using section BM25, anchors, and capability hints."""
-    if not isinstance(query, str) or not query.strip() or len(query) > 256:
-        raise ValueError('query must be non-empty text of at most 256 characters')
-    if type(limit) is not int or not 1 <= limit <= 20:
-        raise ValueError('limit must be an integer from 1 to 20')
-    normalized, terms, groups, hyphen_parts = _knowledge_terms(query.strip())
-    if not terms and not groups:
-        return {'query': query, 'results': [], 'scope': 'bundled editing guides only'}
+_KNOWLEDGE_CORPUS_CACHE = None
 
+
+def _get_knowledge_corpus():
+    """Load and tokenize registered bundled guides with safe stat-fingerprinted read-only caching."""
+    global _KNOWLEDGE_CORPUS_CACHE
     allowed = RUNTIME.resolve()
-    all_sections, capability_index = [], {}
-    for name in _GUIDES:
-        path = RUNTIME / _GUIDES[name]
+    fingerprint = []
+    valid_entries = []
+    for name, rel in _GUIDES.items():
+        path = RUNTIME / rel
         try:
             resolved = path.resolve(strict=True)
-            if not resolved.is_relative_to(allowed) or path.is_symlink() or path.stat().st_size > 262144:
+            if not resolved.is_relative_to(allowed) or path.is_symlink():
                 continue
+            st = path.stat()
+            if st.st_size > 262144:
+                continue
+        except OSError:
+            continue
+        fingerprint.append((name, str(resolved), st.st_mtime_ns, st.st_size))
+        valid_entries.append((name, path))
+    fp_key = tuple(fingerprint)
+    cached = _KNOWLEDGE_CORPUS_CACHE
+    if cached is not None and cached[0] == fp_key:
+        return cached[1]
+
+    all_sections, capability_index = [], {}
+    for name, path in valid_entries:
+        try:
             lines = path.read_text(encoding='utf-8-sig').splitlines()
         except (OSError, UnicodeError):
             continue
@@ -2545,22 +2827,6 @@ def search_knowledge(query, limit=5):
         all_sections.extend(parsed)
         if name == 'capabilities':
             capability_index.update(anchors)
-
-    if not all_sections:
-        return {'query': query, 'results': [], 'scope': 'bundled editing guides only'}
-
-    query_syn_terms, seen_syn = [], set(terms)
-    for tok in hyphen_parts:
-        if tok not in _KNOWLEDGE_STOP and tok not in seen_syn:
-            seen_syn.add(tok)
-            query_syn_terms.append(tok)
-    for group in groups:
-        for candidate in group:
-            _, syn_tokens = _tokenize_text(candidate)
-            for tok in syn_tokens:
-                if tok not in seen_syn:
-                    seen_syn.add(tok)
-                    query_syn_terms.append(tok)
 
     df = Counter()
     total_body_len, total_head_len = 0, 0
@@ -2576,8 +2842,64 @@ def search_knowledge(query, limit=5):
             df[tok] += 1
 
     num_docs = len(all_sections)
-    avg_body_len = max(1.0, total_body_len / num_docs)
-    avg_head_len = max(1.0, total_head_len / num_docs)
+    corpus = (
+        all_sections,
+        capability_index,
+        df,
+        max(1.0, total_body_len / num_docs) if num_docs else 1.0,
+        max(1.0, total_head_len / num_docs) if num_docs else 1.0,
+    )
+    _KNOWLEDGE_CORPUS_CACHE = (fp_key, corpus)
+    return corpus
+
+
+def search_knowledge(query, limit=5):
+    """Search registered bundled Markdown using section BM25, anchors, and capability hints."""
+    if not isinstance(query, str) or not query.strip() or len(query) > 256:
+        raise ValueError('query must be non-empty text of at most 256 characters')
+    if type(limit) is not int or not 1 <= limit <= 20:
+        raise ValueError('limit must be an integer from 1 to 20')
+    normalized, terms, groups, hyphen_parts = _knowledge_terms(query.strip())
+    if not terms and not groups:
+        return {'query': query, 'results': [], 'executable_recipes': [], 'scope': 'bundled editing guides only'}
+
+    executable_recipes, recipes_by_guide = _matching_executable_recipes(normalized)
+    from . import fc_editorial as _fc_ed
+    from openedit_engine.runtime.scripts import edit_decisions as _ed_mod
+    fc_recipes, _fc_neg = _ed_mod.match_fc_intents_for_query(query.strip(), limit=6)
+    fc_recipe_intents = {r['intent'] for r in fc_recipes}
+    fc_recipe_anchors = {
+        str(r.get('guide') or '').split('#', 1)[1]
+        for r in fc_recipes if '#' in str(r.get('guide') or '')
+    }
+    fc_has_audiovisual = any(r.get('family') == 'audiovisual' for r in fc_recipes)
+    legacy_primary_guides = {
+        entry['guide'] for entry in executable_recipes if not entry.get('source_slug')
+    }
+    legacy_recipes_by_guide = {
+        gname: [r for r in entries if not r.get('source_slug')]
+        for gname, entries in recipes_by_guide.items()
+    }
+
+    all_sections, capability_index, df, avg_body_len, avg_head_len = _get_knowledge_corpus()
+
+    if not all_sections:
+        return {'query': query, 'results': [], 'executable_recipes': executable_recipes, 'scope': 'bundled editing guides only'}
+
+    query_syn_terms, seen_syn = [], set(terms)
+    for tok in hyphen_parts:
+        if tok not in _KNOWLEDGE_STOP and tok not in seen_syn:
+            seen_syn.add(tok)
+            query_syn_terms.append(tok)
+    for group in groups:
+        for candidate in group:
+            _, syn_tokens = _tokenize_text(candidate)
+            for tok in syn_tokens:
+                if tok not in seen_syn:
+                    seen_syn.add(tok)
+                    query_syn_terms.append(tok)
+
+    num_docs = len(all_sections)
     k1, b = 1.2, 0.35
 
     def _idf(tok):
@@ -2592,7 +2914,24 @@ def search_knowledge(query, limit=5):
         guide_name_hits = sum(1 for t in terms if len(t) >= 3 and _knowledge_match(t, name.casefold()))
         syn_hits = max((sum(1 for candidate in group if candidate in head_norm or candidate in sec['body_norm'])
                         for group in groups), default=0)
-        if not (direct_hits or guide_name_hits or syn_hits >= 2):
+        exact_section_recipes = [
+            r for r in executable_recipes if _section_matches_recipe(sec, r)
+        ] if executable_recipes else []
+        fc_section_match = (
+            bool(fc_recipe_intents)
+            and name == _fc_ed.FC_GUIDE
+            and (
+                (sec.get('anchor') in fc_recipe_anchors)
+                or any(_knowledge_match(fid, sec['body_norm']) for fid in fc_recipe_intents)
+            )
+        )
+        fc_av_companion = (
+            fc_has_audiovisual
+            and name in ('reference/creative-knowledge-audio', 'reference/creative-knowledge-techniques')
+            and (direct_hits > 0 or syn_hits >= 1)
+            and any(k in head_norm or k in sec['body_norm'] for k in ('声画', '声音', '原声', 'j-cut', 'l-cut', '声桥', '桥接'))
+        )
+        if not (direct_hits or guide_name_hits or syn_hits >= 2 or exact_section_recipes or fc_section_match or fc_av_companion):
             continue
 
         score = 0.0
@@ -2622,11 +2961,33 @@ def search_knowledge(query, limit=5):
         if name == 'reference/creative-knowledge-sources' and not any(
                 marker in normalized for marker in ('来源', '出处', '证据', 'source', 'license')):
             score -= 4.0
-        if score < 1.2:
+        recipe_boost = 0.0
+        if exact_section_recipes:
+            for r in exact_section_recipes:
+                rname = str(r.get('recipe') or '').casefold()
+                slug = str(r.get('source_slug') or '').casefold()
+                in_head = (bool(rname) and _knowledge_match(rname, head_norm)) or (
+                    bool(slug) and _knowledge_match(slug, head_norm)
+                )
+                is_primary = (name == r['guide'])
+                if in_head:
+                    cand = 14.0 if is_primary else 7.5
+                else:
+                    cand = 6.0 if is_primary else 3.5
+                if cand > recipe_boost:
+                    recipe_boost = cand
+        if fc_section_match:
+            recipe_boost = max(recipe_boost, 6.5)
+        if fc_av_companion:
+            recipe_boost = max(recipe_boost, 5.0)
+        if not exact_section_recipes and not fc_section_match and not fc_av_companion and score < 1.2:
             continue
+        score += recipe_boost
         if name.startswith('reference/creative-knowledge') and not (
                 name == 'reference/creative-knowledge' and sec['heading'] == '如何调用'):
             score += 1.5
+        if name in legacy_primary_guides and not exact_section_recipes:
+            score += 3.5
 
         body = sec['body']
         excerpt_line = next(
@@ -2634,7 +2995,11 @@ def search_knowledge(query, limit=5):
              if s.strip() and not s.lstrip().startswith(('```', '|---')) and not _ANCHOR_RE.match(s.strip())
              and (any(_knowledge_match(t, unicodedata.normalize('NFKC', s).casefold()) for t in terms)
                   or any(candidate in unicodedata.normalize('NFKC', s).casefold()
-                         for group in groups for candidate in group))),
+                         for group in groups for candidate in group)
+                  or any(_knowledge_match(tok, unicodedata.normalize('NFKC', s).casefold())
+                         for r in exact_section_recipes
+                         for tok in (str(r.get('recipe') or '').casefold(), str(r.get('source_slug') or '').casefold())
+                         if tok))),
             None,
         )
         if excerpt_line is None:
@@ -2648,7 +3013,17 @@ def search_knowledge(query, limit=5):
         context = _build_section_context(sec, hit_line, hit_text)
         hints = ([] if name == 'capabilities'
                  else _matching_capability_hints(normalized, f"{head_norm}\n{context.casefold()}", capability_index))
-        found.append({
+        item_recipes = []
+        seen_item_recipes = set()
+        for r in legacy_recipes_by_guide.get(name, ()):
+            if r['recipe'] not in seen_item_recipes:
+                seen_item_recipes.add(r['recipe'])
+                item_recipes.append(json.loads(json.dumps(r)))
+        for r in exact_section_recipes:
+            if r['recipe'] not in seen_item_recipes:
+                seen_item_recipes.add(r['recipe'])
+                item_recipes.append(json.loads(json.dumps(r)))
+        hit_payload = {
             'guide': name,
             'section': sec['heading'],
             'section_start_line': sec['start'],
@@ -2658,7 +3033,10 @@ def search_knowledge(query, limit=5):
             'context': context,
             'capability_hints': hints,
             '_score': score,
-        })
+        }
+        if item_recipes:
+            hit_payload['executable_recipes'] = item_recipes
+        found.append(hit_payload)
 
     found.sort(key=lambda item: (-item['_score'], item['guide'], item['line']))
     results, per_guide = [], {}
@@ -2670,5 +3048,10 @@ def search_knowledge(query, limit=5):
         per_guide[item['guide']] = per_guide.get(item['guide'], 0) + 1
         if len(results) == limit:
             break
-    return {'query': query, 'results': results,
-            'scope': 'bundled editing guides only; results are leads, not proof of capability or quality'}
+    return {
+        'query': query,
+        'results': results,
+        'executable_recipes': executable_recipes,
+        'fc_recipes': fc_recipes,
+        'scope': 'bundled editing guides only; results are leads, not proof of capability or quality',
+    }

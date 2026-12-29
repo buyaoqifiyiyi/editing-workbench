@@ -520,6 +520,11 @@ class OpenEngineTests(unittest.TestCase):
                 'kinetic_text', 'line_draw', 'zone_matte_motion', 'fancy_callout',
                 'two_tier_keyword_callout', 'vertical_chapter_rail', 'reaction_circle_pip',
                 'subject_interleave_stage', 'progressive_split_reveal', 'text_video_knockout',
+                'editorial_title', 'kinetic_slam_cut',
+                'perspective_text_echo', 'ink_impact_flash', 'ribbed_glass_refraction',
+                'cartoon_bar_wipe', 'cutout_jitter_outline', 'freeze_pose_trail',
+                'anime_flame', 'rgb_card_flip', 'suspended_type_strings',
+                'pixel_type_converge', 'radial_speed_tunnel', 'twisted_ring_sculpture',
             },
         )
         sample_specs = [

@@ -31,7 +31,23 @@
 
 静帧仅支持构图与层次判断；时序画面支持所采样的运动，听感与完整连续体验需要相应实际输出和观看。没有可用媒体或播放条件时，把比较保留为待验证方案；写了两种剪法不能登记为完成A/B观片。后台构建或导出成功只证明其技术层级。
 
-学习用户审美时，把认可与不认可的片段和理由成对保存在项目原位，区分整体风格、具体连接、文字和声音反馈。下一次同类任务先取适用的已确认例子，比较素材条件和目标，抽取“在什么前提下，哪种做法带来了什么结果”。孤立的“喜欢某特效”不提升成所有作品的配方，来源或评价缺失时不编案例。普通剪辑只记录当前项目；通用经验进入引擎仍按明确授权的[维护流程](../guides/maintenance.md)处理，不自动写Obsidian或改Skill。
+学习用户审美与积累项目经验时，先让标准审片 `openedit audit --out <项目下audit-*目录>` 自动产出 `edit_review`（只记录技术解码、构建匹配与时段级 QC，不自动判美），再在实看静帧/对照短片或收到用户自然反馈后主动用 `openedit editorial-ops review-edit --audit <audit-report.json> --feedback <本地JSON> [--export <成片.mp4>]` 记入同目录 `edit-feedback.json`（不修改原 `audit-report.json`，按指纹去重且仅存脱敏短句与标准动作枚举）。严格区分四层证据：`candidate_only/in_plan/built/export_verified`（纯技术，必须计划/构建/导出哈希核对通过）、`agent_visual_check`（静帧/代理观察，禁止标记 `accepted`）、`user_review`（真实用户认可或否决，需标清适用条件与观察依据）与未完成的连续播片试听。下一次同项目任务调用 `prompt-craft route --project-dir <项目目录>`、`validate` 或 `try-edit` 时，只读加载同项目最近审片与反馈：技术告警自动转为下版复核重点，仅当项目、风格与条件（如背景纹理复杂度）相容时，明确的用户否决才会将默认候选退回朴素基线，且绝不覆盖用户当下明确点名或跨项目串用。遇到尚未覆盖的新技法时，按「适用信号 → 禁用条件 → 素材前提 → 朴素替代 → 单变量短样证伪」在本项目试剪并留档；普通剪辑不自动写 Obsidian、不自动改引擎源码或全局 Skill，通用经验入库仍走明确授权的[维护流程](../guides/maintenance.md)。
+
+Agent 内部执行独立试剪与反馈回写的本地 JSON 参考（无需让用户记忆或手填命令）：
+- `editorial-ops try-edit --inputs`：FC 剪辑试版例 `{"end_index": 2}` / `{"hold_sec": 0.6}` / `{"broll_path": "<本地证据.mp4>"}`（全部 36 套参数模式见 `openedit editorial-ops list-fc-recipes` 与 [FC 剪辑思维与 36 剪法](fc-editorial.md)）；独立环境音效 J/L-cut 例 `{"audio_index": 0, "offset_sec": 0.6}`；EC 标题/程序化例 `{"text": "真实片名", "start": 0.0, "duration": 2.8}`。
+- `editorial-ops review-edit --audit <audit-report.json> --export <导出.mp4> --feedback`（`audit` 会核对 `.fcproj` 轨道/ticks 与计划、导出哈希，仅真差分全匹配才标 `export_verified`，用户对某 FC 或 EC 剪法的明确否决在同项目相容条件下自动退回基线）：
+  ```json
+  {
+    "item_id": "ov_0:pixel_title_converge:pixel_type_converge",
+    "source": "agent_visual_check",
+    "outcome": "observed",
+    "evidence_basis": ["rendered_frames", "practice_compare"],
+    "condition": "暗色干净底景下 2.8s 片名落版",
+    "observation": "2.5s 字形清晰且未遮挡底部字幕，但默认字重较基线更粗",
+    "next_action_code": "check_readability"
+  }
+  ```
+  未实际看帧/试听或仅有自动技术通过时保持未验证，不填 `user_review`。
 
 项目反馈要能与实际版本和片段对应：保存用户评价、受影响的源/时间轴范围、调整的变量、实际预览证据和仍未验项。用户已否定的版本保留为对照，不继续计作合格作品；“候选已制作”“技术检查通过”“Agent已审看”“用户认可”分别记录。复用到新任务时核对素材与目标，不把修好一条片当作通用能力已提高。
 
@@ -62,3 +78,4 @@
 - **必看切点并排图（`cut_boundaries.jpg`）、空间逻辑与 1:1 群演核脸**：审片必须逐行核对 `audit` 生成的“前镜尾帧 vs 后镜首帧”并排对比图，排查同场夜切昼、机位内外穿帮（如叫阵变进城/城门误开）及非人角色人手畸变；对非人题材群演逃散/冲锋镜头，**不能只看 270px 缩略网格**，必须抽原始分辨率 `1:1` 静帧核对中远景小兵脸部与运动方向。
 - **参考片「反抄袭隔离单」红线**：拆解高完成度参考片只抽结构机制（几何主角贯穿、动作生转场、明暗次元反差），开工前明确写死禁用视觉符号清单，严禁照搬原片人设/黑胶/弹簧网/波普壳子，全部画面从甲方图形基因与色盘原生生长。
 - **单调单一收尾与底片预算倒推**：Logo 粒子聚标/终局落标全片仅触发 **1 次**（聚标前禁剧透终局形态）；按「片长 ÷ 目标镜长」先造足不重复底片再进时间轴，转场与镜头动势从初版同步设计，不先剪干硬切再事后补救。
+- **跨片型人工质感对照（`reference`）**：短剧/MV/Vlog/商业片审片可按需检索 [创作案例 · SansanYe 91 例对照](cases/creative-cases.md#sansanye-overview)，重点人工核查切点道具方位与信息变化、高饱和彩灯下人物肤色是否被染脏、实景落脚支撑面与品牌字形独立层是否无误（均属人工参考，不作自动拦截）。

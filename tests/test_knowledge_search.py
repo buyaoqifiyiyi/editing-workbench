@@ -122,9 +122,9 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             'ai-matting', 'auto-reframe', 'rough-cut', 'audio-master', 'music-structure',
             'sfx-design', 'sfx-search', 'motion-flow', 'interpolate', 'depth-parallax',
             'shot-search', 'shader-fx', 'ducking', 'offline-denoise', 'beat-editing',
-            'offline-tracking', 'project-audit', 'mesh-avatar', 'gflow-media', 'prompt-craft', 'whitebox-previs', 'colab-sr', 'colab-3d', 'blender-3d', 'manim-animation', 'sam2-segmentation', 'music-gen',
+            'offline-tracking', 'mixed-media', 'project-audit', 'mesh-avatar', 'gflow-media', 'prompt-craft', 'whitebox-previs', 'colab-sr', 'colab-3d', 'blender-3d', 'manim-animation', 'sam2-segmentation', 'music-gen',
         )
-        self.assertEqual(len(expected_anchors), 37)
+        self.assertEqual(len(expected_anchors), 38)
         for anchor_id in expected_anchors:
             self.assertIn(f'<a id="{anchor_id}"></a>', text)
         for q in (
@@ -395,6 +395,7 @@ class KnowledgeInterfaceTests(unittest.TestCase):
 
         for query, expected_guide in (
             ('古井贡酒 SONIQ X1 玄金游龙 商业片基线', 'reference/cases/commercial-cases'),
+            ('北极裁员危机 放映机 银幕反打', 'reference/cases/commercial-cases'),
             ('来伊份 陈四姨 罗曼 智能工厂 企业宣传片基线', 'reference/cases/corporate-cases'),
             ('Departures 抒情MV 拉片复盘', 'reference/cases/creative-cases'),
             ('复盘 三层消化 代码与门禁', 'maintenance'),
@@ -528,7 +529,7 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             ('真人动作戏 第三名拳手 1× 极速', {'reference/storyboard-blocking-camera'}),
         ):
             with self.subTest(query=q):
-                hits = api.search_knowledge(q, 5)['results']
+                hits = api.search_knowledge(q, 6)['results']
                 self.assertTrue(expected.intersection(r['guide'] for r in hits), (q, hits))
 
     def test_director_prompt_architecture_guide_and_search(self):
@@ -543,10 +544,227 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             ('立意反差 反轮流摆姿势', {'reference/director-prompt-architecture', 'reference/screenwriting-craft'}),
         ):
             with self.subTest(query=q):
-                hits = api.search_knowledge(q, 5)['results']
+                hits = api.search_knowledge(q, 6)['results']
                 self.assertTrue(expected.intersection(r['guide'] for r in hits), (q, hits))
                 hints = [h['anchor'] for r in hits for h in r.get('capability_hints', [])]
                 self.assertIn('prompt-craft', hints, (q, hits))
+
+    def test_search_knowledge_returns_executable_recipes_only_for_matching_topics(self):
+        interleave = api.search_knowledge('主体穿插 标题遮挡', 2)
+        self.assertTrue(interleave['results'])
+        self.assertTrue(interleave['executable_recipes'])
+        first = interleave['results'][0]
+        self.assertIn('executable_recipes', first)
+        rec = first['executable_recipes'][0]
+        self.assertEqual(rec['status'], 'executable')
+        self.assertEqual(rec['recipe'], 'subject_interleave_stage')
+        self.assertIn('foreground', rec['required_inputs'])
+        self.assertIn('headline_image_y', rec['key_params'])
+        self.assertIn('headline_image_x', rec['key_params'])
+        self.assertEqual(rec['overlay_template']['recipe'], 'subject_interleave_stage')
+        self.assertIn('headline_image_y', rec['overlay_template']['params'])
+        self.assertTrue(rec['verification'])
+        self.assertTrue(rec['limitations'])
+        self.assertEqual(rec['guide'], 'reference/subject-graphic-interleave')
+
+        knockout = api.search_knowledge('字内视频 镂空 文字遮罩', 2)
+        self.assertTrue(knockout['results'])
+        self.assertTrue(knockout['executable_recipes'])
+        ko_first = knockout['results'][0]
+        self.assertIn('executable_recipes', ko_first)
+        ko_rec = ko_first['executable_recipes'][0]
+        self.assertEqual(ko_rec['status'], 'executable')
+        self.assertEqual(ko_rec['recipe'], 'text_video_knockout')
+        self.assertIn('video', ko_rec['required_inputs'])
+        self.assertIn('text', ko_rec['required_inputs'])
+        self.assertTrue(ko_rec['verification'])
+        self.assertTrue(ko_rec['limitations'])
+        self.assertEqual(ko_rec['guide'], 'reference/text-in-scene')
+
+        plain = api.search_knowledge('剧情不清人物目标与代价', 3)
+        self.assertEqual(plain['executable_recipes'], [])
+        for item in plain['results']:
+            self.assertNotIn('executable_recipes', item)
+
+    def test_maintenance_dual_workbench_rules_and_routing_present(self):
+        maint = api.read_guide('maintenance')
+        for marker in (
+            'executable', 'approximation', 'reference',
+            '技术可运行', '本次有可见实物成效', '人工审美认可',
+            '默认字库排字不算改字', '不等于真实主体穿插', 'interleave_qc',
+        ):
+            self.assertIn(marker, maint, marker)
+        interleave_doc = api.read_guide('reference/subject-graphic-interleave')
+        self.assertIn('headline_image_y', interleave_doc)
+        self.assertIn('interleave_qc', interleave_doc)
+        adapter_guide = (root / 'adapters' / 'skills' / 'editing-workbench' / 'modules' / 'maintenance' / 'GUIDE.md').read_text(encoding='utf-8')
+        plugin_guide = (root / 'src' / 'openedit_engine' / 'runtime' / 'plugins' / 'editing-workbench' / 'skills' / 'editing-workbench' / 'modules' / 'maintenance' / 'GUIDE.md').read_text(encoding='utf-8')
+        self.assertEqual(adapter_guide, plugin_guide)
+        for marker in ('executable', 'approximation', 'reference', '技术可运行', '人工审美认可'):
+            self.assertIn(marker, adapter_guide)
+
+    def test_ec_motion_bindings_lazy_import_and_schema_integrity(self):
+        from openedit_engine.ec_motion_bindings import EC_MOTION_RECIPE_BINDINGS
+        self.assertEqual(len(EC_MOTION_RECIPE_BINDINGS), 12)
+        by_recipe = {b['recipe']: b for b in EC_MOTION_RECIPE_BINDINGS}
+        approx_expected = {
+            'freeze_pose_trail', 'suspended_type_strings', 'pixel_type_converge',
+            'radial_speed_tunnel', 'twisted_ring_sculpture',
+        }
+        approx_actual = {r for r, b in by_recipe.items() if b['source_fidelity'] == 'approximation'}
+        native_actual = {r for r, b in by_recipe.items() if b['source_fidelity'] == 'native_equivalent'}
+        self.assertEqual(approx_actual, approx_expected)
+        self.assertEqual(len(native_actual), 7)
+        self.assertTrue(by_recipe['ink_impact_flash']['overlay_template']['params'].get('invert_peak'))
+
+        code = (
+            'import json, sys; sys.path.insert(0, sys.argv[1]); '
+            'from openedit_engine import api; '
+            'after_import = {m: (m in sys.modules) for m in ("overlay_recipes", "ec_motion_recipes", "runtime_core")}; '
+            'api.search_knowledge("剧情不清人物目标与代价", 3); '
+            'after_plain = {m: (m in sys.modules) for m in ("overlay_recipes", "ec_motion_recipes", "runtime_core")}; '
+            'print(json.dumps({"after_import": after_import, "after_plain": after_plain}))'
+        )
+        proc = subprocess.run(
+            [sys.executable, '-I', '-c', code, str(root / 'src')],
+            capture_output=True, text=True, encoding='utf-8',
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertFalse(any(payload['after_import'].values()), payload)
+        self.assertFalse(any(payload['after_plain'].values()), payload)
+
+    def test_search_knowledge_ec_motion_recipes_triggers_negations_and_exact_section_mounting(self):
+        recipe_queries = (
+            ('perspective_text_echo', 'ae-text-trail', 'native_equivalent', ('3D 文字拖尾', '3d文字拖尾')),
+            ('ink_impact_flash', 'ae-bw-impact-flash', 'native_equivalent', ('黑白闪冲击帧', '横向拉丝笔触')),
+            ('ribbed_glass_refraction', 'ae-glass-slice-effect', 'native_equivalent', ('长虹玻璃切片', '长虹玻璃')),
+            ('cartoon_bar_wipe', 'ae-cartoon-transition', 'native_equivalent', ('卡通转场', 'card wipe转场')),
+            ('cutout_jitter_outline', 'ae-cartoon-card-character', 'native_equivalent', ('卡通立绘白边抽帧', '白边抽帧')),
+            ('freeze_pose_trail', 'ae-time-freeze-trail', 'approximation', ('定格残影拖尾', '时间静止拖尾')),
+            ('anime_flame', 'ae-anime-fire', 'native_equivalent', ('赛璐璐动漫火焰', '动漫火焰')),
+            ('rgb_card_flip', 'ae-text-flip-anim', 'native_equivalent', ('文字卡片翻转', 'RGB 描边拖尾', 'rgb描边拖尾')),
+            ('suspended_type_strings', 'ae-text-string-connect', 'approximation', ('木偶吊线', '文字牵线')),
+            ('pixel_type_converge', 'ae-mc-text-converge', 'approximation', ('像素方块文字汇聚', '像素汇字')),
+            ('radial_speed_tunnel', 'ae-glowing-speed-lines', 'approximation', ('流光速度线', '冲击波隧道')),
+            ('twisted_ring_sculpture', 'ae-concept-line-motion', 'approximation', ('概念线条', '3D 流体雕塑', '3d流体雕塑')),
+        )
+        for recipe_id, slug, fidelity, aliases in recipe_queries:
+            for query in (recipe_id, slug, *aliases):
+                with self.subTest(recipe=recipe_id, query=query):
+                    res = api.search_knowledge(query, 5)
+                    by_name = {r['recipe']: r for r in res.get('executable_recipes', [])}
+                    self.assertIn(recipe_id, by_name, (query, list(by_name)))
+                    rec = by_name[recipe_id]
+                    self.assertEqual(rec['status'], 'executable')
+                    self.assertEqual(rec['source_slug'], slug)
+                    self.assertEqual(rec['source_fidelity'], fidelity)
+                    self.assertIn('required_inputs', rec)
+                    self.assertIn('path_inputs', rec)
+                    self.assertTrue(rec['key_params'])
+                    self.assertEqual(rec['overlay_template']['recipe'], recipe_id)
+                    self.assertTrue(rec['verification'])
+                    self.assertTrue(rec['limitations'])
+                    self.assertEqual(rec['guide'], 'reference/ec-ae-vfx-catalog')
+                    if recipe_id == 'ink_impact_flash':
+                        self.assertTrue(rec['overlay_template']['params'].get('invert_peak'))
+
+        # Multi-intent and clause-level negation with pivot termination
+        multi = api.search_knowledge('黑白闪冲击帧接定格残影拖尾', 5)
+        multi_names = [r['recipe'] for r in multi['executable_recipes']]
+        self.assertIn('ink_impact_flash', multi_names)
+        self.assertIn('freeze_pose_trail', multi_names)
+
+        for neg_q in (
+            '不要黑白闪，只要定格残影拖尾',
+            '不要黑白闪改用定格残影拖尾',
+            'without ink_impact_flash, only freeze_pose_trail',
+        ):
+            with self.subTest(neg_q=neg_q):
+                neg_res = api.search_knowledge(neg_q, 5)
+                neg_names = [r['recipe'] for r in neg_res['executable_recipes']]
+                self.assertEqual(neg_names, ['freeze_pose_trail'], (neg_q, neg_names))
+                for item in neg_res['results']:
+                    attached = [r['recipe'] for r in item.get('executable_recipes', [])]
+                    self.assertNotIn('ink_impact_flash', attached, (neg_q, item))
+
+        both_neg = api.search_knowledge('不要文字拖尾，不用卡通转场', 5)
+        self.assertEqual(both_neg['executable_recipes'], [])
+        for item in both_neg['results']:
+            self.assertNotIn('executable_recipes', item)
+
+        # Negative / anti-false-positive queries must never falsely trigger new recipes
+        for safe_q in (
+            '纪录片访谈 历史档案 情景重演',
+            'frosted_glass_tag 毛玻璃穿搭',
+            '残影分身 ghost_clone_echo',
+            'card wipe 字幕',
+            'cc blobbylize 水滴',
+        ):
+            with self.subTest(safe_q=safe_q):
+                safe_res = api.search_knowledge(safe_q, 5)
+                self.assertEqual(safe_res['executable_recipes'], [], (safe_q, safe_res['executable_recipes']))
+                for item in safe_res['results']:
+                    self.assertNotIn('executable_recipes', item, (safe_q, item))
+
+        # Legacy 2 bindings stay compatible and do not leak source_slug
+        legacy_int = api.search_knowledge('主体穿插 标题遮挡', 2)
+        self.assertEqual([r['recipe'] for r in legacy_int['executable_recipes']], ['subject_interleave_stage'])
+        self.assertNotIn('source_slug', legacy_int['executable_recipes'][0])
+        self.assertEqual(api.search_knowledge('不要主体穿插', 2)['executable_recipes'], [])
+        legacy_ko = api.search_knowledge('字内视频 镂空 文字遮罩', 2)
+        self.assertEqual([r['recipe'] for r in legacy_ko['executable_recipes']], ['text_video_knockout'])
+        self.assertNotIn('source_slug', legacy_ko['executable_recipes'][0])
+
+        # Isolated fixture test for exact section mounting (never mounts onto unrelated sections in the same guide)
+        with tempfile.TemporaryDirectory() as tmp:
+            rt = Path(tmp)
+            ref_dir = rt / 'references'
+            ref_dir.mkdir(parents=True)
+            cat_file = ref_dir / 'ec-ae-vfx-catalog.md'
+            cat_file.write_text(
+                '# EC 视效目录\n\n'
+                '## 1. 无关水波纹 · ae-water-ripple\n\n'
+                '- 通用冲击与拖尾参考说明，不绑定任何声明式配方。\n\n'
+                '## 5. 定格残影拖尾 · ae-time-freeze-trail\n\n'
+                '- 状态：executable，已实现配方 `freeze_pose_trail`，适用于动作残影。\n\n'
+                '## 11. 黑白闪冲击帧 · ae-bw-impact-flash\n\n'
+                '- 状态：executable，已实现配方 `ink_impact_flash`，适用于黑白冲击与拉丝。\n',
+                encoding='utf-8',
+            )
+            with patch.object(api, 'RUNTIME', rt), patch.dict(
+                api._GUIDES, {'reference/ec-ae-vfx-catalog': 'references/ec-ae-vfx-catalog.md'}, clear=True
+            ):
+                one = api.search_knowledge('黑白闪冲击帧', 5)
+                self.assertEqual(one['results'][0]['section'], '11. 黑白闪冲击帧 · ae-bw-impact-flash')
+                self.assertEqual([r['recipe'] for r in one['results'][0].get('executable_recipes', [])], ['ink_impact_flash'])
+                for item in one['results'][1:]:
+                    self.assertNotIn('executable_recipes', item)
+                for item in one['results']:
+                    lines = api.read_guide(item['guide']).splitlines()
+                    self.assertTrue(lines[item['line'] - 1].strip().startswith(item['excerpt']))
+
+                both = api.search_knowledge('黑白闪冲击帧接定格残影拖尾', 5)
+                by_sec = {item['section']: [r['recipe'] for r in item.get('executable_recipes', [])] for item in both['results']}
+                self.assertEqual(by_sec.get('11. 黑白闪冲击帧 · ae-bw-impact-flash'), ['ink_impact_flash'])
+                self.assertEqual(by_sec.get('5. 定格残影拖尾 · ae-time-freeze-trail'), ['freeze_pose_trail'])
+                self.assertFalse(by_sec.get('1. 无关水波纹 · ae-water-ripple'))
+
+        # If bundled reference/ec-ae-vfx-catalog exists, verify live exact section mounting and readable line numbers
+        if 'reference/ec-ae-vfx-catalog' in api.paths()['guides']:
+            live_multi = api.search_knowledge('黑白闪冲击帧接定格残影拖尾', 5)
+            cat_items = [it for it in live_multi['results'] if it['guide'] == 'reference/ec-ae-vfx-catalog']
+            self.assertTrue(cat_items)
+            for it in cat_items:
+                lines = api.read_guide(it['guide']).splitlines()
+                self.assertTrue(lines[it['line'] - 1].strip().startswith(it['excerpt']))
+                attached = [r['recipe'] for r in it.get('executable_recipes', [])]
+                if 'ae-bw-impact-flash' in it['section']:
+                    self.assertEqual(attached, ['ink_impact_flash'])
+                elif 'ae-time-freeze-trail' in it['section']:
+                    self.assertEqual(attached, ['freeze_pose_trail'])
+                else:
+                    self.assertEqual(attached, [])
 
 
 class KnowledgeMcpTests(unittest.IsolatedAsyncioTestCase):

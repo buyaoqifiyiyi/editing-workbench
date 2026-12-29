@@ -1,5 +1,21 @@
 # 更新日志
 
+## 1.7.3（2026-12-29）
+
+- **FilmCraft 六类 36 套可执行裸剪剪法与自主试剪/同项目复盘**：
+  - 新增 `fc_editorial.py`、`fc_edits.py`、`edit_decisions.py`、`edit_review.py` 与 `fc-editorial.md` 指南，落地叙事结构、情绪调度、镜头衔接、节奏控制、声画关系、信息表达 **6 大类 × 6 套 = 36 套** FilmCraft 可执行剪法（含原有 J-cut / L-cut / 反应停留 / 动作匹配 4 项升级并入；原有对白气口与静音精简保留为 `prune_redundancy` 下的专门入口不重复计数）。
+  - 支持直接按观众感受与素材证据自主选法、同目录可回退试剪（证据不足或要求保留原声时守住基线不硬剪）、结构指纹防伪与原生 `.fcproj` 回读核验，以及按项目隔离的条件化历史复盘与视觉检查记录回写。
+- **EffectCraft 0.27.0 视效技法目录与 44 套透明叠层配方**：
+  - 新增 111 项纯开源视效技法工程目录（`ec-ae-vfx-catalog.md`）与 `ec_motion_bindings.py` / `ec_motion_recipes.py`：其中 **12 项**封装为可直接产出 `ProRes 4444 RGBA` 的声明式配方（7 项原生等价 + 5 项本地近似替代，使 EffectCraft 内置透明叠层配方总计达 **44 套**），其余 99 项如实区分 `approximation`（57 项）与 `reference`（42 项）边界不夸大可执行范围。
+- **提示词优化闭环、混合媒介与制片画布/离线动效增强**：
+  - 新增提示词确定性优化、受控 A/B 比较、本地作品语料检索与脱敏反馈闭环（`prompt_optimizer.py`、`prompt_compare.py`、`prompt_corpus.py`、`prompt_feedback.py`），以及混合媒介编排与当代美学参考（`mixed_media.py`、`mixed-media-direction.md`、`aesthetic-thinking.md`）与自动知识路由（`knowledge_router.py`）。
+  - 制片画布新增独立播放/预览加载优化（`media-preview.ts`、`playback-loader.ts`）与 `UpUp（UP8）` 渠道适配（`up8_provider.py`）；HyperFrames 内置离线动效配方扩充至 **20 套**。
+- **外围工具与本机技能库基线更新及 HyperFrames 单页动效质检适配**：
+  - `gflow-cli` 扩展固定版本由 `0.122.0` 升级至 `0.124.0`（继续仅作多账号 0 积分查询对照与 CLI 备选，主力仍为 `ego-browser` 网页版），包含 `v0.123.0` 安全修复（`GHSA-55jr-fh48-3x3f`）与 `v0.124.0` 诊断脱敏加固。
+  - HyperFrames 新装基线由 `0.10.67` 升级至 `0.10.79`（GSAP 保持 `3.15.1`），并适配单页 HTML 作用域 `check`（多页面/多 `*.motion.json` 场景按原入口文件名精准绑定同名动效规则、保留单页旧式兼容）、缓存键纳入 `html_entry_name`，以及 `browserSkipped=true` 防误判阻断。
+  - Blender Skills 新装基线由 `v2.1.2` 升级至 `v2.1.3`（`d26a1324ab74b5e1b952b1f7d5e776231d3aae8e`，MIT），同步加入 `component_update.py` 官方已验证提交白名单。
+  - 云端 `Practical-RIFE` 锁死提交由 `bbfd2ea909` 升级至 `0ad9b77d61`（MIT，经 Colab Tesla T4 FP16 实机验收通过）：`cloud_tasks.py` 按提交 SHA 隔离远端仓库目录并强制校验 `HEAD`，接入上游 `model/frame_gate.py` 重复帧跳过与保守硬切保护（保留显式 `scene_threshold` 含 `0` 覆盖与原有 `0.32` 兜底、不改 4.25/4.26 权重缓存与音轨封装），并在报告输出 `repo_sha`、`frame_gate_enabled` 及重复/切镜/插帧计数。
+
 ## 1.7.2（2026-12-24）
 
 - **工作台正式版更新联动同步已装受管组件（`component_update.py`）**：

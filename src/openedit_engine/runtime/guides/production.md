@@ -51,5 +51,5 @@
 
 1. `openedit validate --plan <edit-plan.json>`（`0` 警告，`source_overlaps_count == 0`）；`plan.style_profile` 自动生效（如 `theatrical_anime` 双轨标尺）。
 2. 全分辨率 `build --preview-times ... --export ...`，审 `review_grid.jpg` 1:1 接缝与标签点位。
-3. 终验：`ffmpeg -v error -xerror`、`audio-master --measure-only`、`cloud batch`（`blooper-qc`+`vlm-review`，就绪必跑）、`audit --contact-sheet --visual-qc --motion-review --blooper-report ... --vlm-report ...`（未传 `--profile` 也自动套用 `plan.style_profile`；复检 `review_gate.flagged_review_sheets` `1s/12帧` 页）、`reference`，核实 **`Active assignments: 0`**。
+3. 终验：`ffmpeg -v error -xerror`、`audio-master --measure-only`、`cloud batch`（`blooper-qc`+`vlm-review`，就绪必跑）、`audit --contact-sheet --visual-qc --motion-review --blooper-report ... --vlm-report ...`（自动套用 `plan.style_profile`；复检 `review_gate.flagged_review_sheets` `1s/12帧` 页）、`reference`，核实 **`Active assignments: 0`**。**选材核源**：严禁混入用户已否定路线/转绘衍生物掩盖缺镜，未拍出如实标。
 4. 写 `剪辑交付.md` 与 `素材来源.md` 交用户终审。

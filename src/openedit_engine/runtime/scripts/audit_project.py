@@ -25,6 +25,14 @@ import runtime_paths
 
 DEFAULT_REVIEW_FPS = 12.0
 
+# Regression-review warning thresholds for alpha-weighted subject/graphic interleave overlap
+# (regression alert lines only, not universal aesthetic rules).
+OCCLUSION_MIN_RATIO = 0.01
+OCCLUSION_FULL_RATIO = 0.95
+_INTERLEAVE_VIDEO_EXTS = frozenset({
+    '.mp4', '.mov', '.mkv', '.webm', '.avi', '.mxf', '.m4v', '.ts', '.mts', '.m2ts',
+})
+
 _TEXT_PARAM_KEYS = frozenset({
     'title', 'subtitle', 'text', 'label', 'sublabel', 'badge', 'period',
     'kpi_label', 'pill_text', 'note', 'rec_label', 'top_right', 'bottom_left',
@@ -265,9 +273,12 @@ def _analyze_pacing_qc(v1_clips, plan=None):
     if isinstance(plan, dict) and plan.get('overlays'):
         has_accents = True
     monotony = bool(len(durs) >= 5 and cv < 0.08 and not has_accents)
+    pacing_contrast_advisory = bool(len(durs) >= 6 and cv < 0.15)
     notes = []
     if len(durs) >= 6 and cv < 0.08:
         notes.append('uniform_metronome_cadence_consider_variation')
+    elif pacing_contrast_advisory:
+        notes.append('flat_pacing_low_contrast_consider_burst_and_hold')
     if monotony:
         notes.append('rhythm_monotony_uniform_cuts_without_accents')
     if micro > 0:
@@ -283,6 +294,7 @@ def _analyze_pacing_qc(v1_clips, plan=None):
         'micro_cuts_under_0_25s': micro,
         'long_holds_over_6s': holds,
         'rhythm_monotony_warning': monotony,
+        'pacing_contrast_advisory': pacing_contrast_advisory,
         'notes': notes,
     }
 
@@ -1704,11 +1716,29 @@ def analyze_overlay_typography_hygiene(plan, *, plan_dir=None):
     for idx, ov in enumerate(plan.get('overlays') or []):
         if not isinstance(ov, dict) or ov.get('allow_web_ui_chrome'):
             continue
+        ov_name = str(ov.get('name') or f'overlay_{idx}')
+        recipe_name = str(ov.get('recipe') or '')
+        if recipe_name in ('title_card', 'lower_third', 'chapter_opener'):
+            checked += 1
+            rparams = ov.get('params') if isinstance(ov.get('params'), dict) else {}
+            r_bg = str(rparams.get('bg_color') or '#0A0A0C').strip().upper()
+            r_ac = str(rparams.get('accent_color') or '#E5A95C').strip().upper()
+            if r_bg in ('#0F172A', '#0B1220', '#0B1222') and r_ac == '#38BDF8':
+                issues.append({'overlay': ov_name, 'index': idx, 'kind': 'tailwind_cliche_palette'})
+        elif recipe_name in ('kpi_bar_chart', 'kpi_counter_banner', 'comparison_table', 'milestone_progress'):
+            checked += 1
+            rparams = ov.get('params') if isinstance(ov.get('params'), dict) else {}
+            r_bg = str(rparams.get('bg_color') or '#0A0A0C').strip().upper()
+            r_ac = str(rparams.get('accent_color') or '#E5A95C').strip().upper()
+            if r_bg in ('#0F172A', '#0B1220', '#0B1222') and r_ac == '#38BDF8':
+                issues.append({'overlay': ov_name, 'index': idx, 'kind': 'tailwind_cliche_palette'})
         html = _collect_overlay_html(ov.get('html'), plan_dir=plan_dir)
         if '<' not in html:
             continue
         checked += 1
-        ov_name = str(ov.get('name') or f'overlay_{idx}')
+        html_low = html.lower()
+        if ('#0f172a' in html_low or '#0b1220' in html_low or '#0b1222' in html_low) and '#38bdf8' in html_low:
+            issues.append({'overlay': ov_name, 'index': idx, 'kind': 'tailwind_cliche_palette'})
         style_text = '\n'.join(re.findall(r'<style[^>]*>([\s\S]*?)</style>', html, re.I))
         body_no_assets = re.sub(r'<(?:style|script)[^>]*>[\s\S]*?</(?:style|script)>', '\n', html, flags=re.I)
 
@@ -1876,6 +1906,283 @@ def analyze_dialogue_boundary_qc(plan):
         'cutoff_risks': issues,
         'pass_dialogue_boundary_qc': len(issues) == 0,
         'warnings': warnings,
+    }
+
+
+def _resolve_safe_local_file(raw_path, plan_dir=None):
+    """Safely resolve a local file path without network access or crashing on missing files."""
+    if not isinstance(raw_path, str) or not raw_path.strip() or '://' in raw_path or '\0' in raw_path:
+        return None, 'invalid_local_path'
+    base_dir = Path(plan_dir).resolve() if plan_dir is not None else Path.cwd()
+    try:
+        resolved = Path(core.local_media_path(raw_path, base_dir))
+    except (ValueError, OSError):
+        return None, 'missing_file'
+    return resolved, None
+
+
+def _load_static_alpha_image(path):
+    """Load alpha channel ('L') from a local static image that carries explicit transparency."""
+    if path.suffix.lower() in _INTERLEAVE_VIDEO_EXTS:
+        return None, 'video_media'
+    try:
+        with Image.open(path) as im:
+            if getattr(im, 'n_frames', 1) > 1:
+                return None, 'animated_image'
+            bands = im.getbands()
+            if 'A' not in bands and 'transparency' not in im.info:
+                return None, 'no_alpha_channel'
+            alpha_img = im.convert('RGBA').getchannel('A').copy()
+            return alpha_img, None
+    except Exception:
+        return None, 'unreadable_image'
+
+
+def _project_alpha_to_canvas(alpha_img, eval_w, eval_h, eval_scale, pos, scale_pct):
+    """Project an alpha 'L' image onto the evaluation canvas using EffectCraft center-anchor position & % scale."""
+    canvas = np.zeros((eval_h, eval_w), dtype=np.float32)
+    sx = float(scale_pct[0]) / 100.0
+    sy = float(scale_pct[1]) / 100.0
+    if sx <= 0.0 or sy <= 0.0:
+        return canvas
+    scaled_w = alpha_img.width * sx
+    scaled_h = alpha_img.height * sy
+    dw = int(round(scaled_w * eval_scale))
+    dh = int(round(scaled_h * eval_scale))
+    if dw <= 0 or dh <= 0:
+        return canvas
+    left = (float(pos[0]) - scaled_w * 0.5) * eval_scale
+    top = (float(pos[1]) - scaled_h * 0.5) * eval_scale
+    ox = int(round(left))
+    oy = int(round(top))
+    dst_x0 = max(0, ox)
+    dst_y0 = max(0, oy)
+    dst_x1 = min(eval_w, ox + dw)
+    dst_y1 = min(eval_h, oy + dh)
+    if dst_x1 <= dst_x0 or dst_y1 <= dst_y0:
+        return canvas
+    resized = alpha_img.resize((dw, dh), Image.Resampling.BILINEAR)
+    arr = np.asarray(resized, dtype=np.float32) / 255.0
+    src_x0 = dst_x0 - ox
+    src_y0 = dst_y0 - oy
+    src_x1 = src_x0 + (dst_x1 - dst_x0)
+    src_y1 = src_y0 + (dst_y1 - dst_y0)
+    canvas[dst_y0:dst_y1, dst_x0:dst_x1] = arr[src_y0:src_y1, src_x0:src_x1]
+    return canvas
+
+
+def _classify_alpha_occlusion(base_alpha_eff, fg_alpha_eff):
+    """Classify alpha-weighted overlap between occluded base/headline plate and foreground cutout."""
+    base_ink = float(np.sum(base_alpha_eff))
+    if base_ink <= 1e-6:
+        return {'status': 'no_base_ink', 'base_ink': 0.0, 'overlap_ink': 0.0, 'overlap_ratio': None}
+    overlap_ink = float(np.sum(base_alpha_eff * fg_alpha_eff))
+    ratio = overlap_ink / base_ink
+    if overlap_ink <= 0.0 or ratio == 0.0:
+        status = 'none'
+    elif ratio < OCCLUSION_MIN_RATIO:
+        status = 'negligible'
+    elif ratio > OCCLUSION_FULL_RATIO:
+        status = 'full'
+    else:
+        status = 'partial'
+    return {
+        'status': status,
+        'base_ink': round(base_ink, 4),
+        'overlap_ink': round(overlap_ink, 4),
+        'overlap_ratio': round(ratio, 6),
+    }
+
+
+def analyze_subject_interleave_qc(plan, *, plan_dir=None):
+    """Default plan-level alpha-weighted occlusion check for subject_interleave_stage overlays."""
+    overlays = plan.get('overlays') or [] if isinstance(plan, dict) else []
+    targets = [
+        (idx, ov) for idx, ov in enumerate(overlays)
+        if isinstance(ov, dict) and ov.get('recipe') == 'subject_interleave_stage'
+    ]
+    thresholds = {'min_ratio': OCCLUSION_MIN_RATIO, 'full_ratio': OCCLUSION_FULL_RATIO}
+    if not targets:
+        return {
+            'checked_overlays': 0,
+            'status': 'not_applicable',
+            'measurement_mode': 'plan_transform_estimate',
+            'thresholds': thresholds,
+            'items': [],
+            'warnings': [],
+            'advisories': [],
+            'requires_render_review': False,
+            'pass_interleave_qc': True,
+        }
+
+    import overlay_recipes
+
+    canvas_cfg = (plan.get('canvas') or {}) if isinstance(plan, dict) else {}
+    default_w = int(canvas_cfg.get('width') or 1920)
+    default_h = int(canvas_cfg.get('height') or 1080)
+    items = []
+    warnings = []
+    advisories = []
+
+    for idx, ov in targets:
+        name = str(ov.get('name') or f'overlay_{idx}')
+        w = int(ov.get('width') or default_w)
+        h = int(ov.get('height') or default_h)
+        raw_dur = ov.get('duration')
+        dur = float(raw_dur) if isinstance(raw_dur, (int, float)) and raw_dur > 0 else 1.0
+        raw_params = ov.get('params') if isinstance(ov.get('params'), dict) else {}
+
+        try:
+            params = overlay_recipes.validate_recipe_spec({
+                'recipe': 'subject_interleave_stage',
+                'duration': max(0.04, dur),
+                'params': dict(raw_params),
+            })
+        except ValueError as exc:
+            reason = f'invalid_params: {exc}'
+            items.append({
+                'overlay_index': idx,
+                'name': name,
+                'status': 'unverifiable',
+                'reason': reason,
+                'measurement_mode': 'plan_transform_estimate',
+                'verified_by_render': False,
+                'note': 'Static plan sampling could not validate overlay params; render and inspect frames.',
+            })
+            advisories.append(f"overlays[{idx}] ({name}) interleave unverifiable ({reason}); render and inspect frames.")
+            continue
+
+        if not params.get('headline_image'):
+            reason = 'native_text_headline_only' if params.get('headline') else 'missing_headline_image'
+            items.append({
+                'overlay_index': idx,
+                'name': name,
+                'status': 'unverifiable',
+                'reason': reason,
+                'measurement_mode': 'plan_transform_estimate',
+                'verified_by_render': False,
+                'note': 'Native text headline or missing headline_image cannot be statically alpha-sampled; inspect rendered frames (render-overlay --no-video / preview).',
+            })
+            advisories.append(f"overlays[{idx}] ({name}) uses {reason}; static occlusion check is unverifiable and requires rendered-frame review.")
+            continue
+
+        fg_path, fg_path_err = _resolve_safe_local_file(params['foreground'], plan_dir=plan_dir)
+        hl_path, hl_path_err = _resolve_safe_local_file(params['headline_image'], plan_dir=plan_dir)
+        if fg_path_err or hl_path_err:
+            reason = f"foreground:{fg_path_err}" if fg_path_err else f"headline_image:{hl_path_err}"
+            items.append({
+                'overlay_index': idx,
+                'name': name,
+                'status': 'unverifiable',
+                'reason': reason,
+                'measurement_mode': 'plan_transform_estimate',
+                'verified_by_render': False,
+                'note': 'Local RGBA media file could not be read; verify paths and inspect rendered frames.',
+            })
+            advisories.append(f"overlays[{idx}] ({name}) interleave unverifiable ({reason}); inspect rendered frames.")
+            continue
+
+        fg_alpha, fg_img_err = _load_static_alpha_image(fg_path)
+        hl_alpha, hl_img_err = _load_static_alpha_image(hl_path)
+        if fg_img_err or hl_img_err:
+            reasons = []
+            if fg_img_err:
+                reasons.append(f'foreground:{fg_img_err}')
+            if hl_img_err:
+                reasons.append(f'headline_image:{hl_img_err}')
+            reason = ', '.join(reasons)
+            items.append({
+                'overlay_index': idx,
+                'name': name,
+                'status': 'unverifiable',
+                'reason': reason,
+                'measurement_mode': 'plan_transform_estimate',
+                'verified_by_render': False,
+                'note': 'Video, animated, or non-alpha media cannot be statically sampled; inspect rendered frames (render-overlay --no-video / preview).',
+            })
+            advisories.append(f"overlays[{idx}] ({name}) interleave unverifiable ({reason}); render and inspect frames.")
+            continue
+
+        planes = overlay_recipes.subject_interleave_plane_transforms(params, w, h, dur)
+        eval_scale = min(1.0, 1024.0 / max(1, w, h))
+        eval_w = max(1, int(round(w * eval_scale)))
+        eval_h = max(1, int(round(h * eval_scale)))
+        sample_times = (0.0, round(dur * 0.5, 4), round(dur, 4))
+        samples = []
+        for t in sample_times:
+            hl_tf = overlay_recipes.eval_subject_interleave_plane(planes, 'headline_image', t)
+            fg_tf = overlay_recipes.eval_subject_interleave_plane(planes, 'foreground', t)
+            base_eff = _project_alpha_to_canvas(hl_alpha, eval_w, eval_h, eval_scale, hl_tf['position'], hl_tf['scale'])
+            fg_eff = _project_alpha_to_canvas(fg_alpha, eval_w, eval_h, eval_scale, fg_tf['position'], fg_tf['scale'])
+            metrics = _classify_alpha_occlusion(base_eff, fg_eff)
+            samples.append({'time': round(t, 4), **metrics})
+
+        statuses = [s['status'] for s in samples]
+        if all(st == 'partial' for st in statuses):
+            item_status = 'partial'
+        elif samples[1]['status'] != 'partial':
+            item_status = samples[1]['status']
+        else:
+            item_status = next(
+                (st for st in ('no_base_ink', 'full', 'none', 'negligible') if st in statuses),
+                statuses[0],
+            )
+
+        valid_ratios = [s['overlap_ratio'] for s in samples if s['overlap_ratio'] is not None]
+        item = {
+            'overlay_index': idx,
+            'name': name,
+            'status': item_status,
+            'measurement_mode': 'plan_transform_estimate',
+            'verified_by_render': False,
+            'min_overlap_ratio': min(valid_ratios) if valid_ratios else None,
+            'mid_overlap_ratio': samples[1]['overlap_ratio'],
+            'max_overlap_ratio': max(valid_ratios) if valid_ratios else None,
+            'samples': samples,
+        }
+        items.append(item)
+
+        if item_status in ('no_base_ink', 'none', 'negligible', 'full'):
+            mid_r = samples[1]['overlap_ratio']
+            ratio_desc = 'n/a (base_ink=0)' if mid_r is None else f'{mid_r * 100:.2f}%'
+            if item_status == 'no_base_ink':
+                advice = 'headline_image has zero visible alpha inside the composition frame; check headline_image alpha and headline_image_y/headline_image_x.'
+            elif item_status in ('none', 'negligible'):
+                advice = (
+                    f'overlap is {item_status} ({ratio_desc} < {OCCLUSION_MIN_RATIO * 100:.0f}%), '
+                    'so layer order alone does not create effective subject-headline interleave; '
+                    'adjust params.headline_image_y / params.headline_image_x or params.fg_scale.'
+                )
+            else:
+                advice = (
+                    f'overlap is full ({ratio_desc} > {OCCLUSION_FULL_RATIO * 100:.0f}%), '
+                    'nearly obscuring the headline plate behind foreground; '
+                    'adjust params.headline_image_y / params.headline_image_x or reduce params.fg_scale.'
+                )
+            warnings.append(f"overlays[{idx}] ({name}) subject_interleave_stage interleave QC failed ({item_status}): {advice}")
+
+    has_failure = any(it['status'] in ('no_base_ink', 'none', 'negligible', 'full') for it in items)
+    has_unverifiable = any(it['status'] == 'unverifiable' for it in items)
+    if has_failure:
+        overall_status = 'failed'
+        pass_qc = False
+    elif has_unverifiable:
+        overall_status = 'unverifiable'
+        pass_qc = None
+    else:
+        overall_status = 'partial'
+        pass_qc = True
+
+    return {
+        'checked_overlays': len(items),
+        'status': overall_status,
+        'measurement_mode': 'plan_transform_estimate',
+        'thresholds': thresholds,
+        'items': items,
+        'warnings': warnings,
+        'advisories': advisories,
+        'requires_render_review': bool(has_unverifiable),
+        'pass_interleave_qc': pass_qc,
     }
 
 
@@ -2103,6 +2410,8 @@ def _analyze_editorial_qc(plan, v1_clips, probes, visual_qc, pacing_qc, connecti
     warnings.extend(typo_qc['warnings'])
     dlg_qc = analyze_dialogue_boundary_qc(plan)
     warnings.extend(dlg_qc['warnings'])
+    interleave_qc = analyze_subject_interleave_qc(plan, plan_dir=plan_dir)
+    warnings.extend(interleave_qc['warnings'])
 
     advisory_notes = []
     v1_span_dur = max((float(c.get('start', 0.0)) + float(c.get('duration', 0.0)) for c in (v1_clips or [])), default=0.0)
@@ -2129,6 +2438,7 @@ def _analyze_editorial_qc(plan, v1_clips, probes, visual_qc, pacing_qc, connecti
         },
         'typography_qc': typo_qc,
         'dialogue_boundary_qc': dlg_qc,
+        'interleave_qc': interleave_qc,
         'advisory_notes': advisory_notes,
         'warnings': warnings,
     }
@@ -2664,6 +2974,10 @@ def run_audit(args):
             f"Detected {len(editorial_qc['typography_qc']['web_ui_chrome_issues'])} AI web-UI overlay chrome issue(s); "
             'replace rounded bordered cards/accent-bar boxes/pills/cliche eyebrows with borderless print typography.'
         )
+    if editorial_qc['interleave_qc']['pass_interleave_qc'] is False:
+        for w_msg in editorial_qc['interleave_qc']['warnings']:
+            if w_msg not in attention_reasons:
+                attention_reasons.append(w_msg)
     profile_name = getattr(args, 'profile', None) or plan.get('style_profile')
     if profile_name:
         import style_profiles
@@ -2699,10 +3013,46 @@ def run_audit(args):
         )
         attention_reasons.extend(viral_pacing_qc['warnings'])
 
+    import knowledge_router
+    knowledge_review = knowledge_router.route_knowledge(
+        style_profile=profile_name,
+        plan=plan,
+        stage='review',
+        include_per_shot=False,
+        project_dir=plan_path.parent,
+    )
+
+    try:
+        import edit_review
+        edit_review_summary = edit_review.build_edit_review(
+            plan=plan,
+            probes=probes,
+            plan_path=plan_path,
+            build_dir=build_dir,
+            export_probe=export_probe,
+            strict_decode=strict_decode,
+            editorial_qc=editorial_qc,
+            visual_qc=visual_qc,
+            audio_qc=audio_qc,
+            motion_qc=motion_qc,
+            review_gate=review_gate,
+            profile_name=profile_name,
+            knowledge_review=knowledge_review,
+        )
+    except Exception as exc:
+        edit_review_summary = {
+            'schema': 'openedit.edit_review.v1',
+            'status': 'degraded',
+            'error': type(exc).__name__,
+            'items': [],
+        }
+
     report = {
         'status': 'attention' if attention_reasons else 'passed',
         'operation': 'audit',
         'effective_profile': profile_name,
+        'knowledge_review': knowledge_review,
+        'edit_review': edit_review_summary,
         'plan': str(plan_path),
         'plan_warnings': plan_warnings,
         'plan_stats': plan_stats,

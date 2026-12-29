@@ -190,7 +190,7 @@ PINNED_CLOUD_REPOS = {
     'nvdiffrast': ('https://github.com/NVlabs/nvdiffrast.git', '253ac4fcea7de5f396371124af597e6cc957bfae'),
     'diffoctreerast': ('https://github.com/JeffreyXiang/diffoctreerast.git', 'b09c20b84ec3aace4729e6e18a613112320eca3a'),
     'mip_splatting': ('https://github.com/autonomousvision/mip-splatting.git', 'dda02ab5ecf45d6edb8c540d9bb65c7e451345a9'),
-    'practical_rife': ('https://github.com/hzwer/Practical-RIFE.git', 'bbfd2ea90910789a860ea3e2b32a240cd577b75e'),
+    'practical_rife': ('https://github.com/hzwer/Practical-RIFE.git', '0ad9b77d61b63121219e605f0c00649ad05aeab0'),
 }
 
 TRELLIS_WHEELS_RELEASE_BASE = (
@@ -3505,11 +3505,32 @@ def _run_rife_vfi(item, in_file, out_dir):
     target_fps = float(params['target_fps']) if params.get('target_fps') is not None else None
     slow_factor = max(0.125, min(1.0, float(params.get('slow_factor') or 1.0)))
     deband = bool(params.get('deband', False))
-    scene_thresh = float(params.get('scene_threshold') or 0.32)
+    explicit_scene_thresh = ('scene_threshold' in params and params.get('scene_threshold') is not None)
+    scene_thresh = float(params.get('scene_threshold') if explicit_scene_thresh else 0.32)
 
-    repo_dir = Path('/content/oe_repos/Practical-RIFE')
-    if not (repo_dir / '.git').is_dir():
-        _git_clone_pinned('practical_rife', repo_dir)
+    rife_repo_sha = PINNED_REPOS['practical_rife'][1]
+    repo_dir = Path('/content/oe_repos') / f'Practical-RIFE-{rife_repo_sha[:12]}'
+    _git_clone_pinned('practical_rife', repo_dir)
+    actual_repo_sha = subprocess.run(
+        ['git', '-C', str(repo_dir), 'rev-parse', 'HEAD'],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    if actual_repo_sha != rife_repo_sha:
+        raise RuntimeError(f'Practical-RIFE SHA mismatch: expected {rife_repo_sha}, got {actual_repo_sha}')
+
+    _gate_path = repo_dir / 'model' / 'frame_gate.py'
+    if not _gate_path.is_file():
+        raise RuntimeError(f'Practical-RIFE frame_gate.py missing: {_gate_path}')
+    if importlib.util.find_spec('cv2') is None:
+        _pip_install('opencv-python-headless')
+    _gspec = importlib.util.spec_from_file_location('oe_rife_frame_gate', str(_gate_path))
+    if not (_gspec and _gspec.loader):
+        raise RuntimeError(f'Failed to load spec for Practical-RIFE frame_gate.py: {_gate_path}')
+    _gmod = importlib.util.module_from_spec(_gspec)
+    _gspec.loader.exec_module(_gmod)
+    _gate_classify = getattr(_gmod, 'classify', None)
+    if not callable(_gate_classify):
+        raise RuntimeError(f'Practical-RIFE frame_gate.classify is not callable: {_gate_path}')
 
     def _download_rife(dst):
         import zipfile
@@ -3600,10 +3621,21 @@ def _run_rife_vfi(item, in_file, out_dir):
     enc = subprocess.Popen(enc_cmd, stdin=subprocess.PIPE)
     use_fp16 = bool(params.get('fp16', True)) and (device == 'cuda')
 
-    def _to_tensor(raw_buf):
+    def _to_rgb_and_tensor(raw_buf):
         arr = np.frombuffer(raw_buf, dtype=np.uint8).reshape(h, w, 3).copy()
         t = torch.from_numpy(arr).to(device).permute(2, 0, 1).unsqueeze(0).float() / 255.0
-        return F.pad(t, pad)
+        return arr, F.pad(t, pad)
+
+    def _pair_decision(prev_rgb, nxt_rgb, t0, t1):
+        gate_action = _gate_classify(prev_rgb, nxt_rgb)['action']
+        if gate_action == 'exact_duplicate':
+            return 'duplicate'
+        diff_val = float((t0 - t1).abs().mean().item())
+        if explicit_scene_thresh:
+            return 'cut' if diff_val > scene_thresh else 'interpolate'
+        if gate_action == 'confirmed_cut_candidate' or diff_val > scene_thresh:
+            return 'cut'
+        return 'interpolate'
 
     def _infer_mid(a, b, ts):
         nonlocal use_fp16
@@ -3623,13 +3655,16 @@ def _run_rife_vfi(item, in_file, out_dir):
     fbytes = w * h * 3
     src_frames = 0
     out_frames = 0
+    skipped_duplicates = 0
+    skipped_cuts = 0
+    interpolated_pairs = 0
     read_q, write_q, pipe_errs, rt, wt = _start_async_raw_pipe(dec, enc, fbytes)
     pipe_failed = False
     try:
         prev_raw = read_q.get()
         if prev_raw is not None:
             src_frames = 1
-            I0 = _to_tensor(prev_raw)
+            prev_rgb, I0 = _to_rgb_and_tensor(prev_raw)
             with torch.inference_mode():
                 while True:
                     if pipe_errs:
@@ -3640,20 +3675,28 @@ def _run_rife_vfi(item, in_file, out_dir):
                         out_frames += 1
                         break
                     src_frames += 1
-                    I1 = _to_tensor(nxt_raw)
-                    diff = float((I0 - I1).abs().mean().item())
+                    nxt_rgb, I1 = _to_rgb_and_tensor(nxt_raw)
+                    decision = _pair_decision(prev_rgb, nxt_rgb, I0, I1)
                     _write_tensor(I0, write_q)
                     out_frames += 1
-                    if diff > scene_thresh:
+                    if decision == 'duplicate':
+                        skipped_duplicates += 1
+                        for _ in range(multi - 1):
+                            _write_tensor(I0, write_q)
+                            out_frames += 1
+                    elif decision == 'cut':
+                        skipped_cuts += 1
                         for _ in range(multi - 1):
                             _write_tensor(I0, write_q)
                             out_frames += 1
                     else:
+                        interpolated_pairs += 1
                         for m_i in range(1, multi):
                             timestep = m_i / float(multi)
                             mid = _infer_mid(I0, I1, timestep)
                             _write_tensor(mid, write_q)
                             out_frames += 1
+                    prev_rgb = nxt_rgb
                     I0 = I1
     except Exception:
         pipe_failed = True
@@ -3692,12 +3735,23 @@ def _run_rife_vfi(item, in_file, out_dir):
         _BATCH_MODEL_CACHE.pop(m_cache_key, None)
         del rife_model
     report = {
-        'model': f'rife-v{ver_tag}', 'multiplier': multi, 'src_fps': src_fps, 'out_fps': out_fps,
+        'model': f'rife-v{ver_tag}', 'repo_sha': actual_repo_sha,
+        'frame_gate_enabled': True,
+        'skipped_duplicates': skipped_duplicates, 'skipped_cuts': skipped_cuts,
+        'interpolated_pairs': interpolated_pairs,
+        'multiplier': multi, 'src_fps': src_fps, 'out_fps': out_fps,
         'src_frames': src_frames, 'out_frames': out_frames, 'slow_factor': slow_factor,
         'deband': deband, 'fp16': use_fp16, 'audio_preserved': has_audio, 'cache': cache_meta,
     }
     (out_dir / 'interpolate-report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
-    return {'model_id': f'rife-v{ver_tag}', 'out_fps': out_fps, 'out_frames': out_frames, 'cache': cache_meta, 'outputs': ['interpolated.mp4', 'preview_mid.png', 'interpolate-report.json']}
+    return {
+        'model_id': f'rife-v{ver_tag}', 'repo_sha': actual_repo_sha,
+        'frame_gate_enabled': True,
+        'skipped_duplicates': skipped_duplicates, 'skipped_cuts': skipped_cuts,
+        'interpolated_pairs': interpolated_pairs,
+        'out_fps': out_fps, 'out_frames': out_frames, 'cache': cache_meta,
+        'outputs': ['interpolated.mp4', 'preview_mid.png', 'interpolate-report.json'],
+    }
 
 def _run_vlm_review(item, in_file, out_dir):
     params = item.get('params') or {}

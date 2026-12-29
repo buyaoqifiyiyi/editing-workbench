@@ -27,15 +27,16 @@
 
 1. **媒体检查与参考分析**：运行 `openedit inspect --input <路径> --out <新目录> [--contact-sheet --analyze-framing]` 看分辨率、编码、帧率、音轨、VFR/Hi10P 警告与构图景别；本地参考片用 `openedit reference --detector pyscenedetect` 提取切点、ASL 与四分位速率。若需叠入已带 Alpha 的 `ProRes 4444`（`yuva444p12le`）素材，先留心 `inspect` 的 `alpha_overlay_warning`，严禁直接喂给 FFmpeg 普通 8-bit `overlay` 压暗亮度。
 2. **VFR / Hi10P 选择性标准化**：命中 VFR 或 10-bit H.264（`yuv420p10le`）时先用 `openedit normalize-media --input <路径> --out <目录>` 转为 8-bit `yuv420p` CFR，防 `MEDIA UNREADABLE` 与声画漂移；大长片先代理 + `shot-search [--with-motion]` 初筛再只转命中段。
-3. **按需离线 AI 与知识检索**：
-   - 用 `openedit knowledge "<问题>"` / MCP `search_knowledge` 检索方法并 `read_guide` 读原文。
+3. **按意图决策、自主检索与按需离线 AI**：
+   - 收到自然语言剪辑目标时，先带原意与项目目录跑 `openedit prompt-craft route --brief "<观众感受或问题>" --stage edit --project-dir <项目目录>` 读取 `edit_decisions` 与 `fc_recipes`（**先用 FilmCraft 36 套剪辑思维与剪法做裸剪立骨**，详查 [FC 剪辑思维与 36 剪法](../references/fc-editorial.md) 与 `openedit editorial-ops list-fc-recipes`，先对照朴素切点/声音/顺序再判断需不需要 EC 增强；自动带入本项目已有复盘与否决经验；规则未覆盖的新机制先查 `openedit knowledge` 与 `capabilities` 定单变量假设和淘汰条件，不编造配方）。
+   - 授权制作且需短段对比时，可在不修改原基准计划的前提下用 `openedit editorial-ops try-edit --plan <原计划> --out <新候选计划> --brief "<需求>" [--clip-index N] [--inputs <本地JSON>]` 生成独立可校验的 FC 时间轴或 EC 叠层试剪版，仅要求建议或局部文字调整时不自动渲染。
    - 按问题调用白名单工具：`music-gen`（ACE-Step 1.5 MIT 原创配乐）、`music-structure`、`sfx [--from-structure]` / `sfx-search`、`audio-master --preset streaming|streaming_aac|podcast|broadcast`（商业 MP4/AAC 分发推荐 `--preset streaming_aac` 预留 `-1.8 dBTP` 余量）、`beats` / `beat-apply [--use-downbeats]`、`separate`、`ducking`、`denoise-audio`（DeepFilterNet 神经降噪）、`transcribe [--align --diarize]`（WhisperX 对齐/说话人）、`captions --strip-trailing-periods`（商业片自动清句末「。」）、`rough-cut`、`auto-cut`、`auto-reframe`、`matting`、`sam2`（任意物体分割追踪）、`mesh-avatar`、`manim`、`blender`（本机 Blender 5.2+ 3D 渲染、`render-glb` 与按需调用 `EL4CTEO/blender-skills`）、`shot-search [--with-motion]`、`motion-analyze`、`interpolate`、`depth`、`shader-fx`、`tracking`/`tracking-apply`。前期快审可对 `build` / `export` / `render-overlay` 加 `--draft`。
 
 ## 3. 编写计划、校验、轨道整理与工程编译
 
 1. 在独立目录写 `edit-plan.json`（见 [计划格式](../references/plan-format.md) 与 [开源工作流](../references/openedit.md)）：
    - 支持 `64..7680` × `64..4320`、`1..120fps` 自由画布；整微秒边界算术防源重叠；多轨显式 `layer_order` 将字幕置于常规叠层上方，主轨不叫 `video` 时写顶层 `main_track`。
-   - **动效层（所有片型默认必做）**：按 [动效层默认考虑](planning.md#动效层默认考虑) 写进 `overlays[]`——EffectCraft 22 套配方、`layers`/`script`（308 特效/JSX/3D），HyperFrames（`backend: "hyperframes"`，含 **14 套** 离线配方及 `hyperframes-catalog` 448+ 组件/自定义 `overlays[].html`，遵循 `hyperframes` 技能契约），或本机 Blender（`backend: "blender"`，支持 `.glb`/`.blend`/`.py`/`blender-skills`），全部输出 **`ProRes 4444 RGBA (.mov)`**；不加动效的段落须在 `notes` / `剪辑交付.md` 写明理由。
+   - **动效与视觉层（按母题取舍，禁止为凑效果强贴）**：先按 [审美思维手册](../references/aesthetic-thinking.md) 与 [动效层按母题取舍](planning.md#动效层默认考虑) 决定留白还是定制，需叠加层时写进 `overlays[]`——EffectCraft（44 配方，含 12 套特效技法配方，见 [ec-ae-vfx-catalog.md](../references/ec-ae-vfx-catalog.md)；另支持 `layers`/`script`）、HyperFrames（`backend: "hyperframes"`，优先为关键镜定制 `overlays[].html` 或检索 `hyperframes-catalog` 452 组件，常规可用 20 套离线配方）或本机 Blender（`backend: "blender"`），均出 **`ProRes 4444 RGBA (.mov)`**；减法留白与定制理由写入 `notes` / `剪辑交付.md`。
    - 第三方/AI 生成资产均需带通过校验的 `.provenance.json` sidecar。
 2. 校验与可选合轨：`openedit validate --plan <edit-plan.json>`；多轨显式 `layer_order` 可按 [安全轨道复用](../references/plan-format.md#安全轨道复用) 跑 `openedit layout-tracks` 审阅合轨再决定采用。
 3. **先小样看图再全分辨率导出**：长片或重特效先 `--preview-times` 或 `--draft` 出图核帧，确认无误再全分辨率编译导出与交换：
@@ -46,7 +47,7 @@ openedit build --plan '<项目>\edit-plan.json' --out '<项目>\build-v1' --prev
 
 ## 4. 抽帧核查、严格全解码与交付
 
-1. **视觉与端到端质检**：目视检查 `previews/frame-*.png`，并运行 `openedit audit --plan '<项目>\edit-plan.json' --build-dir '<项目>\build-v1' --export '<项目>\build-v1\final.mp4' --contact-sheet --visual-qc --motion-review --out '<项目>\audit-v1'` 检查源重叠、全流严格解码、响度/削波、`caption_qc`、`ai_residue_qc`、`motion_qc` 冻屏、`review_sheets/sec_NNN.jpg`（`1s/12帧`、1s 一张 4×3）、`cut_strips.jpg`、`motion_review.mp4`（`12fps`）与 `qc_contact_sheet.jpg`。
+1. **视觉与端到端质检及复盘回流**：目视检查 `previews/frame-*.png`，并运行 `openedit audit --plan '<项目>\edit-plan.json' --build-dir '<项目>\build-v1' --export '<项目>\build-v1\final.mp4' --contact-sheet --visual-qc --motion-review --out '<项目>\audit-v1'` 检查源重叠、全流严格解码、响度/削波、`caption_qc`、`ai_residue_qc`、`motion_qc` 冻屏、`review_sheets/sec_NNN.jpg`（`1s/12帧`、1s 一张 4×3）、`cut_strips.jpg`、`motion_review.mp4`（`12fps`）与 `qc_contact_sheet.jpg`；报告内置 `edit_review` 自动对照时段级 QC 与落地状态。Agent 实看预览或收到用户明确反馈后，用 `openedit editorial-ops review-edit --audit '<项目>\audit-v1\audit-report.json' --feedback <本地JSON>` 记入同目录 `edit-feedback.json`（不改原审片报告，静帧观察绝不冒充用户认可），下次同项目 `route`/`validate`/`try-edit` 自动只读复用。
    - **全片强审片硬规（严禁 4 帧抽样糊弄交付）**：① 必按 `audit-report.json` 的 `review_gate.flagged_review_sheets` 将标红秒数与转场页派发只读子代理逐秒复检 `1s/12帧` 审片页（勿向主会话直塞上百张大图）；② **只要 `openedit cloud status` 显示 Colab 就绪，正式成片交付前必跑一次同会话 `openedit cloud batch`（合并 `blooper-qc` 四阶段穿帮审查 + `vlm-review` 导演审片官），回传 `--blooper-report` / `--vlm-report`（或加 `--require-cloud-review`）验收，跑完核实 `实例 0`。**
 2. **导出保障**：`export` 自动运行 `ffprobe` 与 `ffmpeg -v error -xerror -f null -` 严格解码；分段续导用 `resume-export`，稳像用 `stabilize`。
 3. **两类验收分离交付**：交付 `.fcproj`、`overlays/`、`build-report.json`、`audit-report.json`、`剪辑交付.md` 与 `素材来源.md/.json`，严格按 [交付与两类验收分离](planning.md#交付与两类验收分离) 汇报，并提醒用户在 FilmCraft GUI 做主观精修与连续视听验收。

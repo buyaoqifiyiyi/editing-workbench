@@ -813,11 +813,13 @@ def generate_to_canvas(
     if aspect_ratio:
         params['aspect_ratio'] = aspect_ratio
 
+    is_up8 = prov_cfg.get('kind') == 'up8' or offering.get('protocol') == 'up8-generations'
     preflight = media_providers.generation_preflight(
         offering, kind=kind, prompt=prompt, params=params, ref_images=ref_images,
         style_images=style_images, first_frame=first_frame, last_frame=last_frame,
         ref_videos=ref_videos, ref_audios=ref_audios, idempotency_key=idempotency_key or 'dry-run',
-        budget=budget, force=force, dry_run=dry_run,
+        budget=budget, force=force, dry_run=dry_run, allow_local_refs=is_up8,
+        genre=current.get('genre'),
     )
     guard_report = preflight['prompt_guard']
     if dry_run:
@@ -877,6 +879,9 @@ def generate_to_canvas(
         engine_dir=engine_dir,
     )
 
+    use_external_stage = not (prov_cfg.get('kind') == 'up8' or offering.get('protocol') == 'up8-generations')
+    stage_fn = stage if use_external_stage else None
+
     try:
         gen_res = media_providers.execute_generation(
             prov_cfg,
@@ -891,8 +896,9 @@ def generate_to_canvas(
             last_frame=last_frame,
             ref_videos=ref_videos,
             ref_audios=ref_audios,
-            stage=stage, idempotency_key=idempotency_key, project_id=pid, node_id=node_id,
+            stage=stage_fn, idempotency_key=idempotency_key, project_id=pid, node_id=node_id,
             engine_dir=engine_dir, budget=budget, force=force, project_budget=current.get('budget'),
+            genre=current.get('genre'),
         )
         updated = _attach_result(pid, node_id, gen_res, kind=kind, title=title, source=source_label,
                                  prompt=prompt, model=model_entry['id'], connect_from=connect_from,
@@ -1125,6 +1131,20 @@ def export_edit_plan(project_id, out_path, *, engine_dir=None, episode=None, exp
         for field in ('entry_bridge', 'audio_bridge', 'beat_change', 'cut_motivation'):
             if shot.get(field):
                 clip['notes'].append(f'{field} = {shot[field]}')
+        import knowledge_router
+        shot_for_topics = {**shot, 'prompt': node.get('prompt') or shot.get('prompt') or ''}
+        s_non_dlg, s_dlg = knowledge_router._extract_shot_texts(shot_for_topics)
+        s_topics, _, _ = knowledge_router._detect_content_topics(s_non_dlg, dialogue_text=s_dlg)
+        valid_topics = [t for t in s_topics if t in knowledge_router.TOPIC_REGISTRY][:3]
+        if valid_topics:
+            clip['notes'].append(f'knowledge_topics = {" ".join(valid_topics)}')
+        try:
+            import edit_decisions
+            shot_intent = edit_decisions.primary_intent_for_shot(shot_for_topics)
+            if shot_intent:
+                clip['notes'].append(f'edit_intent = {shot_intent}')
+        except Exception:
+            pass
         if 'original_volume' in shot and info.get('has_audio'):
             clip['volume'] = shot['original_volume']
         if shot.get('subtitle'):
@@ -1272,7 +1292,8 @@ def import_storyboard(project_id, path, *, episode=None, expected_revision=None,
         doc.setdefault('iteration_protocols', {})[episode] = paper['iteration_protocol']
     _save_canvas(record, doc, index, engine_dir)
     return {'project': record['id'], 'episode': episode, 'revision': doc['revision'],
-            'changed': changed, 'triad_audit': paper.get('triad_audit')}
+            'changed': changed, 'triad_audit': paper.get('triad_audit'),
+            'knowledge_review': paper.get('knowledge_review')}
 
 
 def history(project_id, *, engine_dir=None):
@@ -1621,6 +1642,9 @@ def panel_action(body, *, engine_dir=None):
         ticket = media_providers._fingerprint([pid, rev, sid, refs, preview])
         if action == 'quote':
             return dict(ticket=ticket, quote=quote, blockers=blockers,
+                        warnings=preview['prompt_guard'].get('warnings', []),
+                        knowledge_review=preview['prompt_guard'].get('knowledge_review'),
+                        prompt_optimization=preview['prompt_guard'].get('prompt_optimization'),
                         prompt=preview['payload_preview'].get('prompt', ''))
         if body.get('ticket') != ticket or quote.get('amount') is None or blockers:
             raise ValueError('Obtain a current numeric quote and resolve all blockers before generating')

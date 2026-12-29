@@ -84,12 +84,17 @@ FC/EC 新版本进入 `upstream-upgrade` 的候选验证时，完整 `contract-c
 
 ### 学习新知识与经验复盘的「代码 + 知识库」双向并行规则（三层消化门禁）
 
-凡学习新教程、拆解创作者方法、做项目复盘或沉淀实战经验，严禁把长篇过程直接堆进核心指南（防上下文膨胀与中段遗忘），统一采用**代码 + 知识库双向并行**的三层消化规则：
+凡学习新教程、拆解创作者方法、做项目复盘或沉淀实战经验，严禁把长篇过程直接堆进核心指南（防上下文膨胀与中段遗忘），统一采用**代码 + 知识库双向并行**的三层消化规则（与修图工作台保持同一维护口径）：
 
-1. **第一层 · 代码与门禁优先（确定性手艺与硬红线）**：跨项目高频可复用的量化约束与工程操作（如字幕碰撞、句末「。」清理、AAC `-1.8 dBTP` 余量、9:16 平台安全区、硬切占比、节奏停顿、防冻屏/溢色拦截等）优先下沉进 `audit_project.py`、`style_profiles.py`、`editorial_ops.py`、`captions.py`、`audio_master.py`、`motion_curves.py` 等代码层，并补最小单元测试与 `api.py` Schema；一次性奇招或纯主观审美取舍不强行写死。
-2. **第二层 · 命名配方与预设固化**：高频可复用的视听版式、转场/滤镜链、声场母带或赛道参数组合，固化为 `EffectCraft` / `HyperFrames` 命名配方、`shader-fx chain` 预设或 `STYLE_PROFILES`，让工作台一叫即出、零理解偏差。
+- **维护与日常分域**：仅在明确维护请求时改动源码与知识库；问题先从公开入口复现；新增或重做能力前先评估成熟开源方案与许可证再落地。
+- **能力三态统一标注**：知识检索、配方路由与交付汇报统一使用 `executable`（原生可执行）、`approximation`（本地近似平替）、`reference`（仅视觉/方法参考），普通指南或方法参考严禁标为 `executable`。
+- **三层验收结论分离**：所有回归与交付严格拆分三层结论——① **技术可运行**（校验/渲染/严格解码通过）、② **本次有可见实物成效**（静帧/实测指标达标）、③ **人工审美认可**（交人终审，自动指标不替代审美）。
+- **反自欺红线**：默认字库排字不算改字；仅有位置与图层先后不等于真实主体穿插（须经 `audit` 默认 `interleave_qc` 或实渲染抽帧核实）；严禁把技术术语、调试标签或占位文案印进成片；专项核查与效果仅在计划声明对应意图时触发评估，不向无关工程强塞滤镜或误报。
+
+1. **第一层 · 代码与门禁优先（确定性手艺与硬红线）**：跨项目高频可复用的量化约束与工程操作（如字幕碰撞、句末「。」清理、AAC `-1.8 dBTP` 余量、9:16 平台安全区、硬切占比、节奏停顿、防冻屏/溢色与 `subject_interleave_stage` 穿插遮挡预警等）优先下沉进 `audit_project.py`、`style_profiles.py`、`editorial_ops.py`、`captions.py`、`audio_master.py`、`motion_curves.py` 等代码层，并补最小单元测试与 `api.py` Schema；一次性奇招或纯主观审美取舍不强行写死。
+2. **第二层 · 命名配方与预设固化**：高频可复用的视听版式、转场/滤镜链、声场母带或赛道参数组合，固化为 `EffectCraft` / `HyperFrames` 命名配方、`shader-fx chain` 预设或 `STYLE_PROFILES`，并在 `search_knowledge` 检索命中对应主题时直接吐出结构化 `executable_recipes`，让工作台一叫即出、零理解偏差。
 3. **第三层 · 知识库极简路由 + 案例库归档（双向同步瘦身）**：主文档只保留代码无法替人拍板的审美取舍、实拍/策划思路与一行“目标 → 代码/配方入口”极简路由；凡某段方法已落成代码，须同步删减旧文档里的重复参数教学，守住 `test_knowledge_search.py` 的篇幅上限与全部 `#` 锚点；单次成片的实测数据、参数基线与拉片流水账归档至 `src/openedit_engine/runtime/references/cases/`（`commercial-cases.md` / `corporate-cases.md` / `creative-cases.md`），平日常驻零占用，按需通过 `search_knowledge` 召回。
 4. **第四层硬门禁 · 默认生效与必经路口接线（防学了不用）**：以后新增任何跨项目规则、门禁或知识，**严禁只加 `default=False` 的隐藏开关，也严禁只写进冷门 Markdown 等 Agent 想起来去读**。每次沉淀必须至少接入以下一条主动生效路径，并补 1 条**不带额外隐藏 flag 的最短日常命令实测用例**：
    - ① **必经代码默认开启**：挂进 `prompt-craft lint/compile --shots`、`canvas generate`、`gflow video`、`audit` 等必经路口默认执行（仅留 `--quick` / `--force` 临时豁免）；
    - ② **开工自动喂牌**：写进 `prompt_craft.build_genre_action_card` / `style_profiles.profile_action_card` 或 `scaffold_plan`，让 `route` / `canvas create-project --genre` / `style-profile scaffold` 开工即吐精简规则、预设名与 1–2 篇必读文档；
-   - ③ **首屏路由与工程自带身份**：`edit-plan.json` 必须写入 `style_profile` 让 `audit` 自动识别生效，且新专题同步挂进 `planning.md` / `SKILL.md` 首屏路由表。
+   - ③ **首屏路由与自动召回覆盖测试**：`edit-plan.json` 必须写入 `style_profile` 让 `audit` 自动识别生效；新专题放入 `references/` 后经 `knowledge_router.py` + `search_knowledge` 全库 BM25 自动可达，并同步补齐 `test_knowledge_routing.py` 路由覆盖测试以防未来新增知识失联。

@@ -3609,6 +3609,81 @@ CHAIN_PRESETS = {
             },
         },
     ],
+    'editorial_portra_film': [
+        {
+            'preset': 'film_print_grade',
+            'params': {
+                'toe_lift': 0.018,
+                'contrast': 1.06,
+                'saturation': 0.96,
+                'hi_desat': 0.20,
+                'shadow_tint': [0.014, 0.016, 0.018, 1.0],
+                'mid_tint': [0.506, 0.502, 0.494, 1.0],
+                'hi_tint': [1.0, 0.972, 0.925, 1.0],
+                'grain': 0.016,
+            },
+        },
+        {
+            'preset': 'black_pro_mist',
+            'params': {
+                'strength': 0.16,
+                'threshold': 0.72,
+                'radius': 10.0,
+            },
+        },
+        {
+            'preset': 'halation_bloom',
+            'params': {
+                'intensity': 0.12,
+                'threshold': 0.80,
+                'radius': 8.0,
+            },
+        },
+    ],
+    'luxury_obsidian_sheen': [
+        {
+            'preset': 'film_print_grade',
+            'params': {
+                'toe_lift': 0.006,
+                'contrast': 1.12,
+                'saturation': 0.92,
+                'hi_desat': 0.22,
+                'shadow_tint': [0.006, 0.008, 0.012, 1.0],
+                'mid_tint': [0.498, 0.498, 0.500, 1.0],
+                'hi_tint': [0.992, 0.985, 0.970, 1.0],
+                'grain': 0.010,
+            },
+        },
+        {
+            'preset': 'black_pro_mist',
+            'params': {
+                'strength': 0.14,
+                'threshold': 0.76,
+                'radius': 9.0,
+            },
+        },
+    ],
+    'brutalist_chrome_punch': [
+        {
+            'preset': 'duotone_grade',
+            'params': {
+                'shadowColor': [0.03, 0.03, 0.035],
+                'midColor': [0.48, 0.48, 0.49],
+                'highlightColor': [0.96, 0.955, 0.94],
+                'gamma': 0.92,
+                'highlightCap': 0.98,
+                'mixAmount': 0.22,
+                'grain': 0.024,
+            },
+        },
+        {
+            'preset': 'prism_chromatic',
+            'params': {
+                'aberration': 0.006,
+                'falloff': 1.8,
+            },
+        },
+    ],
 }
 
 

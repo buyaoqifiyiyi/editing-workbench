@@ -1,4 +1,4 @@
-# OpenEdit Engine（纯开源 Agent 剪辑引擎 v1.7.2）
+# OpenEdit Engine（纯开源 Agent 剪辑引擎 v1.7.3）
 
 **OpenEdit Engine** 是一个面向 AI Agent（Codex、Antigravity、DSH、OpenCode 等）与命令行的**纯开源视频剪辑、动效合成与媒体处理引擎**，由 **ArtCraft FilmCraft**、**ArtCraft EffectCraft**、**FFmpeg / FFprobe** 以及可插拔本地开源 AI 音频/视觉工具组成，支持 **Windows x64 与 macOS（Apple Silicon / Intel）双平台一键部署**。
 
@@ -8,7 +8,7 @@
 
 在 [Codex 侧栏](docs/mcp.md#codex-侧栏)打开「制片画布」，可查看素材关联、跟踪生成进度和费用，或在「API 渠道」管理密钥、模型与报价。图片和试看片直接发到当前对话，用户在对话里提意见，Agent 负责修改和交付。
 
-[制片操作指南](src/openedit_engine/runtime/references/production-canvas.md)包含可复制的分镜示例、跨集复用、预算、故障恢复和增量导出步骤。当前正式版本为 1.7.2。
+[制片操作指南](src/openedit_engine/runtime/references/production-canvas.md)包含可复制的分镜示例、跨集复用、预算、故障恢复和增量导出步骤。当前正式版本为 1.7.3。剪辑阶段支持按观众意图与素材证据自主选择 [FilmCraft 六类 36 套剪法](src/openedit_engine/runtime/references/fc-editorial.md) 做可回退试剪，动效阶段提供 [EffectCraft 0.27.0 视效技法目录](src/openedit_engine/runtime/references/ec-ae-vfx-catalog.md)（44 套可执行透明叠层配方）协同。
 
 ## 新用户与 AI Agent 一键接入（傻瓜式 3 步）
 
@@ -37,7 +37,7 @@
 |---|---|---|---|
 | **ArtCraft FilmCraft** (`filmcraft-cli`) | MIT OR Apache-2.0 | 多轨 V/A 时间轴、硬切/转场、变速倒放、Lumetri 曲线/色轮/HSL/LUT 调色、26 种混合模式、CJK 图形文字/多色重点词高亮、Subtitle 字幕轨、OTIO/FCPXML 互操作与成片导出 | 明文 `.fcproj`、`.otio`、`.fcpxml`、PNG 预览帧、H.264/HEVC/ProRes/NVENC 成片 |
 | **ArtCraft EffectCraft** (`effectcraft-cli`) | MIT OR Apache-2.0 | 308 种特效、9 种图层样式、形状/纯色/文字/素材层、文字动画器、蒙版、表达式、3D 相机/灯光、时间重映射/运动模糊、AE 风格 JSX 脚本 | 明文 `.ecproj`、RGBA 预览 PNG、锁定 **`ProRes 4444 RGBA (.mov)`** 透明叠层 |
-| **HyperFrames**（可选数据动画叠层） | HyperFrames 为 Apache-2.0，GSAP 采用其 Standard License | 纯离线无头 HTML/CSS/SVG/GSAP 数据动画（14 套内置离线配方 + 448+ 官方组件库 + 自定义离线 HTML）与布局/WCAG 对比度质检 | 透明 RGBA 预览 PNG、锁定 **`ProRes 4444 RGBA (.mov)`** 直通 FilmCraft 叠层 |
+| **HyperFrames**（可选数据动画叠层） | HyperFrames 为 Apache-2.0，GSAP 采用其 Standard License | 纯离线无头 HTML/CSS/SVG/GSAP 数据动画（20 套内置离线配方 + 448+ 官方组件库 + 自定义离线 HTML）与布局/WCAG 对比度质检 | 透明 RGBA 预览 PNG、锁定 **`ProRes 4444 RGBA (.mov)`** 直通 FilmCraft 叠层 |
 | **本地开源配乐引擎（`ACE-Step 1.5`）** | MIT（代码与权重均商用友好） | `music-gen` / `music-gen score` 原创配乐生成（12 套预设：6 商业宣传 + 6 短剧/国风/古战/悬疑/催泪/冷场收尾）；支持按 `emotion_curve` 自动分幕编曲与谷底留白，6GB+ 独显可本机零费用出曲（亦支持 `--backend colab`） | `48kHz` 立体声 `music.wav`、EBU R128 母带、分幕配乐规划 JSON 与 `.provenance.json` MIT 溯源卡 |
 | **本地 3D 渲染与技能栈（可选）** | Blender GPL-3.0-or-later；`EL4CTEO/blender-skills` MIT | 无头驱动本机 **Blender 5.2 LTS+** 与隔离安装的 **28 套 `blender-skills`**（`openedit blender`、`overlays[].backend: "blender"`），接管 `.glb`/`.blend` 做 Poly Haven CC0 棚拍布光/转盘渲染与资产 QA | 锁定 **`ProRes 4444 RGBA (.mov)`** 3D 透明叠层、单帧预览 PNG 与 `.provenance.json` |
 | **FFmpeg / FFprobe** | LGPL / GPL | 媒体流探测、手机 VFR 可变帧率转码标准化（`normalize-media`）、参考抽帧与导出后严格全解码核验 | 标准 CFR 中间件、严格全解码回执（`ffmpeg -v error -xerror`） |

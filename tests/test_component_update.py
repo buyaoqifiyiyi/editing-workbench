@@ -150,6 +150,9 @@ class ComponentUpdateTests(unittest.TestCase):
             self.assertEqual(json.loads((cdir / 'plugin.json').read_text(encoding='utf-8'))['version'], '0.1.0')
 
     def test_hyperframes_upgrade_skip_and_rollback_on_verify_failure(self):
+        hf_entry = bootstrap_tools.CATALOG_BY_ID['hyperframes']
+        target_hf = hf_entry['packages'][0].split('@')[-1]
+        target_gsap = hf_entry['packages'][1].split('@')[-1]
         with tempfile.TemporaryDirectory(prefix='oe-cu-hf-') as tmp:
             tools = Path(tmp) / 'tools'
             hf = tools / 'hyperframes'
@@ -174,25 +177,25 @@ class ComponentUpdateTests(unittest.TestCase):
                 (dst / 'node_modules' / 'hyperframes' / 'bin').mkdir(parents=True)
                 (dst / 'node_modules' / 'gsap' / 'dist').mkdir(parents=True)
                 (dst / 'node_modules' / 'hyperframes' / 'package.json').write_text(
-                    json.dumps({'name': 'hyperframes', 'version': '0.10.67'}), encoding='utf-8',
+                    json.dumps({'name': 'hyperframes', 'version': target_hf}), encoding='utf-8',
                 )
                 (dst / 'node_modules' / 'gsap' / 'package.json').write_text(
-                    json.dumps({'name': 'gsap', 'version': '3.15.1'}), encoding='utf-8',
+                    json.dumps({'name': 'gsap', 'version': target_gsap}), encoding='utf-8',
                 )
-                (dst / 'node_modules' / 'hyperframes' / 'bin' / 'hyperframes.mjs').write_text('// 0.10.67\n', encoding='utf-8')
+                (dst / 'node_modules' / 'hyperframes' / 'bin' / 'hyperframes.mjs').write_text(f'// {target_hf}\n', encoding='utf-8')
                 (dst / 'node_modules' / 'gsap' / 'dist' / 'gsap.min.js').write_text('// gsap\n', encoding='utf-8')
                 return {'action': 'installed', 'path': str(dst)}
 
             # 1. Happy path upgrade + preserves user-note.txt
-            _seed_hf('0.10.46', '3.15.1')
+            _seed_hf('0.10.67', target_gsap)
             with patch.dict(os.environ, {'OPENEDIT_HYPERFRAMES_CLI': ''}), \
                     patch('shutil.which', return_value='node'), \
                     patch.object(bootstrap_tools, '_install_npm_hyperframes', side_effect=_fake_npm_install), \
-                    patch.object(cu, '_extract_version_from_cli', return_value='0.10.67'):
+                    patch.object(cu, '_extract_version_from_cli', return_value=target_hf):
                 res = cu._update_hyperframes(tools, os.environ.copy(), 'runhf001')
             self.assertEqual(res['status'], 'updated')
             self.assertEqual((hf / 'user-note.txt').read_text(encoding='utf-8'), 'keep-me')
-            self.assertEqual(json.loads((hf / 'node_modules/hyperframes/package.json').read_text(encoding='utf-8'))['version'], '0.10.67')
+            self.assertEqual(json.loads((hf / 'node_modules/hyperframes/package.json').read_text(encoding='utf-8'))['version'], target_hf)
 
             # 2. Already up to date -> skipped
             with patch.dict(os.environ, {'OPENEDIT_HYPERFRAMES_CLI': ''}):
@@ -200,9 +203,9 @@ class ComponentUpdateTests(unittest.TestCase):
             self.assertEqual(res_same['status'], 'skipped')
 
             # 3. Post-swap verification failure -> rolled_back and old file hash intact
-            _seed_hf('0.10.46', '3.15.1')
+            _seed_hf('0.10.67', target_gsap)
             old_hash = hashlib.sha256((hf / 'node_modules/hyperframes/bin/hyperframes.mjs').read_bytes()).hexdigest()
-            ver_calls = iter(['0.10.67', '0.0.0-broken'])  # stage verify passes, post-swap verify fails
+            ver_calls = iter([target_hf, '0.0.0-broken'])  # stage verify passes, post-swap verify fails
             with patch.dict(os.environ, {'OPENEDIT_HYPERFRAMES_CLI': ''}), \
                     patch('shutil.which', return_value='node'), \
                     patch.object(bootstrap_tools, '_install_npm_hyperframes', side_effect=_fake_npm_install), \
@@ -515,17 +518,21 @@ class ComponentUpdateTests(unittest.TestCase):
 
             # 1. Explicit OPENEDIT_LINKED_UPDATE == current version triggers linked_release
             ns_fresh = argparse.Namespace(engine_dir=str(eng), python=None, skill_source=None, state_dir=None)
+            prev_marker_cur = {'managed_by': 'openedit-workbench', 'id': 'core', 'version': '1.7.2'}
             with patch.dict(os.environ, {cu.LINKED_UPDATE_ENV: openedit_engine.__version__}), \
                     patch.object(cu, 'launch_background_update', return_value={'status': 'running', 'trigger': 'linked_release'}) as mock_launch:
                 res = extensions._maybe_launch_linked_component_update(
                     plugins_dir=plugs, tools_dir=tools, engine_dir=eng,
-                    prev_marker=prev_marker, prev_version='1.7.1', cli_args=ns_fresh,
+                    prev_marker=prev_marker_cur, prev_version='1.7.2', cli_args=ns_fresh,
                 )
             self.assertEqual(res['trigger'], 'linked_release')
             self.assertEqual(mock_launch.call_args.kwargs['trigger'], 'linked_release')
+            self.assertEqual(mock_launch.call_args.kwargs['target_version'], openedit_engine.__version__)
+            self.assertEqual(mock_launch.call_args.kwargs['from_version'], '1.7.2')
 
             # 1b. Explicit 'disabled' sentinel blocks legacy fallback even when direct_url matches
             with patch.dict(os.environ, {cu.LINKED_UPDATE_ENV: 'disabled'}), \
+                    patch.object(extensions, '__version__', '1.7.2'), \
                     patch.object(extensions, '_is_editable_repo_checkout', return_value=False), \
                     patch.object(extensions, '_is_official_release_direct_url', return_value=True), \
                     patch.object(cu, 'launch_background_update') as mock_dis:
@@ -549,6 +556,7 @@ class ComponentUpdateTests(unittest.TestCase):
             })()
 
             with patch.dict(os.environ, {cu.LINKED_UPDATE_ENV: ''}), \
+                    patch.object(extensions, '__version__', '1.7.2'), \
                     patch.object(extensions, '_is_editable_repo_checkout', return_value=False), \
                     patch('importlib.metadata.distribution', return_value=fake_dist_tag), \
                     patch.object(cu, 'launch_background_update', return_value={'status': 'running', 'trigger': 'legacy_migration'}) as mock_leg:
@@ -561,6 +569,7 @@ class ComponentUpdateTests(unittest.TestCase):
 
             # 2b. Legacy without env flag MUST NOT trigger when direct_url points to refs/heads/main.zip
             with patch.dict(os.environ, {cu.LINKED_UPDATE_ENV: ''}), \
+                    patch.object(extensions, '__version__', '1.7.2'), \
                     patch.object(extensions, '_is_editable_repo_checkout', return_value=False), \
                     patch('importlib.metadata.distribution', return_value=fake_dist_main), \
                     patch.object(cu, 'launch_background_update') as mock_main:
@@ -570,6 +579,19 @@ class ComponentUpdateTests(unittest.TestCase):
                 )
             self.assertIsNone(res_main)
             mock_main.assert_not_called()
+
+            # 2c. Newer releases (e.g. 1.7.3) without env flag MUST NOT replay legacy 1.7.1 -> 1.7.2 migration
+            with patch.dict(os.environ, {cu.LINKED_UPDATE_ENV: ''}), \
+                    patch.object(extensions, '__version__', '1.7.3'), \
+                    patch.object(extensions, '_is_editable_repo_checkout', return_value=False), \
+                    patch.object(extensions, '_is_official_release_direct_url', return_value=True), \
+                    patch.object(cu, 'launch_background_update') as mock_no_replay:
+                res_newer = extensions._maybe_launch_linked_component_update(
+                    plugins_dir=plugs, tools_dir=tools, engine_dir=eng,
+                    prev_marker=prev_marker, prev_version='1.7.1', cli_args=ns_fresh,
+                )
+            self.assertIsNone(res_newer)
+            mock_no_replay.assert_not_called()
 
             # 3. setup.ps1 / setup.sh (passes --python) must NEVER trigger (even with explicit env)
             ns_setup = argparse.Namespace(engine_dir=str(eng), python=sys.executable, skill_source=None, state_dir=None)

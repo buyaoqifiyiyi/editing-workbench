@@ -20,7 +20,7 @@ LUT_PRESETS = (
     'agx_base', 'agx_punchy', 'aces_cinema', 'aces_filmic_warm',
     'opendrt_filmic', 'match_reference',
     'fuji_eterna_air', 'kodak_2383_d65', 'hk_wong_green_amber', 'minidv_2004_ccd', 'oriental_ink_gotham',
-    'knk_motivated_noir',
+    'knk_motivated_noir', 'portra_400_editorial', 'obsidian_luxury_clean',
 )
 OCIO_LUT_PRESETS = {'agx_base', 'agx_punchy', 'aces_cinema', 'aces_filmic_warm'}
 _VIDEO_EXT = {'.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v', '.mxf', '.ts'}
@@ -614,8 +614,38 @@ def generate_cube_lut(preset, out_path, *, size=33, match_reference=None, match_
         sat_scale = np.clip(0.84 + 0.12 * skin_w - 0.08 * hi_w, 0.72, 0.98)
         lab[:, 1] = lab[:, 1] * sat_scale - 0.010 * sh_w + 0.004 * hi_w
         lab[:, 2] = lab[:, 2] * sat_scale - 0.018 * sh_w + 0.010 * hi_w
-        rgb = np.clip(_linear_to_srgb(np.clip(_oklab_to_linear_rgb(lab), 0.0, 1.0)), 0.0, 1.0)
+        rgb = _linear_to_srgb(np.clip(_oklab_to_linear_rgb(lab), 0.0, 1.0))
         engine = 'oklab_knk_motivated_noir_numpy'
+    elif preset == 'portra_400_editorial':
+        # Warm natural skin, lifted warm-neutral toe, soft highlight rolloff for contemporary editorial portraits/vlogs.
+        lin = _srgb_to_linear(np.column_stack((r, g, b)))
+        toned = _opendrt_shoulder_tonemap(lin, shoulder=1.24, toe=0.016, hi_desat=0.18)
+        lab = _linear_rgb_to_oklab(toned)
+        L = np.clip(lab[:, 0], 0.0, 1.0)
+        sh_w = np.exp(-((L - 0.18) / 0.24) ** 2)
+        hi_w = np.exp(-((L - 0.80) / 0.24) ** 2)
+        lab[:, 0] = np.clip(0.018 + 0.962 * L - 0.014 * np.sin(2.0 * math.pi * L), 0.0, 1.0)
+        skin_w = np.exp(-((lab[:, 1] - 0.055) / 0.080) ** 2) * np.exp(-((lab[:, 2] - 0.045) / 0.080) ** 2)
+        sat_scale = np.clip(0.92 + 0.08 * skin_w - 0.06 * hi_w, 0.84, 1.02)
+        lab[:, 1] = lab[:, 1] * sat_scale + 0.002 * sh_w + 0.004 * hi_w
+        lab[:, 2] = lab[:, 2] * sat_scale + 0.003 * sh_w + 0.012 * hi_w
+        rgb = np.clip(_linear_to_srgb(np.clip(_oklab_to_linear_rgb(lab), 0.0, 1.0)), 0.0, 1.0)
+        engine = 'oklab_portra_400_editorial_numpy'
+    elif preset == 'obsidian_luxury_clean':
+        # Crisp neutral shadow density, clean highlights, restrained saturation, protected natural skin.
+        lin = _srgb_to_linear(np.column_stack((r, g, b)))
+        toned = _opendrt_shoulder_tonemap(lin, shoulder=1.20, toe=0.006, hi_desat=0.20)
+        lab = _linear_rgb_to_oklab(toned)
+        L = np.clip(lab[:, 0], 0.0, 1.0)
+        sh_w = np.exp(-((L - 0.16) / 0.22) ** 2)
+        hi_w = np.exp(-((L - 0.84) / 0.22) ** 2)
+        lab[:, 0] = np.clip(0.006 + 0.976 * L - 0.032 * np.sin(2.0 * math.pi * L), 0.0, 1.0)
+        skin_w = np.exp(-((lab[:, 1] - 0.058) / 0.080) ** 2) * np.exp(-((lab[:, 2] - 0.048) / 0.080) ** 2)
+        sat_scale = np.clip(0.88 + 0.10 * skin_w - 0.06 * hi_w, 0.80, 1.00)
+        lab[:, 1] = lab[:, 1] * sat_scale - 0.002 * sh_w + 0.001 * hi_w
+        lab[:, 2] = lab[:, 2] * sat_scale - 0.005 * sh_w + 0.003 * hi_w
+        rgb = np.clip(_linear_to_srgb(np.clip(_oklab_to_linear_rgb(lab), 0.0, 1.0)), 0.0, 1.0)
+        engine = 'oklab_obsidian_luxury_clean_numpy'
     elif preset == 'match_reference':
         if not match_reference or not str(match_reference).strip():
             raise ValueError('--match-reference <image_or_video> is required when --make-lut match_reference')

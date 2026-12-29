@@ -35,32 +35,84 @@ RECIPES = (
     'editorial_collage_card',
     'spatial_lyrics_3d',
     'chat_dialogue_stage',
+    'editorial_title_bleed',
+    'kinetic_brutalist_type',
+    'mixed_media_cutout_burst',
+    'minimal_lower_third_editorial',
 )
 
 STYLE_THEMES = {
     'editorial_scrapbook': {
-        'accent_color': '#A855F7',
-        'secondary_color': '#F43F5E',
-        'highlight_color': '#E9D5FF',
-        'bg_color': '#0D0B16',
-        'frame_color': '#F8FAFC',
-        'ink_color': '#111827',
+        'accent_color': '#E6392A',
+        'secondary_color': '#F59E0B',
+        'highlight_color': '#F7DF4C',
+        'bg_color': '#141218',
+        'frame_color': '#F4F0E8',
+        'ink_color': '#141218',
+        'font_role': 'serif',
     },
     'neon_cyber': {
         'accent_color': '#22D3EE',
-        'secondary_color': '#22C55E',
-        'highlight_color': '#FDE047',
-        'bg_color': '#050811',
-        'frame_color': '#E2E8F0',
-        'ink_color': '#090D16',
+        'secondary_color': '#D9FF00',
+        'highlight_color': '#D9FF00',
+        'bg_color': '#06080D',
+        'frame_color': '#F1F5F9',
+        'ink_color': '#06080D',
+        'font_role': 'display',
     },
     'cinema_clean': {
-        'accent_color': '#38BDF8',
-        'secondary_color': '#F59E0B',
-        'highlight_color': '#F8FAFC',
-        'bg_color': '#0F172A',
-        'frame_color': '#FFFFFF',
-        'ink_color': '#0F172A',
+        'accent_color': '#E5A95C',
+        'secondary_color': '#D97757',
+        'highlight_color': '#F4F1EA',
+        'bg_color': '#0A0A0C',
+        'frame_color': '#F4F1EA',
+        'ink_color': '#0A0A0C',
+        'font_role': 'serif',
+    },
+    'swiss_editorial': {
+        'accent_color': '#E6392A',
+        'secondary_color': '#121212',
+        'highlight_color': '#F4F0E8',
+        'bg_color': '#F4F0E8',
+        'frame_color': '#F4F0E8',
+        'ink_color': '#121212',
+        'font_role': 'serif',
+    },
+    'brutalist_kinetic': {
+        'accent_color': '#D9FF00',
+        'secondary_color': '#FF3B30',
+        'highlight_color': '#D9FF00',
+        'bg_color': '#080808',
+        'frame_color': '#F5F5F0',
+        'ink_color': '#080808',
+        'font_role': 'display',
+    },
+    'film_noir_warm': {
+        'accent_color': '#D98A4E',
+        'secondary_color': '#B83227',
+        'highlight_color': '#EDE6D6',
+        'bg_color': '#09090B',
+        'frame_color': '#EDE6D6',
+        'ink_color': '#09090B',
+        'font_role': 'serif',
+    },
+    'mixed_media_zine': {
+        'accent_color': '#E53E30',
+        'secondary_color': '#F7DF4C',
+        'highlight_color': '#F2E9D8',
+        'bg_color': '#171614',
+        'frame_color': '#F2E9D8',
+        'ink_color': '#171614',
+        'font_role': 'sans',
+    },
+    'luxury_minimal': {
+        'accent_color': '#C8B08A',
+        'secondary_color': '#E8E4DC',
+        'highlight_color': '#F8F7F4',
+        'bg_color': '#0C0C0E',
+        'frame_color': '#F8F7F4',
+        'ink_color': '#0C0C0E',
+        'font_role': 'serif',
     },
 }
 
@@ -312,7 +364,7 @@ def _collect_recipe_media(recipe, params):
             })
         elif isinstance(img, str) and img.strip():
             found.append({'slot': 'fill', 'path': img, 'kind': 'image', 'source_in': 0.0})
-    elif recipe == 'editorial_collage_card':
+    elif recipe in ('editorial_collage_card', 'mixed_media_cutout_burst'):
         for idx, item in enumerate(params.get('items') or []):
             if not isinstance(item, dict):
                 continue
@@ -372,10 +424,11 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
     if not isinstance(raw_params, dict):
         raise ValueError(f'{label}.params must be an object')
     p = dict(raw_params)
+    theme_name, tkn = _check_theme(p, label)
 
     if recipe == 'kpi_bar_chart':
         allowed = {
-            'title', 'subtitle', 'badge', 'period', 'kpi_label', 'kpi_target',
+            'theme', 'title', 'subtitle', 'badge', 'period', 'kpi_label', 'kpi_target',
             'kpi_prefix', 'kpi_suffix', 'kpi_decimals', 'pill_text', 'note',
             'bars', 'show_trend', 'position', 'accent_color', 'highlight_color',
             'bg_color', 'bg_opacity',
@@ -424,6 +477,7 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
         if pos not in ('right', 'left', 'center'):
             raise ValueError(f'{label}.params.position must be right, left, or center')
         return {
+            'theme': theme_name,
             'title': title,
             'subtitle': subtitle,
             'badge': badge,
@@ -438,15 +492,15 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'bars': bars,
             'show_trend': _check_bool(p.get('show_trend'), f'{label}.params.show_trend', default=True),
             'position': pos,
-            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', '#38BDF8'),
-            'highlight_color': _check_hex(p.get('highlight_color'), f'{label}.params.highlight_color', '#FACC15'),
-            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', '#0B1222'),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#E5A95C')),
+            'highlight_color': _check_hex(p.get('highlight_color'), f'{label}.params.highlight_color', tkn.get('secondary_color', '#E6392A')),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0A0A0C')),
             'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.4, 1.0, default=0.94),
         }
 
     if recipe == 'kpi_counter_banner':
         allowed = {
-            'title', 'badge', 'metrics', 'position', 'accent_color',
+            'theme', 'title', 'badge', 'metrics', 'position', 'accent_color',
             'highlight_color', 'bg_color', 'bg_opacity',
         }
         unknown = set(p) - allowed
@@ -480,19 +534,20 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
         if pos not in ('bottom', 'center', 'top'):
             raise ValueError(f'{label}.params.position must be bottom, center, or top')
         return {
+            'theme': theme_name,
             'title': title,
             'badge': badge,
             'metrics': metrics,
             'position': pos,
-            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', '#38BDF8'),
-            'highlight_color': _check_hex(p.get('highlight_color'), f'{label}.params.highlight_color', '#FACC15'),
-            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', '#0B1222'),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#E5A95C')),
+            'highlight_color': _check_hex(p.get('highlight_color'), f'{label}.params.highlight_color', tkn.get('secondary_color', '#E6392A')),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0A0A0C')),
             'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.4, 1.0, default=0.94),
         }
 
     if recipe == 'comparison_table':
         allowed = {
-            'title', 'subtitle', 'badge', 'left_header', 'right_header', 'rows',
+            'theme', 'title', 'subtitle', 'badge', 'left_header', 'right_header', 'rows',
             'position', 'accent_color', 'highlight_color', 'bg_color', 'bg_opacity',
         }
         unknown = set(p) - allowed
@@ -522,6 +577,7 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
         if pos not in ('center', 'right', 'left'):
             raise ValueError(f'{label}.params.position must be center, right, or left')
         return {
+            'theme': theme_name,
             'title': title,
             'subtitle': subtitle,
             'badge': badge,
@@ -529,15 +585,15 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'right_header': right_header,
             'rows': rows,
             'position': pos,
-            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', '#38BDF8'),
-            'highlight_color': _check_hex(p.get('highlight_color'), f'{label}.params.highlight_color', '#4ADE80'),
-            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', '#0B1222'),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#E5A95C')),
+            'highlight_color': _check_hex(p.get('highlight_color'), f'{label}.params.highlight_color', tkn.get('secondary_color', '#34D399')),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0A0A0C')),
             'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.4, 1.0, default=0.94),
         }
 
     if recipe == 'milestone_progress':
         allowed = {
-            'title', 'badge', 'steps', 'position', 'accent_color',
+            'theme', 'title', 'badge', 'steps', 'position', 'accent_color',
             'highlight_color', 'bg_color', 'bg_opacity',
         }
         unknown = set(p) - allowed
@@ -567,17 +623,16 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
         if pos not in ('right', 'left', 'center'):
             raise ValueError(f'{label}.params.position must be right, left, or center')
         return {
+            'theme': theme_name,
             'title': title,
             'badge': badge,
             'steps': steps,
             'position': pos,
-            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', '#38BDF8'),
-            'highlight_color': _check_hex(p.get('highlight_color'), f'{label}.params.highlight_color', '#FACC15'),
-            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', '#0B1222'),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#E5A95C')),
+            'highlight_color': _check_hex(p.get('highlight_color'), f'{label}.params.highlight_color', tkn.get('secondary_color', '#E6392A')),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0A0A0C')),
             'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.4, 1.0, default=0.94),
         }
-
-    theme_name, tkn = _check_theme(p, label)
 
     if recipe == 'viewfinder_hud':
         allowed = {
@@ -597,9 +652,9 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'start_seconds': _check_num(p.get('start_seconds'), f'{label}.params.start_seconds', 0.0, 86400.0, default=0.0),
             'top_right': _check_text(p.get('top_right'), f'{label}.params.top_right', 40, default='4:3 · ISO 800'),
             'bottom_left': _check_text(p.get('bottom_left'), f'{label}.params.bottom_left', 40, default='CAM A'),
-            'corner_color': _check_hex(p.get('corner_color'), f'{label}.params.corner_color', tkn.get('frame_color', '#FFFFFF')),
-            'rec_color': _check_hex(p.get('rec_color'), f'{label}.params.rec_color', '#EF4444'),
-            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#A855F7')),
+            'corner_color': _check_hex(p.get('corner_color'), f'{label}.params.corner_color', tkn.get('frame_color', '#F4F1EA')),
+            'rec_color': _check_hex(p.get('rec_color'), f'{label}.params.rec_color', '#E6392A'),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#E5A95C')),
             'pill_opacity': _check_num(p.get('pill_opacity'), f'{label}.params.pill_opacity', 0.0, 1.0, default=0.68),
             'show_crosshair': _check_bool(p.get('show_crosshair'), f'{label}.params.show_crosshair', default=True),
             'margin_px': _check_int(p.get('margin_px'), f'{label}.params.margin_px', 16, 140, default=42),
@@ -642,10 +697,10 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'theme': theme_name,
             'cards': cards,
             'highlight_index': hl_idx,
-            'circle_color': _check_hex(p.get('circle_color'), f'{label}.params.circle_color', tkn.get('secondary_color', '#EF4444')),
-            'frame_color': _check_hex(p.get('frame_color'), f'{label}.params.frame_color', tkn.get('frame_color', '#F8FAFC')),
-            'ink_color': _check_hex(p.get('ink_color'), f'{label}.params.ink_color', tkn.get('ink_color', '#111827')),
-            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#A855F7')),
+            'circle_color': _check_hex(p.get('circle_color'), f'{label}.params.circle_color', tkn.get('secondary_color', '#E6392A')),
+            'frame_color': _check_hex(p.get('frame_color'), f'{label}.params.frame_color', tkn.get('frame_color', '#F4F0E8')),
+            'ink_color': _check_hex(p.get('ink_color'), f'{label}.params.ink_color', tkn.get('ink_color', '#121212')),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#E5A95C')),
             'layout': layout,
             'stagger': _check_num(p.get('stagger'), f'{label}.params.stagger', 0.0, 0.6, default=0.14),
         }
@@ -681,8 +736,8 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'frames': frames,
             'top_code': _check_text(p.get('top_code'), f'{label}.params.top_code', 48, default='RE:FRAME 400 · 35MM'),
             'bottom_code': _check_text(p.get('bottom_code'), f'{label}.params.bottom_code', 48, default='ARCHIVE REEL'),
-            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#A855F7')),
-            'strip_color': _check_hex(p.get('strip_color'), f'{label}.params.strip_color', '#0B0D14'),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#E5A95C')),
+            'strip_color': _check_hex(p.get('strip_color'), f'{label}.params.strip_color', '#0A0A0C'),
             'height_ratio': _check_num(p.get('height_ratio'), f'{label}.params.height_ratio', 0.30, 0.85, default=0.56),
             'position_y': _check_num(p.get('position_y'), f'{label}.params.position_y', 0.2, 0.8, default=0.5),
             'pulse_beats': _check_int(p.get('pulse_beats'), f'{label}.params.pulse_beats', 1, 16, default=4),
@@ -709,9 +764,9 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'fill_image': _check_local_image(p.get('fill_image'), f'{label}.params.fill_image', base_dir=base_dir),
             'fill_video': _check_local_video(p.get('fill_video'), f'{label}.params.fill_video', base_dir=base_dir),
             'source_in': _check_num(p.get('source_in'), f'{label}.params.source_in', 0.0, 86400.0, default=0.0),
-            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#A855F7')),
-            'secondary_color': _check_hex(p.get('secondary_color'), f'{label}.params.secondary_color', tkn.get('secondary_color', '#F43F5E')),
-            'text_color': _check_hex(p.get('text_color'), f'{label}.params.text_color', tkn.get('highlight_color', '#F8FAFC')),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#E5A95C')),
+            'secondary_color': _check_hex(p.get('secondary_color'), f'{label}.params.secondary_color', tkn.get('secondary_color', '#D97757')),
+            'text_color': _check_hex(p.get('text_color'), f'{label}.params.text_color', tkn.get('highlight_color', '#F4F1EA')),
             'glow': _check_bool(p.get('glow'), f'{label}.params.glow', default=True),
             'dissolve_start': _check_num(p.get('dissolve_start'), f'{label}.params.dissolve_start', 0.1, 0.85, default=0.45),
             'dissolve_direction': direction,
@@ -748,7 +803,7 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
                 'image': _check_local_image(card.get('image'), f'{label}.params.cards[{idx}].image', base_dir=base_dir),
                 'video': _check_local_video(card.get('video'), f'{label}.params.cards[{idx}].video', base_dir=base_dir),
                 'source_in': _check_num(card.get('source_in'), f'{label}.params.cards[{idx}].source_in', 0.0, 86400.0, default=0.0),
-                'accent_color': _check_hex(card.get('accent_color'), f'{label}.params.cards[{idx}].accent_color', tkn.get('accent_color', '#A855F7')),
+                'accent_color': _check_hex(card.get('accent_color'), f'{label}.params.cards[{idx}].accent_color', tkn.get('accent_color', '#E5A95C')),
             })
         raw_states = p.get('states')
         if raw_states is None:
@@ -775,11 +830,11 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'camera_tilt_deg': _check_num(p.get('camera_tilt_deg'), f'{label}.params.camera_tilt_deg', -8.0, 8.0, default=-2.0),
             'motion_blur_strength': _check_num(p.get('motion_blur_strength'), f'{label}.params.motion_blur_strength', 0.0, 2.0, default=0.75),
             'header_label': _check_text(p.get('header_label'), f'{label}.params.header_label', 64, default=''),
-            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#A855F7')),
-            'secondary_color': _check_hex(p.get('secondary_color'), f'{label}.params.secondary_color', tkn.get('secondary_color', '#F43F5E')),
-            'frame_color': _check_hex(p.get('frame_color'), f'{label}.params.frame_color', tkn.get('frame_color', '#F8FAFC')),
-            'ink_color': _check_hex(p.get('ink_color'), f'{label}.params.ink_color', tkn.get('ink_color', '#111827')),
-            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0D0B16')),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#E5A95C')),
+            'secondary_color': _check_hex(p.get('secondary_color'), f'{label}.params.secondary_color', tkn.get('secondary_color', '#D97757')),
+            'frame_color': _check_hex(p.get('frame_color'), f'{label}.params.frame_color', tkn.get('frame_color', '#F4F1EA')),
+            'ink_color': _check_hex(p.get('ink_color'), f'{label}.params.ink_color', tkn.get('ink_color', '#121212')),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0A0A0C')),
             'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=0.0),
         }
 
@@ -810,9 +865,9 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'glass_card': _check_bool(p.get('glass_card'), f'{label}.params.glass_card', default=True),
             'position_y': _check_num(p.get('position_y'), f'{label}.params.position_y', 0.15, 0.85, default=0.52),
             'align': al,
-            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#A855F7')),
-            'text_color': _check_hex(p.get('text_color'), f'{label}.params.text_color', tkn.get('highlight_color', '#F8FAFC')),
-            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0D0B16')),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#E5A95C')),
+            'text_color': _check_hex(p.get('text_color'), f'{label}.params.text_color', tkn.get('highlight_color', '#F4F1EA')),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0A0A0C')),
             'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=74.0),
             'font_size': _check_int(p.get('font_size'), f'{label}.params.font_size', 42, 160, default=96),
         }
@@ -843,7 +898,7 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             })
         if not any(item['highlight'] for item in nodes):
             nodes[0]['highlight'] = True
-        accent = _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#38BDF8'))
+        accent = _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#E5A95C'))
         return {
             'theme': theme_name,
             'title': _check_text(p.get('title'), f'{label}.params.title', 80, required=True),
@@ -854,8 +909,8 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'nodes': nodes,
             'beam_color': _check_hex(p.get('beam_color'), f'{label}.params.beam_color', accent),
             'accent_color': accent,
-            'secondary_color': _check_hex(p.get('secondary_color'), f'{label}.params.secondary_color', tkn.get('secondary_color', '#A855F7')),
-            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0B1020')),
+            'secondary_color': _check_hex(p.get('secondary_color'), f'{label}.params.secondary_color', tkn.get('secondary_color', '#D97757')),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0A0A0C')),
             'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=92.0),
         }
 
@@ -873,10 +928,10 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'subtitle': _check_text(p.get('subtitle'), f'{label}.params.subtitle', 120, default=''),
             'badge': _check_text(p.get('badge'), f'{label}.params.badge', 32, default='SPOTLIGHT'),
             'swing_deg': _check_num(p.get('swing_deg'), f'{label}.params.swing_deg', 5.0, 45.0, default=26.0),
-            'beam_color': _check_hex(p.get('beam_color'), f'{label}.params.beam_color', '#FEF08A'),
-            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#FACC15')),
-            'text_color': _check_hex(p.get('text_color'), f'{label}.params.text_color', tkn.get('highlight_color', '#F8FAFC')),
-            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#050811')),
+            'beam_color': _check_hex(p.get('beam_color'), f'{label}.params.beam_color', '#F5E6C4'),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#E5A95C')),
+            'text_color': _check_hex(p.get('text_color'), f'{label}.params.text_color', tkn.get('highlight_color', '#F4F1EA')),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0A0A0C')),
             'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=88.0),
             'font_size': _check_int(p.get('font_size'), f'{label}.params.font_size', 48, 180, default=108),
         }
@@ -924,12 +979,12 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'symbol': _check_text(p.get('symbol'), f'{label}.params.symbol', 24, default='INDEX'),
             'badge': _check_text(p.get('badge'), f'{label}.params.badge', 32, default='MARKET DATA'),
             'candles': candles,
-            'up_color': _check_hex(p.get('up_color'), f'{label}.params.up_color', '#22C55E'),
-            'down_color': _check_hex(p.get('down_color'), f'{label}.params.down_color', '#EF4444'),
-            'ma_color': _check_hex(p.get('ma_color'), f'{label}.params.ma_color', '#38BDF8'),
+            'up_color': _check_hex(p.get('up_color'), f'{label}.params.up_color', '#34D399'),
+            'down_color': _check_hex(p.get('down_color'), f'{label}.params.down_color', '#E6392A'),
+            'ma_color': _check_hex(p.get('ma_color'), f'{label}.params.ma_color', tkn.get('accent_color', '#E5A95C')),
             'callout_index': callout_idx,
             'callout_label': _check_text(p.get('callout_label'), f'{label}.params.callout_label', 40, default='BREAKOUT'),
-            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', '#0B1120'),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0A0A0C')),
             'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=92.0),
         }
 
@@ -968,9 +1023,9 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'kicker': _check_text(p.get('kicker'), f'{label}.params.kicker', 48, default='EDITORIAL ISSUE'),
             'note': _check_text(p.get('note'), f'{label}.params.note', 120, default=''),
             'items': items,
-            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', '#FACC15'),
-            'paper_color': _check_hex(p.get('paper_color'), f'{label}.params.paper_color', '#FFFDF5'),
-            'ink_color': _check_hex(p.get('ink_color'), f'{label}.params.ink_color', '#111827'),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('frame_color', '#EDE6D6')),
+            'paper_color': _check_hex(p.get('paper_color'), f'{label}.params.paper_color', '#FAF7F0'),
+            'ink_color': _check_hex(p.get('ink_color'), f'{label}.params.ink_color', '#121212'),
             'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=100.0),
             'stop_motion_fps': _check_int(p.get('stop_motion_fps'), f'{label}.params.stop_motion_fps', 6, 24, default=12),
         }
@@ -1005,9 +1060,9 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
         return {
             'theme': theme_name,
             'lines': lines,
-            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#38BDF8')),
-            'text_color': _check_hex(p.get('text_color'), f'{label}.params.text_color', '#FFFFFF'),
-            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', '#050811'),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', tkn.get('accent_color', '#E5A95C')),
+            'text_color': _check_hex(p.get('text_color'), f'{label}.params.text_color', '#F4F1EA'),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0A0A0C')),
             'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=0.0),
             'star_count': _check_int(p.get('star_count'), f'{label}.params.star_count', 0, 120, default=56),
             'camera_fov': _check_num(p.get('camera_fov'), f'{label}.params.camera_fov', 500.0, 2000.0, default=920.0),
@@ -1046,11 +1101,164 @@ def _validate_recipe_params(recipe, raw_params, label, base_dir=None):
             'messages': msgs,
             'banner_title': _check_text(p.get('banner_title'), f'{label}.params.banner_title', 48, default=''),
             'banner_body': _check_text(p.get('banner_body'), f'{label}.params.banner_body', 96, default=''),
-            'bubble_left_bg': _check_hex(p.get('bubble_left_bg'), f'{label}.params.bubble_left_bg', '#FFFFFF'),
-            'bubble_right_bg': _check_hex(p.get('bubble_right_bg'), f'{label}.params.bubble_right_bg', '#2563EB'),
-            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', '#0B1120'),
+            'bubble_left_bg': _check_hex(p.get('bubble_left_bg'), f'{label}.params.bubble_left_bg', '#F4F1EA'),
+            'bubble_right_bg': _check_hex(p.get('bubble_right_bg'), f'{label}.params.bubble_right_bg', tkn.get('accent_color', '#1F2937')),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', tkn.get('bg_color', '#0A0A0C')),
             'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=92.0),
             'zoom_scale': _check_num(p.get('zoom_scale'), f'{label}.params.zoom_scale', 1.15, 1.85, default=1.42),
+        }
+
+    if recipe == 'editorial_title_bleed':
+        allowed = {
+            'theme', 'title', 'subtitle', 'kicker', 'index_label', 'layout',
+            'font_role', 'text_color', 'accent_color', 'bg_color', 'bg_opacity',
+            'grain', 'blend_mode',
+        }
+        unknown = set(p) - allowed
+        if unknown:
+            raise ValueError(f'{label}.params unsupported fields for editorial_title_bleed: {sorted(unknown)}')
+        t_name = theme_name or 'swiss_editorial'
+        t_tok = tkn or STYLE_THEMES[t_name]
+        layout = _check_text(p.get('layout'), f'{label}.params.layout', 16, default='asymmetric').lower()
+        if layout not in ('asymmetric', 'split', 'bleed'):
+            raise ValueError(f'{label}.params.layout must be asymmetric, split, or bleed')
+        font_role = _check_text(p.get('font_role'), f'{label}.params.font_role', 16, default=t_tok.get('font_role', 'serif')).lower()
+        if font_role not in ('serif', 'sans', 'display', 'brush'):
+            raise ValueError(f'{label}.params.font_role must be serif, sans, display, or brush')
+        blend_mode = _check_text(p.get('blend_mode'), f'{label}.params.blend_mode', 16, default='normal').lower()
+        if blend_mode not in ('normal', 'difference', 'screen', 'overlay'):
+            raise ValueError(f'{label}.params.blend_mode must be normal, difference, screen, or overlay')
+        return {
+            'theme': t_name,
+            'title': _check_text(p.get('title'), f'{label}.params.title', 80, required=True),
+            'subtitle': _check_text(p.get('subtitle'), f'{label}.params.subtitle', 140, default=''),
+            'kicker': _check_text(p.get('kicker'), f'{label}.params.kicker', 40, default=''),
+            'index_label': _check_text(p.get('index_label'), f'{label}.params.index_label', 16, default=''),
+            'layout': layout,
+            'font_role': font_role,
+            'text_color': _check_hex(p.get('text_color'), f'{label}.params.text_color', '#F4F1EA'),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', t_tok['accent_color']),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', t_tok['bg_color']),
+            'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=0.0),
+            'grain': _check_num(p.get('grain'), f'{label}.params.grain', 0.0, 0.25, default=0.06),
+            'blend_mode': blend_mode,
+        }
+
+    if recipe == 'kinetic_brutalist_type':
+        allowed = {
+            'theme', 'lines', 'tag', 'accent_color', 'text_color', 'bg_color',
+            'bg_opacity', 'stop_motion_fps', 'skew_deg',
+        }
+        unknown = set(p) - allowed
+        if unknown:
+            raise ValueError(f'{label}.params unsupported fields for kinetic_brutalist_type: {sorted(unknown)}')
+        t_name = theme_name or 'brutalist_kinetic'
+        t_tok = tkn or STYLE_THEMES[t_name]
+        lines_raw = p.get('lines')
+        if not isinstance(lines_raw, list) or not (2 <= len(lines_raw) <= 5):
+            raise ValueError(f'{label}.params.lines must contain 2..5 items')
+        lines = []
+        for idx, item in enumerate(lines_raw):
+            if isinstance(item, str):
+                lines.append({
+                    'text': _check_text(item, f'{label}.params.lines[{idx}]', 28, required=True),
+                    'highlight': (idx == 1),
+                    'invert': False,
+                })
+            elif isinstance(item, dict):
+                l_unk = set(item) - {'text', 'highlight', 'invert'}
+                if l_unk:
+                    raise ValueError(f'{label}.params.lines[{idx}] unsupported fields: {sorted(l_unk)}')
+                lines.append({
+                    'text': _check_text(item.get('text'), f'{label}.params.lines[{idx}].text', 28, required=True),
+                    'highlight': _check_bool(item.get('highlight'), f'{label}.params.lines[{idx}].highlight', default=False),
+                    'invert': _check_bool(item.get('invert'), f'{label}.params.lines[{idx}].invert', default=False),
+                })
+            else:
+                raise ValueError(f'{label}.params.lines[{idx}] must be string or object')
+        sm_fps = _check_int(p.get('stop_motion_fps'), f'{label}.params.stop_motion_fps', 0, 24, default=0)
+        if sm_fps not in (0, 8, 12, 15, 24):
+            raise ValueError(f'{label}.params.stop_motion_fps must be one of 0, 8, 12, 15, 24')
+        return {
+            'theme': t_name,
+            'lines': lines,
+            'tag': _check_text(p.get('tag'), f'{label}.params.tag', 32, default=''),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', t_tok['accent_color']),
+            'text_color': _check_hex(p.get('text_color'), f'{label}.params.text_color', '#F5F5F0'),
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', t_tok['bg_color']),
+            'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=0.0),
+            'stop_motion_fps': sm_fps,
+            'skew_deg': _check_num(p.get('skew_deg'), f'{label}.params.skew_deg', -12.0, 12.0, default=-4.0),
+        }
+
+    if recipe == 'mixed_media_cutout_burst':
+        allowed = {
+            'theme', 'title', 'callout', 'items', 'bg_color', 'paper_color',
+            'ink_color', 'accent_color', 'bg_opacity', 'stop_motion_fps',
+        }
+        unknown = set(p) - allowed
+        if unknown:
+            raise ValueError(f'{label}.params unsupported fields for mixed_media_cutout_burst: {sorted(unknown)}')
+        t_name = theme_name or 'mixed_media_zine'
+        t_tok = tkn or STYLE_THEMES[t_name]
+        items_raw = p.get('items')
+        if not isinstance(items_raw, list) or not (1 <= len(items_raw) <= 3):
+            raise ValueError(f'{label}.params.items must contain 1..3 item objects')
+        items = []
+        for idx, it in enumerate(items_raw):
+            if not isinstance(it, dict):
+                raise ValueError(f'{label}.params.items[{idx}] must be an object')
+            i_unk = set(it) - {'label', 'accent', 'image', 'video', 'source_in'}
+            if i_unk:
+                raise ValueError(f'{label}.params.items[{idx}] unsupported fields: {sorted(i_unk)}')
+            if it.get('image') is not None and it.get('video') is not None:
+                raise ValueError(f'{label}.params.items[{idx}] cannot specify both image and video')
+            items.append({
+                'label': _check_text(it.get('label'), f'{label}.params.items[{idx}].label', 32, default=f'切片 {idx + 1}'),
+                'accent': _check_hex(it.get('accent'), f'{label}.params.items[{idx}].accent', ['#E53E30', '#F7DF4C', '#22D3EE'][idx % 3]),
+                'image': _check_local_image(it.get('image'), f'{label}.params.items[{idx}].image', base_dir=base_dir),
+                'video': _check_local_video(it.get('video'), f'{label}.params.items[{idx}].video', base_dir=base_dir),
+                'source_in': _check_num(it.get('source_in'), f'{label}.params.items[{idx}].source_in', 0.0, 86400.0, default=0.0),
+            })
+        return {
+            'theme': t_name,
+            'title': _check_text(p.get('title'), f'{label}.params.title', 48, required=True),
+            'callout': _check_text(p.get('callout'), f'{label}.params.callout', 40, default=''),
+            'items': items,
+            'bg_color': _check_hex(p.get('bg_color'), f'{label}.params.bg_color', t_tok['bg_color']),
+            'paper_color': _check_hex(p.get('paper_color'), f'{label}.params.paper_color', '#F2E9D8'),
+            'ink_color': _check_hex(p.get('ink_color'), f'{label}.params.ink_color', '#171614'),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', t_tok['accent_color']),
+            'bg_opacity': _check_num(p.get('bg_opacity'), f'{label}.params.bg_opacity', 0.0, 100.0, default=0.0),
+            'stop_motion_fps': _check_int(p.get('stop_motion_fps'), f'{label}.params.stop_motion_fps', 6, 24, default=12),
+        }
+
+    if recipe == 'minimal_lower_third_editorial':
+        allowed = {
+            'theme', 'title', 'subtitle', 'index_label', 'align', 'font_role',
+            'text_color', 'accent_color', 'scrim_opacity',
+        }
+        unknown = set(p) - allowed
+        if unknown:
+            raise ValueError(f'{label}.params unsupported fields for minimal_lower_third_editorial: {sorted(unknown)}')
+        t_name = theme_name or 'swiss_editorial'
+        t_tok = tkn or STYLE_THEMES[t_name]
+        align = _check_text(p.get('align'), f'{label}.params.align', 12, default='left').lower()
+        if align not in ('left', 'right'):
+            raise ValueError(f'{label}.params.align must be left or right')
+        font_role = _check_text(p.get('font_role'), f'{label}.params.font_role', 16, default='serif').lower()
+        if font_role not in ('serif', 'sans', 'display'):
+            raise ValueError(f'{label}.params.font_role must be serif, sans, or display')
+        return {
+            'theme': t_name,
+            'title': _check_text(p.get('title'), f'{label}.params.title', 80, required=True),
+            'subtitle': _check_text(p.get('subtitle'), f'{label}.params.subtitle', 120, default=''),
+            'index_label': _check_text(p.get('index_label'), f'{label}.params.index_label', 16, default=''),
+            'align': align,
+            'font_role': font_role,
+            'text_color': _check_hex(p.get('text_color'), f'{label}.params.text_color', '#F4F1EA'),
+            'accent_color': _check_hex(p.get('accent_color'), f'{label}.params.accent_color', t_tok['accent_color']),
+            'scrim_opacity': _check_num(p.get('scrim_opacity'), f'{label}.params.scrim_opacity', 0.0, 60.0, default=24.0),
         }
 
     raise ValueError(f'Unsupported HyperFrames recipe: {recipe}')
@@ -1157,7 +1365,7 @@ def _logical_viewport(width, height):
     return scale, lw, lh, (width < height)
 
 
-def _shell_html(width, height, fps, duration, *, scale, lw, lh, card_id):
+def _shell_html(width, height, fps, duration, *, scale, lw, lh, card_id, role_font_urls=None):
     return f"""<!doctype html>
 <html lang="zh-CN">
   <head>
@@ -1171,6 +1379,7 @@ def _shell_html(width, height, fps, duration, *, scale, lw, lh, card_id):
         font-weight: 100 900;
         font-style: normal;
       }}
+{_role_font_faces_css('vendor', role_font_urls)}
       * {{ margin: 0; padding: 0; box-sizing: border-box; }}
       html, body {{
         margin: 0;
@@ -1273,7 +1482,7 @@ def _render_kpi_bar_chart_card(p, *, lw, lh, portrait, duration):
             d_cmds.append(f'C {mx} {y0}, {mx} {y1}, {x1} {y1}')
         circles = ''.join(
             f'<circle cx="{cx}" cy="{cy}" r="{8 if hl else 6}" '
-            f'fill="{highlight if hl else accent}" stroke="#0B1222" stroke-width="3" />'
+            f'fill="{highlight if hl else accent}" stroke="#0A0A0C" stroke-width="3" />'
             for cx, cy, hl in pts
         )
         # Trend line sits inside its own dedicated header band above all bar labels: zero label overlap.
@@ -1324,28 +1533,30 @@ def _render_kpi_bar_chart_card(p, *, lw, lh, portrait, duration):
       #card {{
         position: absolute; {pos_css}
         width: {card_w}px; height: {card_h}px; padding: 38px 44px;
-        border-radius: 28px; background: {bg_rgba};
-        border: 2px solid {accent}; box-shadow: 0 20px 44px rgba(2, 6, 23, 0.52);
+        border-radius: 12px; background: {bg_rgba};
+        border: 1.5px solid {accent}; box-shadow: 0 20px 44px rgba(0, 0, 0, 0.56);
         display: flex; flex-direction: column; justify-content: space-between;
       }}
       .badge-row {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }}
       .badge {{
-        display: inline-flex; align-items: center; gap: 10px; padding: 8px 18px;
-        border-radius: 999px; background: rgba(56, 189, 248, 0.16);
-        border: 1.5px solid {accent}; color: #E0F2FE; font-size: 28px; font-weight: 700;
+        display: inline-flex; align-items: center; gap: 10px; padding: 6px 14px;
+        border-radius: 4px; background: rgba(244, 241, 234, 0.08);
+        border: 1px solid {accent}; color: #F4F1EA; font-size: 28px; font-weight: 700;
+        font-family: "OpenEditMono", "OpenEditCJK", monospace; letter-spacing: 0.1em; text-transform: uppercase;
       }}
-      .badge-dot {{ width: 12px; height: 12px; border-radius: 50%; background: {accent}; }}
-      .period-tag {{ color: #CBD5E1; font-size: 28px; font-weight: 600; }}
-      #headline {{ color: #FFFFFF; font-size: 48px; font-weight: 700; line-height: 1.2; }}
-      #subhead {{ color: #CBD5E1; font-size: 28px; margin-top: 8px; line-height: 1.35; }}
+      .badge-dot {{ width: 10px; height: 10px; border-radius: 2px; background: {accent}; }}
+      .period-tag {{ color: #D6D1C7; font-size: 28px; font-weight: 600; font-family: "OpenEditMono", "OpenEditCJK", monospace; }}
+      #headline {{ color: #F4F1EA; font-size: 48px; font-weight: 700; line-height: 1.2; }}
+      #subhead {{ color: #D6D1C7; font-size: 28px; margin-top: 8px; line-height: 1.35; }}
       .kpi-panel {{
         display: flex; align-items: center; justify-content: space-between;
-        padding: 18px 26px; border-radius: 18px;
-        background: rgba(15, 23, 42, 0.98); border: 1px solid rgba(148, 163, 184, 0.3);
+        padding: 18px 26px; border-radius: 8px;
+        background: rgba(10, 10, 12, 0.94); border: 1px solid rgba(244, 241, 234, 0.18);
       }}
-      .kpi-label {{ color: #CBD5E1; font-size: 28px; font-weight: 600; }}
+      .kpi-label {{ color: #D6D1C7; font-size: 28px; font-weight: 600; }}
       #kpi-value {{
-        color: {highlight}; font-size: 70px; font-weight: 800; line-height: 1.05;
+        color: {highlight}; font-size: 72px; font-weight: 800; line-height: 1.05;
+        font-family: "OpenEditDisplay", "OpenEditCJK", sans-serif;
         font-variant-numeric: tabular-nums; margin-top: 4px;
       }}
       .kpi-side {{ display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }}
@@ -1374,13 +1585,12 @@ def _render_kpi_bar_chart_card(p, *, lw, lh, portrait, duration):
       }}
       .bar-val.peak {{ color: {highlight}; font-size: 32px; }}
       .bar-fill {{
-        width: 78px; border-radius: 12px 12px 4px 4px;
-        background: linear-gradient(180deg, {accent} 0%, #1D4ED8 100%);
+        width: 78px; border-radius: 6px 6px 2px 2px;
+        background: linear-gradient(180deg, {accent} 0%, rgba(244, 241, 234, 0.25) 100%);
         transform-origin: bottom center; transform: scaleY(0.08);
       }}
       .bar-fill.peak {{
-        background: linear-gradient(180deg, {highlight} 0%, #EA580C 100%);
-        box-shadow: 0 0 22px rgba(250, 204, 21, 0.35);
+        background: linear-gradient(180deg, {highlight} 0%, {accent} 100%);
       }}
       .x-labels {{ display: flex; justify-content: space-around; padding-top: 12px; }}
       .x-label {{ flex: 1; text-align: center; color: #E2E8F0; font-size: 28px; font-weight: 600; }}
@@ -1487,16 +1697,16 @@ def _render_kpi_counter_banner_card(p, *, lw, lh, portrait, duration):
       #card-root {{ position: relative; width: {int(lw)}px; height: {int(lh)}px; background: transparent; }}
       #banner {{
         position: absolute; {pos_css} width: {card_w}px; padding: 34px 44px;
-        border-radius: 26px; background: {bg_rgba}; border: 2px solid {accent};
-        box-shadow: 0 20px 44px rgba(2, 6, 23, 0.52); display: flex; flex-direction: column; gap: 24px;
+        border-radius: 12px; background: {bg_rgba}; border: 1.5px solid {accent};
+        box-shadow: 0 20px 44px rgba(0, 0, 0, 0.56); display: flex; flex-direction: column; gap: 24px;
       }}
       .top-bar {{ display: flex; align-items: center; justify-content: space-between; gap: 20px; }}
-      .badge {{ padding: 6px 18px; border-radius: 999px; background: rgba(56,189,248,0.18); border: 1.5px solid {accent}; color: #E0F2FE; font-size: 28px; font-weight: 700; }}
-      .title {{ color: #FFFFFF; font-size: 38px; font-weight: 700; }}
+      .badge {{ padding: 6px 14px; border-radius: 4px; background: rgba(244,241,234,0.08); border: 1px solid {accent}; color: #F4F1EA; font-size: 28px; font-weight: 700; font-family: "OpenEditMono", "OpenEditCJK", monospace; letter-spacing: 0.1em; text-transform: uppercase; }}
+      .title {{ color: #F4F1EA; font-size: 38px; font-weight: 700; }}
       .grid {{ display: grid; {cols_css} gap: 24px; }}
-      .metric-box {{ padding: 20px 24px; border-radius: 18px; background: rgba(15, 23, 42, 0.96); border: 1px solid rgba(148,163,184,0.28); }}
-      .metric-label {{ color: #CBD5E1; font-size: 28px; font-weight: 600; }}
-      .metric-num {{ font-size: 62px; font-weight: 800; line-height: 1.1; margin-top: 8px; font-variant-numeric: tabular-nums; }}
+      .metric-box {{ padding: 20px 24px; border-radius: 8px; background: rgba(10, 10, 12, 0.92); border: 1px solid rgba(244,241,234,0.18); }}
+      .metric-label {{ color: #D6D1C7; font-size: 28px; font-weight: 600; }}
+      .metric-num {{ font-size: 64px; font-weight: 800; line-height: 1.1; margin-top: 8px; font-family: "OpenEditDisplay", "OpenEditCJK", sans-serif; font-variant-numeric: tabular-nums; }}
     </style>
   </head>
   <body>
@@ -1569,17 +1779,17 @@ def _render_comparison_table_card(p, *, lw, lh, portrait, duration):
       #card-root {{ position: relative; width: {int(lw)}px; height: {int(lh)}px; background: transparent; }}
       #card {{
         position: absolute; {pos_css} width: {card_w}px; padding: 40px 44px;
-        border-radius: 28px; background: {bg_rgba}; border: 2px solid {accent};
-        box-shadow: 0 20px 44px rgba(2, 6, 23, 0.52); display: flex; flex-direction: column; gap: 22px;
+        border-radius: 12px; background: {bg_rgba}; border: 1.5px solid {accent};
+        box-shadow: 0 20px 44px rgba(0, 0, 0, 0.56); display: flex; flex-direction: column; gap: 22px;
       }}
       .hdr {{ display: flex; align-items: center; justify-content: space-between; }}
-      .badge {{ padding: 6px 18px; border-radius: 999px; background: rgba(56,189,248,0.18); border: 1.5px solid {accent}; color: #E0F2FE; font-size: 28px; font-weight: 700; }}
-      .title {{ color: #FFFFFF; font-size: 46px; font-weight: 700; }}
-      .sub {{ color: #CBD5E1; font-size: 28px; }}
+      .badge {{ padding: 6px 14px; border-radius: 4px; background: rgba(244,241,234,0.08); border: 1px solid {accent}; color: #F4F1EA; font-size: 28px; font-weight: 700; font-family: "OpenEditMono", "OpenEditCJK", monospace; letter-spacing: 0.1em; text-transform: uppercase; }}
+      .title {{ color: #F4F1EA; font-size: 46px; font-weight: 700; }}
+      .sub {{ color: #D6D1C7; font-size: 28px; }}
       .tbl-head, .row {{ display: grid; grid-template-columns: 1.1fr 1fr 1.15fr; gap: 16px; align-items: center; }}
-      .tbl-head {{ padding: 14px 20px; border-radius: 14px; background: rgba(15, 23, 42, 0.98); color: #CBD5E1; font-size: 28px; font-weight: 700; }}
+      .tbl-head {{ padding: 14px 20px; border-radius: 6px; background: rgba(10, 10, 12, 0.94); color: #D6D1C7; font-size: 28px; font-weight: 700; }}
       .tbl-head .rh {{ color: {highlight}; }}
-      .row {{ padding: 18px 20px; border-radius: 14px; background: rgba(30, 41, 59, 0.72); border: 1px solid rgba(148,163,184,0.22); }}
+      .row {{ padding: 18px 20px; border-radius: 6px; background: rgba(24, 24, 28, 0.78); border: 1px solid rgba(244,241,234,0.14); }}
       .cell {{ font-size: 30px; font-weight: 600; }}
       .cell.label {{ color: #E2E8F0; }}
       .cell.left {{ color: #CBD5E1; }}
@@ -1651,18 +1861,18 @@ def _render_milestone_progress_card(p, *, lw, lh, portrait, duration):
       #card-root {{ position: relative; width: {int(lw)}px; height: {int(lh)}px; background: transparent; }}
       #card {{
         position: absolute; {pos_css} width: {card_w}px; padding: 40px 44px;
-        border-radius: 28px; background: {bg_rgba}; border: 2px solid {accent};
-        box-shadow: 0 20px 44px rgba(2, 6, 23, 0.52); display: flex; flex-direction: column; gap: 26px;
+        border-radius: 12px; background: {bg_rgba}; border: 1.5px solid {accent};
+        box-shadow: 0 20px 44px rgba(0, 0, 0, 0.56); display: flex; flex-direction: column; gap: 26px;
       }}
       .hdr {{ display: flex; align-items: center; justify-content: space-between; gap: 16px; }}
-      .badge {{ padding: 6px 18px; border-radius: 999px; background: rgba(56,189,248,0.18); border: 1.5px solid {accent}; color: #E0F2FE; font-size: 28px; font-weight: 700; }}
-      .title {{ color: #FFFFFF; font-size: 46px; font-weight: 700; }}
+      .badge {{ padding: 6px 14px; border-radius: 4px; background: rgba(244,241,234,0.08); border: 1px solid {accent}; color: #F4F1EA; font-size: 28px; font-weight: 700; font-family: "OpenEditMono", "OpenEditCJK", monospace; letter-spacing: 0.1em; text-transform: uppercase; }}
+      .title {{ color: #F4F1EA; font-size: 46px; font-weight: 700; }}
       .step {{ display: flex; flex-direction: column; gap: 10px; }}
       .step-top {{ display: flex; justify-content: space-between; align-items: baseline; }}
-      .step-lbl {{ color: #E2E8F0; font-size: 30px; font-weight: 600; }}
-      .step-val {{ font-size: 32px; font-weight: 800; font-variant-numeric: tabular-nums; }}
-      .track {{ width: 100%; height: 22px; border-radius: 999px; background: rgba(30, 41, 59, 0.95); overflow: hidden; }}
-      .fill {{ height: 100%; border-radius: 999px; transform-origin: left center; transform: scaleX(0.08); }}
+      .step-lbl {{ color: #E2DFD7; font-size: 30px; font-weight: 600; }}
+      .step-val {{ font-size: 32px; font-weight: 800; font-family: "OpenEditMono", "OpenEditCJK", monospace; font-variant-numeric: tabular-nums; }}
+      .track {{ width: 100%; height: 14px; border-radius: 3px; background: rgba(28, 28, 34, 0.95); overflow: hidden; }}
+      .fill {{ height: 100%; border-radius: 3px; transform-origin: left center; transform: scaleX(0.08); }}
     </style>
   </head>
   <body>
@@ -3075,32 +3285,33 @@ def _render_magic_bento_beam_card(p, *, lw, lh, portrait, duration):
         text-align: center;
       }}
       .hdr-badge {{
-        display: inline-block; padding: 6px 18px; border-radius: 999px;
-        background: rgba(15, 23, 42, 0.90); border: 1px solid {accent};
-        color: {accent}; font-size: 16px; font-weight: 800; letter-spacing: 0.14em;
+        display: inline-block; padding: 5px 14px; border-radius: 4px;
+        background: rgba(10, 10, 12, 0.92); border: 1px solid {accent};
+        color: {accent}; font-size: 16px; font-weight: 700; letter-spacing: 0.14em;
+        font-family: "OpenEditMono", "OpenEditCJK", monospace;
       }}
       .hdr-title {{
-        margin-top: 14px; color: #F8FAFC; font-size: {56 if portrait else 52}px;
+        margin-top: 14px; color: #F4F1EA; font-size: {56 if portrait else 52}px;
         font-weight: 800; line-height: 1.16;
         text-shadow: 0 4px 20px rgba(0, 0, 0, 0.55);
       }}
       .hdr-sub {{
-        margin-top: 10px; color: #CBD5E1; font-size: 24px; font-weight: 500;
+        margin-top: 10px; color: #D6D1C7; font-size: 24px; font-weight: 500;
       }}
       #beam-svg {{
         position: absolute; inset: 0; width: {w}px; height: {h}px; pointer-events: none;
       }}
       .bento-card, .hub-card {{
-        position: absolute; border-radius: 22px; overflow: hidden;
-        background: rgba(15, 23, 42, 0.92);
-        border: 1.5px solid rgba(148, 163, 184, 0.28);
-        box-shadow: 0 20px 50px rgba(2, 6, 23, 0.55);
+        position: absolute; border-radius: 12px; overflow: hidden;
+        background: rgba(10, 10, 12, 0.94);
+        border: 1px solid rgba(244, 241, 234, 0.22);
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.58);
       }}
       .bento-card.is-hl, .hub-card {{
-        border-color: rgba(56, 189, 248, 0.45);
+        border-color: {accent};
       }}
       .border-beam {{
-        display: none; position: absolute; inset: -2px; border-radius: 24px; padding: 2.5px;
+        display: none; position: absolute; inset: -2px; border-radius: 14px; padding: 2px;
         background: conic-gradient(from var(--beam-angle), transparent 0deg, transparent 255deg, {accent} 305deg, {sec_c} 345deg, transparent 360deg);
         -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
         -webkit-mask-composite: xor; mask-composite: exclude;
@@ -3113,9 +3324,10 @@ def _render_magic_bento_beam_card(p, *, lw, lh, portrait, duration):
       }}
       .hub-card .card-inner {{ align-items: center; text-align: center; }}
       .node-tag {{
-        display: inline-block; align-self: flex-start; padding: 4px 12px; border-radius: 999px;
-        background: rgba(30, 41, 59, 0.95); border: 1px solid rgba(148, 163, 184, 0.35);
-        color: {accent}; font-size: 15px; font-weight: 800; letter-spacing: 0.08em;
+        display: inline-block; align-self: flex-start; padding: 4px 10px; border-radius: 3px;
+        background: rgba(24, 24, 28, 0.95); border: 1px solid rgba(244, 241, 234, 0.24);
+        color: {accent}; font-size: 15px; font-weight: 700; letter-spacing: 0.1em;
+        font-family: "OpenEditMono", "OpenEditCJK", monospace;
       }}
       .hub-card .node-tag {{ align-self: center; background: {accent}; color: #090D16; border-color: {accent}; }}
       .node-title {{
@@ -3247,9 +3459,10 @@ def _render_spotlight_reveal_card(p, *, lw, lh, portrait, duration):
         display: flex; flex-direction: column; align-items: center; text-align: center;
       }}
       .sp-badge {{
-        padding: 7px 20px; border-radius: 999px;
-        background: rgba(15, 23, 42, 0.85); border: 1.5px solid {accent};
-        color: {accent}; font-size: 18px; font-weight: 800; letter-spacing: 0.16em;
+        padding: 6px 16px; border-radius: 4px;
+        background: rgba(10, 10, 12, 0.88); border: 1px solid {accent};
+        color: {accent}; font-size: 18px; font-weight: 700; letter-spacing: 0.16em;
+        font-family: "OpenEditMono", "OpenEditCJK", monospace;
       }}
       .sp-title {{
         margin-top: 22px; color: {text_c}; font-size: {font_sz}px; font-weight: 900; line-height: 1.12;
@@ -3455,10 +3668,10 @@ def _render_candlestick_chart_card(p, *, lw, lh, portrait, duration):
       .term-panel {{
         position: absolute; left: {panel_x:.1f}px; top: {panel_y:.1f}px;
         width: {panel_w:.1f}px; height: {panel_h:.1f}px;
-        border-radius: 26px; padding: 36px 48px;
-        background: rgba(11, 17, 32, 0.96);
-        border: 1.5px solid rgba(148, 163, 184, 0.28);
-        box-shadow: 0 28px 72px rgba(2, 6, 23, 0.65);
+        border-radius: 12px; padding: 36px 48px;
+        background: rgba(10, 10, 12, 0.96);
+        border: 1px solid rgba(244, 241, 234, 0.2);
+        box-shadow: 0 28px 72px rgba(0, 0, 0, 0.65);
         display: flex; flex-direction: column; justify-content: space-between;
       }}
       .top-bar {{
@@ -3466,21 +3679,23 @@ def _render_candlestick_chart_card(p, *, lw, lh, portrait, duration):
       }}
       .meta-row {{ display: flex; align-items: center; gap: 12px; }}
       .badge-pill {{
-        padding: 5px 14px; border-radius: 999px;
-        background: rgba(30, 41, 59, 0.95); border: 1px solid {p['ma_color']};
-        color: {p['ma_color']}; font-size: 15px; font-weight: 800; letter-spacing: 0.1em;
+        padding: 5px 12px; border-radius: 4px;
+        background: rgba(24, 24, 28, 0.95); border: 1px solid {p['ma_color']};
+        color: {p['ma_color']}; font-size: 15px; font-weight: 700; letter-spacing: 0.1em;
+        font-family: "OpenEditMono", "OpenEditCJK", monospace;
       }}
-      .sym-tag {{ color: #CBD5E1; font-size: 18px; font-weight: 700; letter-spacing: 0.08em; }}
-      .chart-title {{ margin-top: 10px; color: #F8FAFC; font-size: 40px; font-weight: 800; line-height: 1.15; }}
+      .sym-tag {{ color: #D6D1C7; font-size: 18px; font-weight: 700; letter-spacing: 0.08em; font-family: "OpenEditMono", "OpenEditCJK", monospace; }}
+      .chart-title {{ margin-top: 10px; color: #F4F1EA; font-size: 40px; font-weight: 800; line-height: 1.15; }}
       .ticker-box {{ text-align: right; }}
-      .ticker-val {{ color: #F8FAFC; font-size: 44px; font-weight: 900; font-variant-numeric: tabular-nums; }}
+      .ticker-val {{ color: #F4F1EA; font-size: 46px; font-weight: 900; font-family: "OpenEditDisplay", "OpenEditCJK", sans-serif; font-variant-numeric: tabular-nums; }}
       .ticker-pct {{ margin-top: 4px; color: {pct_col}; font-size: 20px; font-weight: 800; }}
       .plot-wrap {{ position: relative; width: {plot_w}px; height: {plot_h}px; margin: 0 auto; }}
       .callout-pill {{
         position: absolute; transform: translate(-50%, -115%);
-        padding: 6px 14px; border-radius: 999px; white-space: nowrap;
-        background: #0F172A; border: 1.5px solid {p['ma_color']};
-        color: #F8FAFC; font-size: 16px; font-weight: 800;
+        padding: 6px 12px; border-radius: 4px; white-space: nowrap;
+        background: #0A0A0C; border: 1px solid {p['ma_color']};
+        color: #F4F1EA; font-size: 16px; font-weight: 700;
+        font-family: "OpenEditMono", "OpenEditCJK", monospace;
         box-shadow: 0 10px 24px rgba(0, 0, 0, 0.55);
       }}
     </style>
@@ -3996,7 +4211,7 @@ def _render_chat_dialogue_stage_card(p, *, lw, lh, portrait, duration):
         is_left = m['side'] == 'left'
         cls = 'bubble left' if is_left else 'bubble right'
         bg = p['bubble_left_bg'] if is_left else p['bubble_right_bg']
-        fg = '#0F172A' if is_left else '#FFFFFF'
+        fg = '#121212' if is_left else '#F4F1EA'
         orig = 'bottom left' if is_left else 'bottom right'
         rows_html.append(
             f'<div class="msg-row {"row-left" if is_left else "row-right"}" style="height:{row_h}px;">'
@@ -4040,9 +4255,9 @@ def _render_chat_dialogue_stage_card(p, *, lw, lh, portrait, duration):
         transform-style: preserve-3d;
       }}
       .header-bar {{
-        height: {pad_top}px; background: #E2E8F0; border-bottom: 2px solid #CBD5E1;
+        height: {pad_top}px; background: #EDE9E0; border-bottom: 1.5px solid #D4CEC2;
         display: flex; align-items: center; justify-content: center;
-        font-size: 32px; font-weight: 800; color: #0F172A;
+        font-size: 32px; font-weight: 800; color: #121212;
       }}
       .chat-body {{
         padding: 18px 34px; display: flex; flex-direction: column;
@@ -4051,17 +4266,17 @@ def _render_chat_dialogue_stage_card(p, *, lw, lh, portrait, duration):
       .row-left {{ justify-content: flex-start; }}
       .row-right {{ justify-content: flex-end; }}
       .bubble {{
-        max-width: 74%; padding: 18px 26px; border-radius: 22px;
+        max-width: 74%; padding: 18px 26px; border-radius: 14px;
         font-size: 28px; font-weight: 700; line-height: 1.35;
-        box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12);
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.14);
       }}
       .top-banner {{
         position: absolute; left: 26px; right: 26px; top: 20px;
-        padding: 18px 24px; border-radius: 20px; background: #0F172A; color: #F8FAFC;
+        padding: 18px 24px; border-radius: 10px; background: #0A0A0C; color: #F4F1EA;
         box-shadow: 0 18px 36px rgba(0, 0, 0, 0.36); z-index: 5;
       }}
-      .bn-title {{ font-size: 22px; font-weight: 800; color: #38BDF8; }}
-      .bn-body {{ font-size: 24px; font-weight: 600; margin-top: 4px; color: #FFFFFF; }}
+      .bn-title {{ font-size: 22px; font-weight: 800; color: #E5A95C; font-family: "OpenEditMono", "OpenEditCJK", monospace; }}
+      .bn-body {{ font-size: 24px; font-weight: 600; margin-top: 4px; color: #F4F1EA; }}
     </style>
   </head>
   <body>
@@ -4118,9 +4333,540 @@ def _render_chat_dialogue_stage_card(p, *, lw, lh, portrait, duration):
 """
 
 
-def _build_recipe_files(recipe, params, *, width, height, fps, duration):
+def _role_font_faces_css(prefix='../vendor', role_urls=None):
+    urls = role_urls or {}
+
+    def _norm(val, fallback):
+        raw = str(val or fallback).replace('\\', '/')
+        for strip_p in ('../vendor/', 'vendor/'):
+            if raw.startswith(strip_p):
+                raw = raw[len(strip_p):]
+                break
+        return raw if raw.startswith(('http://', 'https://', 'data:', '/')) else f'{prefix.rstrip("/")}/{raw}'
+
+    sans_url = _norm(urls.get('sans'), 'cjk.ttf')
+    serif_url = _norm(urls.get('serif'), sans_url.split('vendor/')[-1] if 'vendor/' in sans_url else 'cjk.ttf')
+    display_url = _norm(urls.get('display'), sans_url.split('vendor/')[-1] if 'vendor/' in sans_url else 'cjk.ttf')
+    brush_url = _norm(urls.get('brush'), serif_url.split('vendor/')[-1] if 'vendor/' in serif_url else 'cjk.ttf')
+    mono_url = _norm(urls.get('mono'), sans_url.split('vendor/')[-1] if 'vendor/' in sans_url else 'cjk.ttf')
+
+    def _fmt(u):
+        lu = str(u).lower()
+        if lu.endswith('.otf'):
+            return 'opentype'
+        if lu.endswith('.woff2'):
+            return 'woff2'
+        return 'truetype'
+
+    return f"""
+      @font-face {{ font-family: "OpenEditCJK"; src: url("{sans_url}") format("{_fmt(sans_url)}"); font-weight: 100 900; font-style: normal; }}
+      @font-face {{ font-family: "OpenEditSerif"; src: url("{serif_url}") format("{_fmt(serif_url)}"); font-weight: 100 900; font-style: normal; }}
+      @font-face {{ font-family: "OpenEditDisplay"; src: url("{display_url}") format("{_fmt(display_url)}"); font-weight: 100 900; font-style: normal; }}
+      @font-face {{ font-family: "OpenEditBrush"; src: url("{brush_url}") format("{_fmt(brush_url)}"); font-weight: 100 900; font-style: normal; }}
+      @font-face {{ font-family: "OpenEditMono"; src: url("{mono_url}") format("{_fmt(mono_url)}"); font-weight: 100 900; font-style: normal; }}"""
+
+
+def _font_family_for_role(role):
+    if role == 'serif':
+        return '"OpenEditSerif", "OpenEditCJK", serif'
+    if role == 'display':
+        return '"OpenEditDisplay", "OpenEditCJK", sans-serif'
+    if role == 'brush':
+        return '"OpenEditBrush", "OpenEditSerif", "OpenEditCJK", serif'
+    if role == 'mono':
+        return '"OpenEditMono", "OpenEditCJK", monospace'
+    return '"OpenEditCJK", sans-serif'
+
+
+def _resolve_role_font_pack(font_file):
+    try:
+        fp = Path(font_file) if font_file is not None else None
+        if fp is None or not fp.is_file():
+            return {}
+        return runtime_paths.discover_font_pack(fp)
+    except (OSError, TypeError, ValueError):
+        return {}
+
+
+def _role_font_urls_from_pack(pack):
+    urls = {}
+    for role in ('serif', 'display', 'brush', 'mono'):
+        cand = pack.get(role)
+        if cand is not None:
+            try:
+                cp = Path(cand)
+                if cp.is_file() and cp.suffix.lower() in ('.ttf', '.otf', '.woff2'):
+                    urls[role] = f'../vendor/fonts/role_{role}{cp.suffix.lower()}'
+            except (OSError, TypeError):
+                continue
+    return urls
+
+
+def _render_editorial_title_bleed_card(p, *, lw, lh, portrait, duration, role_font_urls=None):
+    w, h = int(lw), int(lh)
+    bg_rgba = _hex_to_rgba_css(p['bg_color'], round(p['bg_opacity'] / 100.0, 3))
+    fam = _font_family_for_role(p['font_role'])
+    accent = p['accent_color']
+    text_color = p['text_color']
+    layout = p['layout']
+    title_sz = (108 if portrait else 132) if layout == 'bleed' else (88 if portrait else 104)
+    if len(p['title']) > 12:
+        title_sz = max(56, int(title_sz * 0.72))
+    pad_x = 64 if portrait else 96
+    align_style = 'left'
+    container_css = f'left:{pad_x}px; right:{pad_x}px; top:50%; margin-top:-{int(title_sz * 0.9)}px;'
+    if layout == 'split':
+        container_css = f'left:{pad_x}px; right:{pad_x}px; bottom:{180 if portrait else 132}px;'
+    elif layout == 'bleed':
+        align_style = 'center'
+        container_css = f'left:0; right:0; top:50%; margin-top:-{int(title_sz * 0.9)}px; padding:0 28px;'
+
+    idx_html = f'<span class="ed-idx">{html_lib.escape(p["index_label"])}</span>' if p['index_label'] else ''
+    kicker_html = f'<span class="ed-kicker">{html_lib.escape(p["kicker"])}</span>' if p['kicker'] else ''
+    meta_html = f'<div class="ed-meta">{idx_html}{kicker_html}</div>' if (idx_html or kicker_html) else ''
+    sub_html = f'<div class="ed-sub-mask"><div class="ed-sub">{html_lib.escape(p["subtitle"])}</div></div>' if p['subtitle'] else ''
+    grain_op = round(float(p['grain']), 3)
+    blend = p['blend_mode']
+    backdrop_html = f'<div class="ed-backdrop" style="background:{bg_rgba};"></div>' if p['bg_opacity'] > 0.5 else ''
+    grain_html = (
+        f'<svg class="ed-grain" viewBox="0 0 256 256" preserveAspectRatio="none" style="opacity:{grain_op};">'
+        f'<filter id="edg"><feTurbulence type="fractalNoise" baseFrequency="0.88" numOctaves="2" stitchTiles="stitch"/></filter>'
+        f'<rect width="100%" height="100%" filter="url(#edg)"/></svg>'
+        if grain_op > 0.005 else ''
+    )
+
+    return f"""<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width={w}, height={h}" />
+    <script src="../vendor/gsap.min.js"></script>
+    <style>
+{_role_font_faces_css('../vendor', role_font_urls)}
+      * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+      html, body {{
+        width: {w}px; height: {h}px; overflow: hidden;
+        background: transparent !important;
+      }}
+      #card-root {{
+        position: relative; width: {w}px; height: {h}px;
+        background: transparent; overflow: hidden;
+        mix-blend-mode: {blend};
+      }}
+      .ed-backdrop {{ position: absolute; inset: 0; }}
+      .ed-grain {{ position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }}
+      .ed-stage {{
+        position: absolute; {container_css}
+        text-align: {align_style};
+      }}
+      .ed-meta {{
+        display: flex; align-items: baseline; gap: 18px;
+        justify-content: {'center' if align_style == 'center' else 'flex-start'};
+        margin-bottom: 18px;
+        font-family: "OpenEditMono", "OpenEditCJK", monospace;
+        font-size: 20px; letter-spacing: 0.22em; color: {accent};
+      }}
+      .ed-idx {{ opacity: 0.86; }}
+      .ed-kicker {{ font-family: "OpenEditCJK", sans-serif; letter-spacing: 0.26em; font-weight: 500; }}
+      .ed-rule {{
+        height: 1px; width: 100%; background: {accent};
+        transform-origin: {'center' if align_style == 'center' else 'left'} center;
+        transform: scaleX(0); margin-bottom: 24px; opacity: 0.9;
+      }}
+      .ed-title-mask {{ overflow: hidden; padding-bottom: 10px; }}
+      .ed-title {{
+        font-family: {fam}; font-size: {title_sz}px; line-height: 1.06;
+        font-weight: 700; color: {text_color};
+        letter-spacing: {'-0.02em' if layout == 'bleed' else '0.02em'};
+        text-shadow: 0 2px 18px rgba(0, 0, 0, 0.34);
+        transform: translateY(112%);
+      }}
+      .ed-sub-mask {{ overflow: hidden; margin-top: 20px; }}
+      .ed-sub {{
+        font-family: "OpenEditCJK", sans-serif; font-size: {26 if portrait else 30}px;
+        line-height: 1.4; font-weight: 400; letter-spacing: 0.08em;
+        color: {text_color}; opacity: 0.86;
+        text-shadow: 0 1px 12px rgba(0, 0, 0, 0.38);
+      }}
+    </style>
+  </head>
+  <body>
+    <div id="card-root" data-composition-id="editorial_title_bleed" data-start="0" data-duration="{duration}" data-width="{w}" data-height="{h}">
+      {backdrop_html}
+      {grain_html}
+      <div class="ed-stage">
+        {meta_html}
+        <div class="ed-rule" id="ed-rule"></div>
+        <div class="ed-title-mask"><div class="ed-title" id="ed-title">{html_lib.escape(p['title'])}</div></div>
+        {sub_html}
+      </div>
+    </div>
+    <script>
+      const dur = {float(duration):.4f};
+      const inDur = Math.min(0.65, dur * 0.36);
+      const outAt = Math.max(inDur + 0.1, dur - Math.min(0.32, dur * 0.2));
+      const tl = gsap.timeline({{ paused: true }});
+      tl.to("#ed-rule", {{ scaleX: 1, duration: inDur * 0.85, ease: "power4.out" }}, 0);
+      tl.to("#ed-title", {{ y: "0%", duration: inDur, ease: "expo.out" }}, 0.06);
+      if (document.querySelector(".ed-meta")) {{
+        tl.fromTo(".ed-meta", {{ opacity: 0, y: 12 }}, {{ opacity: 1, y: 0, duration: inDur * 0.75, ease: "power3.out" }}, 0.04);
+      }}
+      if (document.querySelector(".ed-sub")) {{
+        tl.fromTo(".ed-sub", {{ y: "110%" }}, {{ y: "0%", duration: inDur * 0.85, ease: "power3.out" }}, 0.18);
+      }}
+      tl.to("#ed-title", {{ scale: 1.022, transformOrigin: "{'center' if align_style == 'center' else 'left'} center", duration: Math.max(0.2, outAt - inDur), ease: "none" }}, inDur);
+      if (dur >= 0.55) {{
+        tl.to(".ed-stage", {{ opacity: 0, y: -12, duration: Math.max(0.16, dur - outAt), ease: "power2.in" }}, outAt);
+      }}
+      window.__timelines = window.__timelines || {{}};
+      window.__timelines["editorial_title_bleed"] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>
+"""
+
+
+def _render_kinetic_brutalist_type_card(p, *, lw, lh, portrait, duration, role_font_urls=None):
+    w, h = int(lw), int(lh)
+    bg_rgba = _hex_to_rgba_css(p['bg_color'], round(p['bg_opacity'] / 100.0, 3))
+    accent = p['accent_color']
+    text_color = p['text_color']
+    bg_color = p['bg_color']
+    skew = float(p['skew_deg'])
+    lines = p['lines']
+    n = len(lines)
+    base_sz = int((112 if portrait else 132) * (1.0 if n <= 3 else 0.78))
+    backdrop_html = f'<div class="bk-backdrop" style="background:{bg_rgba};"></div>' if p['bg_opacity'] > 0.5 else ''
+    tag_html = f'<div class="bk-tag" id="bk-tag">{html_lib.escape(p["tag"])}</div>' if p['tag'] else ''
+    rows_html = []
+    for idx, ln in enumerate(lines):
+        cls = 'bk-line'
+        style = f'color:{text_color};'
+        if ln['invert']:
+            cls += ' bk-invert'
+            style = f'background:{text_color}; color:{bg_color};'
+        elif ln['highlight']:
+            cls += ' bk-highlight'
+            style = f'background:{accent}; color:{bg_color};'
+        rows_html.append(f'<div class="bk-row"><div class="{cls}" id="bk-ln-{idx}" style="{style}">{html_lib.escape(ln["text"])}</div></div>')
+
+    sm_fps = int(p['stop_motion_fps'])
+    ease_expr = f'"steps({max(4, int(round(0.28 * sm_fps)))})"' if sm_fps > 0 else '"expo.out"'
+
+    return f"""<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width={w}, height={h}" />
+    <script src="../vendor/gsap.min.js"></script>
+    <style>
+{_role_font_faces_css('../vendor', role_font_urls)}
+      * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+      html, body {{ width: {w}px; height: {h}px; overflow: hidden; background: transparent !important; }}
+      #card-root {{
+        position: relative; width: {w}px; height: {h}px;
+        background: transparent; overflow: hidden;
+      }}
+      .bk-backdrop {{ position: absolute; inset: 0; }}
+      .bk-stack {{
+        position: absolute; left: {48 if portrait else 72}px; right: {48 if portrait else 72}px;
+        top: 50%; transform: translateY(-50%) skewY({skew:.2f}deg);
+        display: flex; flex-direction: column; gap: {14 if portrait else 16}px;
+        align-items: flex-start;
+      }}
+      .bk-tag {{
+        font-family: "OpenEditMono", "OpenEditCJK", monospace;
+        font-size: 22px; font-weight: 700; letter-spacing: 0.2em;
+        color: {accent}; padding-bottom: 6px;
+        border-bottom: 2px solid {accent}; margin-bottom: 8px;
+      }}
+      .bk-row {{ overflow: hidden; max-width: 100%; }}
+      .bk-line {{
+        display: inline-block;
+        font-family: "OpenEditDisplay", "OpenEditCJK", sans-serif;
+        font-size: {base_sz}px; line-height: 0.98; font-weight: 900;
+        letter-spacing: -0.025em;
+        padding: 4px 16px 8px 16px;
+        text-shadow: 0 3px 20px rgba(0, 0, 0, 0.42);
+        transform-origin: left center;
+      }}
+      .bk-invert, .bk-highlight {{ text-shadow: none; padding: 6px 22px 10px 22px; }}
+    </style>
+  </head>
+  <body>
+    <div id="card-root" data-composition-id="kinetic_brutalist_type" data-start="0" data-duration="{duration}" data-width="{w}" data-height="{h}">
+      {backdrop_html}
+      <div class="bk-stack" id="bk-stack">
+        {tag_html}
+        {''.join(rows_html)}
+      </div>
+    </div>
+    <script>
+      const dur = {float(duration):.4f};
+      const count = {n};
+      const stagger = Math.min(0.09, dur * 0.14 / Math.max(1, count));
+      const inDur = Math.min(0.28, dur * 0.34);
+      const outAt = Math.max(inDur + 0.12, dur - Math.min(0.2, dur * 0.18));
+      const tl = gsap.timeline({{ paused: true }});
+      if (document.querySelector("#bk-tag")) {{
+        tl.fromTo("#bk-tag", {{ x: -40, opacity: 0 }}, {{ x: 0, opacity: 1, duration: inDur * 0.7, ease: {ease_expr} }}, 0);
+      }}
+      for (let i = 0; i < count; i++) {{
+        const dir = i % 2 === 0 ? -90 : 90;
+        tl.fromTo("#bk-ln-" + i, {{ x: dir, scale: 1.16, opacity: 0 }}, {{ x: 0, scale: 1, opacity: 1, duration: inDur, ease: {ease_expr} }}, i * stagger);
+      }}
+      tl.to("#bk-stack", {{ scale: 1.03, duration: Math.max(0.15, outAt - inDur), ease: "none" }}, inDur);
+      if (dur >= 0.45) {{
+        tl.to("#bk-stack", {{ opacity: 0, x: 36, duration: Math.max(0.12, dur - outAt), ease: "power3.in" }}, outAt);
+      }}
+      window.__timelines = window.__timelines || {{}};
+      window.__timelines["kinetic_brutalist_type"] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>
+"""
+
+
+def _render_mixed_media_cutout_burst_card(p, *, lw, lh, portrait, duration, asset_urls, role_font_urls=None):
+    w, h = int(lw), int(lh)
+    bg_rgba = _hex_to_rgba_css(p['bg_color'], round(p['bg_opacity'] / 100.0, 3))
+    paper = p['paper_color']
+    ink = p['ink_color']
+    accent = p['accent_color']
+    items = p['items']
+    n = len(items)
+    clips_poly = [
+        'polygon(1% 3%, 98% 0%, 100% 96%, 94% 100%, 0% 97%)',
+        'polygon(0% 1%, 99% 4%, 97% 99%, 3% 97%, 1% 45%)',
+        'polygon(2% 0%, 100% 2%, 98% 98%, 0% 95%)',
+    ]
+
+    if portrait:
+        cw = min(760, w - 120) if n == 1 else (min(560, w - 140) if n == 2 else 460)
+        ch = 500 if n == 1 else (380 if n == 2 else 300)
+        y0 = 380
+        gap = 42
+        boxes = [(w * 0.5 - cw * 0.5 + (-28 if i % 2 == 0 else 28 if n >= 2 else 0), y0 + i * (ch + gap), cw, ch, -3.5 if i % 2 == 0 else 3.2) for i in range(n)]
+    else:
+        gap = 52
+        cw = 680 if n == 1 else (540 if n == 2 else 450)
+        ch = 480 if n <= 2 else 410
+        x0 = (w - (n * cw + (n - 1) * gap)) * 0.5
+        cy = h * 0.55 - ch * 0.5
+        boxes = [(x0 + i * (cw + gap), cy + (-18 if i % 2 == 0 else 22), cw, ch, -3.2 if i % 2 == 0 else 2.8) for i in range(n)]
+
+    cut_html = []
+    for idx, (it, (bx, by, bw, bh, rot)) in enumerate(zip(items, boxes)):
+        if it.get('video'):
+            src = html_lib.escape(asset_urls[f'item_{idx}'])
+            media = f'<video id="mm-vid-{idx}" src="{src}" data-start="0" data-duration="{duration}" muted playsinline preload="auto"></video>'
+        elif it.get('image'):
+            src = html_lib.escape(asset_urls[f'item_{idx}'])
+            media = f'<img src="{src}" alt="" />'
+        else:
+            media = f'<div class="mm-ph" style="background:{it["accent"]};"><span>{html_lib.escape(it["label"])}</span></div>'
+        cut_html.append(
+            f'<div class="mm-cut" id="mm-cut-{idx}" style="left:{bx:.1f}px;top:{by:.1f}px;width:{bw:.1f}px;height:{bh:.1f}px;transform:rotate({rot}deg);">'
+            f'<div class="mm-tape" style="background:{it["accent"]};"></div>'
+            f'<div class="mm-sheet" style="clip-path:{clips_poly[idx % 3]};">'
+            f'<div class="mm-media">{media}</div>'
+            f'<div class="mm-label">{html_lib.escape(it["label"])}</div>'
+            f'</div></div>'
+        )
+
+    backdrop_html = f'<div class="mm-backdrop" style="background:{bg_rgba};"></div>' if p['bg_opacity'] > 0.5 else ''
+    callout_html = f'<div class="mm-callout" id="mm-callout">{html_lib.escape(p["callout"])}</div>' if p['callout'] else ''
+    steps = max(6, int(round(min(0.5, duration * 0.45) * p['stop_motion_fps'])))
+
+    return f"""<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width={w}, height={h}" />
+    <script src="../vendor/gsap.min.js"></script>
+    <style>
+{_role_font_faces_css('../vendor', role_font_urls)}
+      * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+      html, body {{ width: {w}px; height: {h}px; overflow: hidden; background: transparent !important; }}
+      #card-root {{ position: relative; width: {w}px; height: {h}px; overflow: hidden; background: transparent; }}
+      .mm-backdrop {{ position: absolute; inset: 0; }}
+      .mm-dots {{
+        position: absolute; inset: 0; pointer-events: none; opacity: 0.22;
+        background-image: radial-gradient({accent} 1.4px, transparent 1.4px);
+        background-size: 26px 26px;
+      }}
+      .mm-head {{
+        position: absolute; left: {56 if portrait else 84}px; top: {110 if portrait else 74}px;
+        z-index: 5;
+      }}
+      .mm-title {{
+        font-family: "OpenEditDisplay", "OpenEditCJK", sans-serif;
+        font-size: {68 if portrait else 78}px; font-weight: 900; color: {paper};
+        background: {ink}; display: inline-block; padding: 8px 24px 12px 24px;
+        letter-spacing: 0.02em; transform: rotate(-1.5deg);
+      }}
+      .mm-callout {{
+        margin-top: 12px; display: inline-block;
+        font-family: "OpenEditBrush", "OpenEditCJK", serif;
+        font-size: {36 if portrait else 40}px; color: {accent};
+        text-shadow: 0 2px 10px rgba(0,0,0,0.45);
+      }}
+      .mm-scribble {{
+        position: absolute; left: {48 if portrait else 76}px; top: {195 if portrait else 160}px;
+        width: {360 if portrait else 440}px; height: 28px; pointer-events: none; z-index: 6;
+      }}
+      .mm-cut {{ position: absolute; z-index: 3; }}
+      .mm-tape {{
+        position: absolute; left: 50%; top: -18px; width: 112px; height: 30px;
+        transform: translateX(-50%) rotate(-4deg); opacity: 0.88; z-index: 5;
+      }}
+      .mm-sheet {{
+        width: 100%; height: 100%; background: {paper}; padding: 14px 14px 48px 14px;
+        display: flex; flex-direction: column;
+        box-shadow: 10px 14px 0 rgba(0, 0, 0, 0.28);
+      }}
+      .mm-media {{ width: 100%; flex: 1; overflow: hidden; background: {ink}; }}
+      .mm-media img, .mm-media video {{ width: 100%; height: 100%; object-fit: cover; display: block; }}
+      .mm-ph {{
+        width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+        font-family: "OpenEditDisplay", "OpenEditCJK", sans-serif; font-size: 36px; font-weight: 900; color: {ink};
+      }}
+      .mm-label {{
+        height: 36px; line-height: 36px; padding-top: 6px;
+        font-family: "OpenEditMono", "OpenEditCJK", monospace;
+        font-size: 20px; font-weight: 700; color: {ink}; letter-spacing: 0.08em;
+      }}
+    </style>
+  </head>
+  <body>
+    <div id="card-root" data-composition-id="mixed_media_cutout_burst" data-start="0" data-duration="{duration}" data-width="{w}" data-height="{h}">
+      {backdrop_html}
+      <div class="mm-dots"></div>
+      <div class="mm-head" id="mm-head">
+        <div class="mm-title">{html_lib.escape(p['title'])}</div>
+        {callout_html}
+      </div>
+      <svg class="mm-scribble" viewBox="0 0 440 28" fill="none">
+        <path id="mm-stroke" d="M4 18 Q 110 4, 220 16 T 436 10" stroke="{accent}" stroke-width="5" stroke-linecap="round" stroke-dasharray="460" stroke-dashoffset="460"/>
+      </svg>
+      {''.join(cut_html)}
+    </div>
+    <script>
+      const dur = {float(duration):.4f};
+      const count = {n};
+      const tl = gsap.timeline({{ paused: true }});
+      tl.fromTo("#mm-head", {{ y: -42, opacity: 0 }}, {{ y: 0, opacity: 1, duration: Math.min(0.32, dur * 0.35), ease: "steps({steps})" }}, 0);
+      tl.to("#mm-stroke", {{ strokeDashoffset: 0, duration: Math.min(0.45, dur * 0.42), ease: "power2.out" }}, 0.08);
+      for (let i = 0; i < count; i++) {{
+        tl.fromTo("#mm-cut-" + i, {{ scale: 0.72, y: 54, opacity: 0 }}, {{ scale: 1, y: 0, opacity: 1, duration: Math.min(0.38, dur * 0.4), ease: "steps({steps})" }}, 0.06 + i * 0.09);
+      }}
+      if (dur >= 0.55) {{
+        tl.to("#card-root", {{ opacity: 0, duration: Math.min(0.2, dur * 0.16), ease: "power2.in" }}, Math.max(0.2, dur - Math.min(0.2, dur * 0.16)));
+      }}
+      window.__timelines = window.__timelines || {{}};
+      window.__timelines["mixed_media_cutout_burst"] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>
+"""
+
+
+def _render_minimal_lower_third_editorial_card(p, *, lw, lh, portrait, duration, role_font_urls=None):
+    w, h = int(lw), int(lh)
+    fam = _font_family_for_role(p['font_role'])
+    accent = p['accent_color']
+    text_color = p['text_color']
+    align = p['align']
+    scrim_alpha = round(float(p['scrim_opacity']) / 100.0, 3)
+    margin_x = 56 if portrait else 84
+    bottom_y = 220 if portrait else 108
+    side_css = f'left:{margin_x}px; text-align:left;' if align == 'left' else f'right:{margin_x}px; text-align:right;'
+    origin_x = 'left' if align == 'left' else 'right'
+    scrim_dir = 'to top' if scrim_alpha > 0.005 else ''
+    scrim_html = (
+        f'<div class="ml-scrim" style="background:linear-gradient({scrim_dir}, rgba(8,8,10,{scrim_alpha}) 0%, rgba(8,8,10,0) 100%);"></div>'
+        if scrim_alpha > 0.005 else ''
+    )
+    idx_html = f'<span class="ml-idx">{html_lib.escape(p["index_label"])}</span>' if p['index_label'] else ''
+    sub_html = f'<div class="ml-sub-mask"><div class="ml-sub">{html_lib.escape(p["subtitle"])}</div></div>' if p['subtitle'] else ''
+
+    return f"""<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width={w}, height={h}" />
+    <script src="../vendor/gsap.min.js"></script>
+    <style>
+{_role_font_faces_css('../vendor', role_font_urls)}
+      * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+      html, body {{ width: {w}px; height: {h}px; overflow: hidden; background: transparent !important; }}
+      #card-root {{ position: relative; width: {w}px; height: {h}px; overflow: hidden; background: transparent; }}
+      .ml-scrim {{ position: absolute; left: 0; right: 0; bottom: 0; height: 34%; pointer-events: none; }}
+      .ml-wrap {{ position: absolute; bottom: {bottom_y}px; {side_css} max-width: {int(w * 0.72)}px; }}
+      .ml-rule {{
+        height: 1px; width: 100%; min-width: {260 if portrait else 340}px; background: {accent};
+        transform-origin: {origin_x} center; transform: scaleX(0); margin-bottom: 14px;
+      }}
+      .ml-title-mask {{ overflow: hidden; padding-bottom: 4px; }}
+      .ml-title {{
+        display: flex; align-items: baseline; gap: 16px;
+        justify-content: {'flex-start' if align == 'left' else 'flex-end'};
+        font-family: {fam}; font-size: {44 if portrait else 48}px; line-height: 1.15;
+        font-weight: 700; color: {text_color};
+        text-shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
+        transform: translateY(110%);
+      }}
+      .ml-idx {{
+        font-family: "OpenEditMono", "OpenEditCJK", monospace;
+        font-size: 20px; font-weight: 600; color: {accent}; letter-spacing: 0.16em;
+      }}
+      .ml-sub-mask {{ overflow: hidden; margin-top: 8px; }}
+      .ml-sub {{
+        font-family: "OpenEditCJK", sans-serif; font-size: {24 if portrait else 26}px;
+        font-weight: 400; letter-spacing: 0.1em; color: {text_color}; opacity: 0.86;
+        text-shadow: 0 1px 10px rgba(0, 0, 0, 0.48);
+      }}
+    </style>
+  </head>
+  <body>
+    <div id="card-root" data-composition-id="minimal_lower_third_editorial" data-start="0" data-duration="{duration}" data-width="{w}" data-height="{h}">
+      {scrim_html}
+      <div class="ml-wrap" id="ml-wrap">
+        <div class="ml-rule" id="ml-rule"></div>
+        <div class="ml-title-mask"><div class="ml-title" id="ml-title">{idx_html}<span>{html_lib.escape(p['title'])}</span></div></div>
+        {sub_html}
+      </div>
+    </div>
+    <script>
+      const dur = {float(duration):.4f};
+      const inDur = Math.min(0.48, dur * 0.32);
+      const outAt = Math.max(inDur + 0.12, dur - Math.min(0.28, dur * 0.2));
+      const tl = gsap.timeline({{ paused: true }});
+      tl.to("#ml-rule", {{ scaleX: 1, duration: inDur * 0.8, ease: "power4.out" }}, 0);
+      tl.to("#ml-title", {{ y: "0%", duration: inDur, ease: "expo.out" }}, 0.05);
+      if (document.querySelector(".ml-sub")) {{
+        tl.fromTo(".ml-sub", {{ y: "110%" }}, {{ y: "0%", duration: inDur * 0.85, ease: "power3.out" }}, 0.16);
+      }}
+      if (dur >= 0.5) {{
+        tl.to("#ml-wrap", {{ opacity: 0, y: 10, duration: Math.max(0.14, dur - outAt), ease: "power2.in" }}, outAt);
+      }}
+      window.__timelines = window.__timelines || {{}};
+      window.__timelines["minimal_lower_third_editorial"] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>
+"""
+
+
+def _build_recipe_files(recipe, params, *, width, height, fps, duration, role_font_urls=None):
     scale, lw, lh, portrait = _logical_viewport(width, height)
-    index_html = _shell_html(width, height, fps, duration, scale=scale, lw=lw, lh=lh, card_id=recipe)
+    index_html = _shell_html(
+        width, height, fps, duration, scale=scale, lw=lw, lh=lh, card_id=recipe, role_font_urls=role_font_urls
+    )
     asset_urls, _ = _recipe_asset_map(recipe, params)
     if recipe == 'kpi_bar_chart':
         card_html = _render_kpi_bar_chart_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration)
@@ -4154,8 +4900,18 @@ def _build_recipe_files(recipe, params, *, width, height, fps, duration):
         card_html = _render_spatial_lyrics_3d_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration)
     elif recipe == 'chat_dialogue_stage':
         card_html = _render_chat_dialogue_stage_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration)
+    elif recipe == 'editorial_title_bleed':
+        card_html = _render_editorial_title_bleed_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration, role_font_urls=role_font_urls)
+    elif recipe == 'kinetic_brutalist_type':
+        card_html = _render_kinetic_brutalist_type_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration, role_font_urls=role_font_urls)
+    elif recipe == 'mixed_media_cutout_burst':
+        card_html = _render_mixed_media_cutout_burst_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration, asset_urls=asset_urls, role_font_urls=role_font_urls)
+    elif recipe == 'minimal_lower_third_editorial':
+        card_html = _render_minimal_lower_third_editorial_card(params, lw=lw, lh=lh, portrait=portrait, duration=duration, role_font_urls=role_font_urls)
     else:
         raise ValueError(f'Unsupported HyperFrames recipe: {recipe}')
+    if role_font_urls and 'vendor/fonts/role_' not in card_html and '<style>' in card_html:
+        card_html = card_html.replace('<style>', f'<style>\n{_role_font_faces_css("../vendor", role_font_urls)}', 1)
     return {'index.html': index_html, 'compositions/card.html': card_html}
 
 
@@ -4184,6 +4940,15 @@ def _overlay_cache_key(
     asset_hashes = {}
     if font_file is not None and Path(font_file).is_file():
         asset_hashes['font'] = file_hash.sha256(font_file)
+        for role, rpath in sorted(_resolve_role_font_pack(font_file).items()):
+            if role == 'sans':
+                continue
+            try:
+                rp = Path(rpath)
+                if rp.is_file():
+                    asset_hashes[f'role_font:{role}'] = file_hash.sha256(rp)
+            except (OSError, TypeError):
+                continue
     if gsap_file is not None and Path(gsap_file).is_file():
         asset_hashes['gsap'] = file_hash.sha256(gsap_file)
     for alias, fpath in sorted((spec.get('fonts') or {}).items()):
@@ -4197,10 +4962,12 @@ def _overlay_cache_key(
             if not p_obj.is_file():
                 return None
             asset_hashes[f'recipe_media:{idx}:{p_obj}'] = file_hash.sha256(p_obj)
+    html_entry_name = None
     if 'html' in spec and not spec['html'].lstrip().startswith('<'):
         html_path = Path(spec['html']).resolve()
         if not html_path.is_file():
             return None
+        html_entry_name = html_path.name
         asset_hashes['html_entry'] = file_hash.sha256(html_path)
         for sub_name in _PROJECT_SUBDIRS:
             sub_dir = html_path.parent / sub_name
@@ -4235,6 +5002,8 @@ def _overlay_cache_key(
         'generated_files': generated_files,
         'asset_hashes': asset_hashes,
     }
+    if html_entry_name is not None:
+        payload['html_entry_name'] = html_entry_name
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, allow_nan=False).encode('utf-8')
     return hashlib.sha256(encoded).hexdigest()
 
@@ -4391,11 +5160,33 @@ def _stage_extra_fonts(proj_dir, spec):
             _link_or_copy(fpath, dst)
 
 
+def _stage_role_fonts(proj_dir, font_file):
+    pack = _resolve_role_font_pack(font_file)
+    for role in ('serif', 'display', 'brush', 'mono'):
+        cand = pack.get(role)
+        if cand is None:
+            continue
+        try:
+            cp = Path(cand)
+            if not cp.is_file() or cp.suffix.lower() not in ('.ttf', '.otf', '.woff2'):
+                continue
+            dst = proj_dir / 'vendor' / 'fonts' / f'role_{role}{cp.suffix.lower()}'
+            if not dst.is_file():
+                _link_or_copy(cp, dst)
+        except (OSError, TypeError):
+            continue
+    return _role_font_urls_from_pack(pack)
+
+
 def _stage_project(proj_dir, spec, *, width, height, fps, duration, gsap_file, font_file):
     proj_dir.mkdir(parents=True, exist_ok=True)
     if 'recipe' in spec:
         recipe = spec['recipe']
-        files = _build_recipe_files(recipe, spec['params'], width=width, height=height, fps=fps, duration=duration)
+        role_font_urls = _stage_role_fonts(proj_dir, font_file) if font_file is not None else {}
+        files = _build_recipe_files(
+            recipe, spec['params'], width=width, height=height, fps=fps, duration=duration,
+            role_font_urls=role_font_urls,
+        )
         for rel, content in files.items():
             target = proj_dir / rel
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -4430,6 +5221,7 @@ def _stage_project(proj_dir, spec, *, width, height, fps, duration, gsap_file, f
 
     src_html = Path(raw_html).resolve()
     src_root = src_html.parent
+    src_html_text = src_html.read_text(encoding='utf-8', errors='replace')
     for sub_name in _PROJECT_SUBDIRS:
         sub_dir = src_root / sub_name
         if sub_dir.is_dir():
@@ -4439,6 +5231,10 @@ def _stage_project(proj_dir, spec, *, width, height, fps, duration, gsap_file, f
                 and child.resolve() != src_html
                 and child.suffix.lower() in _PROJECT_ROOT_EXTS
                 and child.stat().st_size <= 32 * 1024 * 1024):
+            if (child.suffix.lower() in ('.html', '.htm')
+                    and child.name not in src_html_text
+                    and 'data-composition-id' in child.read_text(encoding='utf-8', errors='replace')):
+                continue
             shutil.copy2(child, proj_dir / child.name)
     if gsap_file is not None and not (proj_dir / 'vendor' / 'gsap.min.js').is_file():
         _link_or_copy(gsap_file, proj_dir / 'vendor' / 'gsap.min.js')
@@ -4483,13 +5279,52 @@ def _run_hf(args, *, env, timeout=180, check=True):
 _CHECK_PASSES = ('lint', 'runtime', 'layout', 'motion', 'contrast', 'craft', 'audio', 'hdr')
 
 
+def _resolve_check_target(proj_dir, spec):
+    """Select a scoped HTML entry inside proj_dir when multi-page or matched *.motion.json sidecars apply."""
+    raw_html = spec.get('html')
+    if not isinstance(raw_html, str) or raw_html.lstrip().startswith('<'):
+        return proj_dir, None
+    src_name = Path(raw_html).name
+    if not src_name or Path(src_name).name != src_name or Path(src_name).suffix.lower() not in ('.html', '.htm'):
+        return proj_dir, None
+    motion_files = sorted(
+        p.name for p in proj_dir.iterdir()
+        if p.is_file() and p.name.lower().endswith('.motion.json')
+    )
+    if not motion_files:
+        return proj_dir, None
+    expected_motion = re.sub(r'\.html?$', '.motion.json', src_name, flags=re.IGNORECASE).lower()
+    has_matched_motion = any(m.lower() == expected_motion for m in motion_files)
+    sibling_htmls = [
+        p.name for p in proj_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in ('.html', '.htm') and p.name.lower() != 'index.html'
+    ]
+    src_parent = Path(raw_html).parent
+    if src_parent.is_dir():
+        sibling_htmls.extend(
+            p.name for p in src_parent.iterdir()
+            if p.is_file() and p.suffix.lower() in ('.html', '.htm') and p.name.lower() != src_name.lower()
+        )
+    # Preserve legacy single-page single-arbitrary-sidecar discovery when no ambiguity exists.
+    if not has_matched_motion and len(motion_files) == 1 and not sibling_htmls:
+        return proj_dir, None
+    target_file = proj_dir / src_name
+    temp_copy = None
+    if src_name.lower() != 'index.html' and not target_file.exists():
+        shutil.copy2(proj_dir / 'index.html', target_file)
+        temp_copy = target_file
+    return target_file, temp_copy
+
+
 def _summarize_check(payload):
     """Collapse hyperframes check JSON into an actionable headless QC summary."""
     if not isinstance(payload, dict):
-        return {'ok': False, 'strict': False, 'errors': 0, 'warnings': 0, 'infos': 0,
+        return {'ok': False, 'strict': False, 'browser_skipped': False, 'entry_file': None,
+                'ignored_motion_specs': [], 'errors': 0, 'warnings': 0, 'infos': 0,
                 'passes': {}, 'layout_samples': 0, 'transition_samples': 0, 'findings': []}
     passes = {}
     findings = []
+    ignored_motion_specs = []
     errors = warnings = infos = 0
     for name in _CHECK_PASSES:
         section = payload.get(name)
@@ -4504,6 +5339,8 @@ def _summarize_check(payload):
         passes[name] = {'ok': bool(section.get('ok', True)), 'errors': err, 'warnings': warn, 'infos': info}
         for item in section.get('findings') or []:
             if isinstance(item, dict):
+                if name == 'motion' and item.get('code') == 'motion_spec_ignored':
+                    ignored_motion_specs.append(item.get('sourceFile') or item.get('message'))
                 findings.append({
                     'pass': name,
                     'code': item.get('code'),
@@ -4513,9 +5350,14 @@ def _summarize_check(payload):
                     'time': item.get('time'),
                 })
     layout = payload.get('layout') if isinstance(payload.get('layout'), dict) else {}
+    browser_skipped = bool(payload.get('browserSkipped', False))
+    entry_file = payload.get('entryFile') if isinstance(payload.get('entryFile'), str) else None
     return {
-        'ok': bool(payload.get('ok', False)),
+        'ok': bool(payload.get('ok', False)) and not browser_skipped,
         'strict': bool(payload.get('strict', False)),
+        'browser_skipped': browser_skipped,
+        'entry_file': entry_file,
+        'ignored_motion_specs': ignored_motion_specs,
         'errors': errors,
         'warnings': warnings,
         'infos': infos,
@@ -4620,15 +5462,23 @@ def build_overlay(
 
     check_summary = None
     if spec.get('check') and not draft:
-        chk_cmd = [*cli_prefix, 'check', '--json', '--at-transitions']
-        if spec.get('safe_zone'):
-            chk_cmd.extend(['--safe-zone', str(spec['safe_zone'])])
-        chk_cmd.append(str(proj_dir))
-        chk_done = _run_hf(chk_cmd, env=env, timeout=180, check=False)
+        check_target, temp_check_copy = _resolve_check_target(proj_dir, spec)
+        try:
+            chk_cmd = [*cli_prefix, 'check', '--json', '--at-transitions']
+            if spec.get('safe_zone'):
+                chk_cmd.extend(['--safe-zone', str(spec['safe_zone'])])
+            chk_cmd.append(str(check_target))
+            chk_done = _run_hf(chk_cmd, env=env, timeout=180, check=False)
+        finally:
+            if temp_check_copy is not None and temp_check_copy.exists():
+                temp_check_copy.unlink(missing_ok=True)
         check_summary = _summarize_check(_parse_json_output(chk_done.stdout, 'hyperframes check'))
         if chk_done.returncode != 0 or not check_summary['ok']:
             first_errors = [f for f in check_summary['findings'] if f.get('severity') == 'error'][:5]
             detail = '; '.join(f"{f['pass']}/{f.get('code')}: {f.get('message')}" for f in first_errors)
+            if check_summary.get('browser_skipped'):
+                skip_note = 'browser audit skipped (browserSkipped=true)'
+                detail = f'{skip_note}; {detail}' if detail else skip_note
             raise RuntimeError(
                 f'HyperFrames check failed ({check_summary["errors"]} errors): '
                 f'{detail or (chk_done.stdout + chk_done.stderr)[-800:]}'

@@ -1287,6 +1287,43 @@ class PromptCraftTests(unittest.TestCase):
         self.assertIn('Reference overload warning', fwd_joined)
         self.assertIn('Director spatial-coordinate warning', fwd_joined)
 
+    def test_multishot_compile_and_lint_preserve_per_shot_director_briefs(self):
+        shots = [
+            {
+                'id': 'S1_action',
+                'model': 'seedance-2.6',
+                'medium': '2d_anime',
+                'duration': 5,
+                'scale': 'mcu',
+                'camera_move': 'tracking_follow',
+                'refs': ['front.jpg', 'back.jpg', 'alley.jpg', 'brush.jpg'],
+                'subject': '@Image1 阿岚雨巷疾奔急刹挥刷格挡墨弹反震滑退',
+                'action': '高速冲刺后急刹挥刷迎击并滑退卸力',
+                'environment': '@Image3 雨夜窄巷湿石板与左墙铁皮雨棚',
+                'sfx': '急刹犁水与刷面撞击，无背景音乐，无对白，洁净无字无字幕画面',
+            },
+            {
+                'id': 'S2_still_i2i',
+                'model': 'nano3',
+                'medium': 'live_action',
+                'is_video': False,
+                'refs': ['bottle.png'],
+                'subject': '磨砂玻璃香水瓶静物特写',
+                'action': '仅调整瓶身侧逆冷光，其余区域保持完全一致',
+                'environment': '深黑湿石台面',
+            },
+        ]
+        res = prompt_craft.compile_storyboard(shots, genre='theatrical_anime', quick=True)
+        db = res['director_brief']
+        self.assertEqual(db['mode'], 'multi_shot')
+        self.assertEqual(db['shot_count'], 2)
+        self.assertEqual(len(db['per_shot']), 2)
+        by_id = {x['id']: x for x in db['per_shot']}
+        self.assertEqual(by_id['S1_action']['model_identity']['model_family'], 'seedance')
+        self.assertEqual(by_id['S2_still_i2i']['model_identity']['model_family'], 'nano3')
+        self.assertFalse(by_id['S2_still_i2i']['model_identity']['is_video'])
+        self.assertEqual(res['shots'][1]['director_brief']['model_identity']['model_family'], 'nano3')
+
 
 if __name__ == '__main__':
     unittest.main()

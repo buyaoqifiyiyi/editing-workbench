@@ -19,7 +19,14 @@ import overlay_recipes
 import runtime_core as core
 import runtime_paths
 
-DEFAULT_CJK_FONTS = ('Noto Sans SC', 'Microsoft YaHei', 'SimHei')
+FONT_ROLE_CANDIDATES = {
+    'sans': ('Noto Sans SC', 'DengXian', 'Microsoft YaHei', 'PingFang SC', 'SimHei'),
+    'serif': ('Noto Serif SC', 'STZhongsong', 'Songti SC', 'SimSun', 'Georgia'),
+    'display': ('Bahnschrift', 'Arial Black', 'Impact', 'Noto Sans SC', 'Microsoft YaHei'),
+    'brush': ('Long Cang', 'Zhi Mang Xing', 'STXingkai', 'KaiTi', 'Noto Serif SC'),
+    'mono': ('Consolas', 'Cascadia Mono', 'JetBrains Mono', 'Menlo', 'Courier New'),
+}
+DEFAULT_CJK_FONTS = FONT_ROLE_CANDIDATES['sans']
 
 
 def find_cli():
@@ -29,16 +36,33 @@ def find_cli():
     return find_craft_cli('effectcraft')
 
 
-def _pick_cjk_font(client, requested=None):
+def _pick_font_for_role(client, role='sans', requested=None, cache=None):
+    cache_key = (str(role or 'sans').lower(), requested)
+    if cache is not None and cache_key in cache:
+        return cache[cache_key]
     if requested:
         res = client.call_tool('list_fonts', {'query': requested})
         if isinstance(res, dict) and res.get('families'):
-            return res['families'][0]['family']
-    for name in DEFAULT_CJK_FONTS:
+            picked = res['families'][0]['family']
+            if cache is not None:
+                cache[cache_key] = picked
+            return picked
+    candidates = FONT_ROLE_CANDIDATES.get(cache_key[0], DEFAULT_CJK_FONTS)
+    for name in candidates:
         res = client.call_tool('list_fonts', {'query': name})
         if isinstance(res, dict) and res.get('families'):
-            return res['families'][0]['family']
-    return requested or 'Noto Sans SC'
+            picked = res['families'][0]['family']
+            if cache is not None:
+                cache[cache_key] = picked
+            return picked
+    picked = requested or candidates[0]
+    if cache is not None:
+        cache[cache_key] = picked
+    return picked
+
+
+def _pick_cjk_font(client, requested=None):
+    return _pick_font_for_role(client, 'sans', requested)
 
 
 def overlay_cache_dir(explicit=None):
@@ -106,6 +130,17 @@ def _overlay_cache_key(
     if any('ease' in key or 'spatial_tangents' in key for layer in layers
            for group in layer.get('keyframes', []) for key in group['keys']):
         payload['key_curve_version'] = 1
+    if any('font_role' in layer for layer in layers if isinstance(layer, dict)):
+        payload['font_role_version'] = 1
+    if any(
+        isinstance(layer, dict) and (
+            layer.get('type') in ('precompose', 'comp_instance')
+            or any(k in layer for k in ('visible', 'freeze_at', 'style_props', 'rotation_x', 'rotation_y', 'rotation_z', 'start_time'))
+            or any(isinstance(eff, dict) and 'layer_inputs' in eff for eff in layer.get('effects', []))
+        )
+        for layer in layers
+    ):
+        payload['advanced_layers_version'] = 1
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, allow_nan=False).encode('utf-8')
     return hashlib.sha256(encoded).hexdigest()
 
@@ -290,11 +325,57 @@ def _key_curve_options(key):
             yield 'keys.setEase', handle
 
 
-def _add_declarative_layer(client, comp_name, layer, width, height, default_font):
+def _add_declarative_layer(
+    client,
+    comp_name,
+    layer,
+    width,
+    height,
+    default_font,
+    font_cache=None,
+    name_to_id=None,
+    comp_name_to_id=None,
+):
     del width, height
     ltype = layer.get('type', 'text')
     name = layer.get('name')
-    if ltype == 'solid':
+    has_freeze = 'freeze_at' in layer and layer['freeze_at'] is not None
+    if ltype == 'precompose':
+        if name_to_id is None or comp_name_to_id is None:
+            raise ValueError('precompose layer requires active layer registry')
+        src_names = layer.get('sources') or []
+        src_ids = []
+        for sname in src_names:
+            if sname not in name_to_id:
+                raise ValueError(f'precompose source layer not found: {sname!r}')
+            src_ids.append(name_to_id[sname])
+        pre_res = client.call_tool('execute_command', {
+            'command': 'layer.precompose',
+            'params': {'layers': src_ids, 'name': str(name or 'Precomp'), 'mode': 'move', 'open': False},
+        })
+        layer_id = pre_res['layer']
+        if name:
+            comp_name_to_id[name] = pre_res['comp']
+        for sname in src_names:
+            name_to_id.pop(sname, None)
+    elif ltype == 'comp_instance':
+        if comp_name_to_id is None:
+            raise ValueError('comp_instance layer requires active comp registry')
+        sc = layer.get('source_comp')
+        if sc not in comp_name_to_id:
+            raise ValueError(f'comp_instance source_comp not found: {sc!r}')
+        add_params = {'item': comp_name_to_id[sc]}
+        timing_keys = ('time', 'anchor') if has_freeze else ('time', 'in', 'out', 'duration', 'anchor')
+        for fk in timing_keys:
+            if fk in layer and layer[fk] is not None:
+                add_params[fk] = layer[fk]
+        if 'position' in layer and not layer.get('three_d'):
+            add_params['position'] = layer['position']
+        add_res = client.call_tool('execute_command', {'command': 'layer.addItem', 'params': add_params})
+        layer_id = add_res['layer']
+        if name:
+            client.call_tool('execute_command', {'command': 'layer.rename', 'params': {'layer': layer_id, 'name': str(name)}})
+    elif ltype == 'solid':
         params = {'color': layer.get('color', '#111827')}
         if name:
             params['name'] = name
@@ -360,19 +441,27 @@ def _add_declarative_layer(client, comp_name, layer, width, height, default_font
         if item_id is None:
             raise RuntimeError(f'EffectCraft file.import returned no item id: {res}')
         add_params = {'item': item_id}
-        for fk in ('time', 'in', 'out', 'duration', 'anchor'):
+        timing_keys = ('time', 'anchor') if has_freeze else ('time', 'in', 'out', 'duration', 'anchor')
+        for fk in timing_keys:
             if fk in layer and layer[fk] is not None:
                 add_params[fk] = layer[fk]
         if 'position' in layer and not layer.get('three_d'):
             add_params['position'] = layer['position']
         add_res = client.call_tool('execute_command', {'command': 'layer.addItem', 'params': add_params})
         layer_id = add_res['layer']
+        if name:
+            client.call_tool('execute_command', {'command': 'layer.rename', 'params': {'layer': layer_id, 'name': str(name)}})
     elif ltype == 'text':
         text_val = layer.get('text', 'Title')
-        font_family = _pick_cjk_font(client, layer.get('font')) if layer.get('font') else default_font
+        if layer.get('font') or layer.get('font_role'):
+            font_family = _pick_font_for_role(
+                client, layer.get('font_role') or 'sans', layer.get('font'), cache=font_cache
+            )
+        else:
+            font_family = default_font
         size = float(layer.get('size', 68))
         fill = layer.get('color', '#FFFFFF')
-        stroke_color = layer.get('stroke_color', '#0B1220')
+        stroke_color = layer.get('stroke_color', '#0A0A0C')
         stroke_width = float(layer.get('stroke_width', 3 if layer.get('stroke', True) else 0))
         apply_stroke = bool(layer.get('stroke', stroke_width > 0) and stroke_width > 0)
         apply_fill = bool(layer['apply_fill']) if 'apply_fill' in layer else (float(layer.get('fillOpacity', 100.0)) > 0.0)
@@ -381,7 +470,7 @@ def _add_declarative_layer(client, comp_name, layer, width, height, default_font
             'font': font_family,
             'size': size,
             'fill': fill[:7] if isinstance(fill, str) else '#FFFFFF',
-            'stroke': stroke_color[:7] if isinstance(stroke_color, str) else '#0B1220',
+            'stroke': stroke_color[:7] if isinstance(stroke_color, str) else '#0A0A0C',
             'applyFill': apply_fill,
             'applyStroke': apply_stroke,
             'strokeWidth': stroke_width,
@@ -449,11 +538,23 @@ def _add_declarative_layer(client, comp_name, layer, width, height, default_font
         client.call_tool('set_property', {'comp': comp_name, 'layer': layer_id, 'path': 'transform/opacity', 'value': float(layer['opacity'])})
     if 'rotation' in layer and ltype != 'camera':
         client.call_tool('set_property', {'comp': comp_name, 'layer': layer_id, 'path': 'transform/rotation', 'value': float(layer['rotation'])})
+    if ltype != 'camera':
+        for rk, rpath in (
+            ('rotation_x', 'transform/rotationX'),
+            ('rotation_y', 'transform/rotationY'),
+            ('rotation_z', 'transform/rotation'),
+        ):
+            if rk in layer:
+                client.call_tool('set_property', {'comp': comp_name, 'layer': layer_id, 'path': rpath, 'value': float(layer[rk])})
     if layer.get('blend_mode') and ltype != 'camera':
         client.call_tool('execute_command', {'command': 'layer.setBlendMode', 'params': {'layers': [layer_id], 'mode': str(layer['blend_mode'])}})
 
     for st in layer.get('styles', []):
         client.call_tool('execute_command', {'command': f'layer.style.{st}', 'params': {'layers': [layer_id]}})
+    for sp_path, sp_val in layer.get('style_props', {}).items():
+        if not isinstance(sp_path, str) or not sp_path.startswith('layerStyles/'):
+            raise ValueError(f'Unsupported style_props path: {sp_path!r}')
+        client.call_tool('set_property', {'comp': comp_name, 'layer': layer_id, 'path': sp_path, 'value': sp_val})
 
     for pid in layer.get('builtin_presets', []):
         client.call_tool('execute_command', {'command': 'anim.applyBuiltinPreset', 'params': {'preset': str(pid), 'layers': [layer_id]}})
@@ -487,11 +588,34 @@ def _add_declarative_layer(client, comp_name, layer, width, height, default_font
     # Effects must be attached BEFORE keyframes or expressions referencing effects/#N/... are added.
     for eff in layer.get('effects', []):
         eff_name = eff if isinstance(eff, str) else eff['name']
-        eff_vals = None if isinstance(eff, str) else eff.get('values')
+        eff_vals = None if isinstance(eff, str) else (dict(eff['values']) if eff.get('values') else {})
+        if isinstance(eff, dict) and eff.get('layer_inputs'):
+            if name_to_id is None:
+                raise ValueError('effect layer_inputs requires active layer registry')
+            for param_id, ref_name in eff['layer_inputs'].items():
+                if ref_name not in name_to_id:
+                    raise ValueError(f'effect layer_inputs.{param_id} references unknown layer: {ref_name!r}')
+                eff_vals[param_id] = name_to_id[ref_name]
         args = {'comp': comp_name, 'layer': layer_id, 'effect': eff_name}
         if eff_vals:
             args['values'] = eff_vals
         client.call_tool('add_effect', args)
+
+    if has_freeze:
+        client.call_tool('execute_command', {'command': 'time.set', 'params': {'time': float(layer['freeze_at'])}})
+        client.call_tool('execute_command', {'command': 'layer.freezeFrame', 'params': {'layers': [layer_id]}})
+        client.call_tool('execute_command', {'command': 'time.set', 'params': {'time': 0.0}})
+
+    if (ltype not in ('footage', 'comp_instance') or has_freeze) and any(k in layer for k in ('in', 'out', 'start_time')):
+        t_params = {'layers': [layer_id]}
+        if 'start_time' in layer and layer['start_time'] is not None:
+            t_params['start'] = float(layer['start_time'])
+        if 'in' in layer and layer['in'] is not None:
+            t_params['in'] = float(layer['in'])
+        if 'out' in layer and layer['out'] is not None:
+            t_params['out'] = float(layer['out'])
+        if len(t_params) > 1:
+            client.call_tool('execute_command', {'command': 'layer.timing', 'params': t_params})
 
     keyframes = layer.get('keyframes', [])
     wants_time_remap = bool(layer.get('time_remap')) or any(
@@ -541,6 +665,11 @@ def _add_declarative_layer(client, comp_name, layer, width, height, default_font
 
     for prop_path, expr in layer.get('expressions', {}).items():
         client.call_tool('set_property', {'comp': comp_name, 'layer': layer_id, 'path': prop_path, 'expression': expr})
+    if 'visible' in layer and ltype != 'camera':
+        client.call_tool('execute_command', {
+            'command': 'layer.setSwitch',
+            'params': {'layers': [layer_id], 'switch': 'video', 'value': bool(layer['visible'])},
+        })
     return layer_id
 
 
@@ -549,20 +678,63 @@ def _compile_layers(client, comp_name, layers, width, height, font, duration, fp
     focus_targets = core.effectcraft_focus_targets(layers)
     mattes = core.effectcraft_track_mattes(layers)
     tracks = core.effectcraft_motion_tracks(layers, duration, fps)
-    layer_ids = [_add_declarative_layer(client, comp_name, layer, width, height, font) for layer in layers]
-    for child, parent, compensate in parents:
-        client.call_tool('execute_command', {'command': 'layer.setParent', 'params': {
-            'layers': [layer_ids[child]], 'parent': layer_ids[parent], 'compensate': compensate,
-        }})
-    for camera, target in focus_targets:
-        client.call_tool('execute_command', {'command': 'camera.linkFocusToLayer', 'params': {
-            'camera': layer_ids[camera], 'layer': layer_ids[target],
-        }})
-    for target, matte, kind in mattes:
-        client.call_tool('execute_command', {
-            'command': 'layer.setTrackMatte',
-            'params': {'layer': layer_ids[target], 'matte': layer_ids[matte], 'kind': kind},
-        })
+    refs = core.effectcraft_layer_refs(
+        layers, parents=parents, focus_targets=focus_targets, mattes=mattes, tracks=tracks,
+    )
+    consumed_by = refs['consumed_by']
+    font_cache = {('sans', None): font}
+    name_to_id = {}
+    comp_name_to_id = {}
+    layer_ids = [None] * len(layers)
+    applied_parents = set()
+    applied_focus = set()
+    applied_mattes = set()
+
+    def _apply_links(member_filter=None):
+        for child, parent, compensate in parents:
+            if (child, parent) in applied_parents:
+                continue
+            if member_filter is not None and not (child in member_filter and parent in member_filter):
+                continue
+            client.call_tool('execute_command', {'command': 'layer.setParent', 'params': {
+                'layers': [layer_ids[child]], 'parent': layer_ids[parent], 'compensate': compensate,
+            }})
+            applied_parents.add((child, parent))
+        for camera, target in focus_targets:
+            if (camera, target) in applied_focus:
+                continue
+            if member_filter is not None and not (camera in member_filter and target in member_filter):
+                continue
+            client.call_tool('execute_command', {'command': 'camera.linkFocusToLayer', 'params': {
+                'camera': layer_ids[camera], 'layer': layer_ids[target],
+            }})
+            applied_focus.add((camera, target))
+        for target, matte, kind in mattes:
+            if (target, matte) in applied_mattes:
+                continue
+            if member_filter is not None and not (target in member_filter and matte in member_filter):
+                continue
+            client.call_tool('execute_command', {
+                'command': 'layer.setTrackMatte',
+                'params': {'layer': layer_ids[target], 'matte': layer_ids[matte], 'kind': kind},
+            })
+            applied_mattes.add((target, matte))
+
+    for idx, layer in enumerate(layers):
+        if layer.get('type') == 'precompose':
+            group_members = {i for i, owner in consumed_by.items() if owner == idx}
+            _apply_links(group_members)
+
+        lid = _add_declarative_layer(
+            client, comp_name, layer, width, height, font,
+            font_cache=font_cache, name_to_id=name_to_id, comp_name_to_id=comp_name_to_id,
+        )
+        layer_ids[idx] = lid
+        lname = layer.get('name')
+        if isinstance(lname, str) and lname.strip():
+            name_to_id[lname] = lid
+
+    _apply_links(None)
     for target, source, point, first, last, direction in tracks:
         def command(name, **params):
             return client.call_tool('execute_command', {'command': name, 'params': {'layer': layer_ids[source], **params}})
@@ -659,6 +831,11 @@ def build_overlay(
     """Compile or reopen an EffectCraft composition and deliver its project, PNG and optional alpha MOV."""
     cli = find_cli()
     source = core.resolve_effectcraft_project(spec, base_dir or Path.cwd())
+    if 'recipe' in spec:
+        if 'script' in spec or ('layers' in spec and (not isinstance(spec['layers'], list) or not spec['layers'])):
+            raise ValueError('overlay cannot mix recipe with layers or script')
+    if 'layers' in spec and not isinstance(spec['layers'], list):
+        raise ValueError('overlay.layers must be an array')
     if spec.get('script') and any('focus_target' in layer for layer in spec.get('layers', [])):
         raise ValueError('overlay.layers focus_target cannot be combined with script')
     if spec.get('script') and any('parent' in layer for layer in spec.get('layers', [])):
@@ -669,6 +846,12 @@ def build_overlay(
         raise ValueError('overlay.layers track_matte cannot be combined with script')
     if spec.get('script') and any('motion_track' in layer for layer in spec.get('layers', [])):
         raise ValueError('overlay.layers motion_track cannot be combined with script')
+    if spec.get('script') and any(
+        layer.get('type') in ('precompose', 'comp_instance')
+        or any(isinstance(eff, dict) and 'layer_inputs' in eff for eff in layer.get('effects', []))
+        for layer in spec.get('layers', [])
+    ):
+        raise ValueError('overlay.layers precompose/layer_inputs cannot be combined with script')
     if draft:
         if resolution == 'full':
             resolution = 'half'
@@ -711,7 +894,27 @@ def build_overlay(
             w = int(spec.get('width', width or 1920))
             h = int(spec.get('height', height or 1080))
             rate = float(spec.get('fps', fps or 30))
-            compiled_spec = overlay_recipes.expand_recipe(spec, width=w, height=h, fps=rate) if 'recipe' in spec else spec
+            if 'recipe' in spec:
+                if 'script' in spec:
+                    raise ValueError('overlay cannot mix recipe with layers or script')
+                has_layers = 'layers' in spec
+                provided_layers = spec['layers'] if has_layers else None
+                if has_layers and (not isinstance(provided_layers, list) or not provided_layers):
+                    raise ValueError('overlay cannot mix recipe with layers or script')
+                spec_for_expand = dict(spec)
+                spec_for_expand.pop('layers', None)
+                if isinstance(spec.get('params'), dict):
+                    spec_for_expand['params'] = dict(spec['params'])
+                if base_dir is not None:
+                    overlay_recipes.resolve_recipe_media_paths(
+                        spec_for_expand,
+                        lambda raw, key: core.local_media_path(raw, base_dir, f'overlay.params.{key}'),
+                    )
+                compiled_spec = overlay_recipes.expand_recipe(spec_for_expand, width=w, height=h, fps=rate)
+                if has_layers and provided_layers != compiled_spec['layers']:
+                    raise ValueError('overlay cannot mix recipe with layers or script')
+            else:
+                compiled_spec = spec
             if base_dir is not None and 'layers' in compiled_spec and not compiled_spec.get('script'):
                 layers = [
                     {**layer, 'path': core.local_media_path(layer['path'], base_dir, f'overlay.layers[{index}].path')}

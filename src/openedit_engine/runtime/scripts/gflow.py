@@ -387,11 +387,17 @@ def cmd_models(args):
 
 
 def cmd_image(args):
+    import prompt_optimizer
     out_dir = runtime_paths.external_directory(args.out, '--out')
     refs = [_validate_image_ref(r, '--ref') for r in (getattr(args, 'ref', None) or [])]
     mode = 'i2i' if refs else 't2i'
     env = _load_env_overrides()
     cli_path = runtime_paths.discover_gflow_cli(getattr(args, 'cli', None))
+    opt_an = prompt_optimizer.analyze_prompt(
+        args.prompt, model=args.model, aspect=getattr(args, 'aspect', None),
+        is_video=False, refs=refs, include_cases=False,
+    )
+    opt_summary = prompt_optimizer.summarize_optimization_for_embed(opt_an)
 
     gflow_args = ['image', mode, args.prompt]
     for r in refs:
@@ -408,7 +414,12 @@ def cmd_image(args):
             'out': str(out_dir),
             'cli_path': str(cli_path) if cli_path else None,
             'command': [str(cli_path or 'gflow')] + gflow_args,
-            'warnings': _model_warnings(args.model) + _proxy_status(env)['warnings'] + _prompt_hygiene_warnings(args.prompt, refs, is_video=False),
+            'prompt_optimization': opt_summary,
+            'warnings': list(dict.fromkeys(
+                _model_warnings(args.model) + _proxy_status(env)['warnings']
+                + _prompt_hygiene_warnings(args.prompt, refs, is_video=False)
+                + list(opt_an.get('warnings') or [])
+            )),
         }
 
     cli_path = _require_cli(getattr(args, 'cli', None))
@@ -447,7 +458,12 @@ def cmd_image(args):
         'model': args.model,
         'aspect': args.aspect,
         'outputs': outputs,
-        'warnings': _model_warnings(args.model) + _proxy_status(env)['warnings'] + _prompt_hygiene_warnings(args.prompt, refs, is_video=False),
+        'prompt_optimization': opt_summary,
+        'warnings': list(dict.fromkeys(
+            _model_warnings(args.model) + _proxy_status(env)['warnings']
+            + _prompt_hygiene_warnings(args.prompt, refs, is_video=False)
+            + list(opt_an.get('warnings') or [])
+        )),
     }
 
 
@@ -529,7 +545,14 @@ def cmd_video(args, *, source_frames=None):
     out_dir = runtime_paths.external_directory(args.out, '--out')
     mode, init_frame, end_frame, refs = _resolve_video_mode(args)
     guard_res = prompt_guard.lint_generation_blockers(
-        args.prompt, refs=refs, is_video=True, model=args.model,
+        args.prompt,
+        refs=refs,
+        is_video=True,
+        model=args.model,
+        duration=getattr(args, 'duration', None),
+        aspect=getattr(args, 'aspect', None),
+        has_initial_frame=bool(init_frame),
+        has_end_frame=bool(end_frame),
     )
     force = bool(getattr(args, 'force', False))
     if guard_res['blockers'] and not getattr(args, 'dry_run', False) and not force:
@@ -582,10 +605,13 @@ def cmd_video(args, *, source_frames=None):
                 'blockers': guard_res['blockers'],
                 'warnings': guard_res['warnings'],
                 'forced': bool(force and guard_res['blockers']),
+                **({'knowledge_review': guard_res['knowledge_review']} if 'knowledge_review' in guard_res else {}),
+                **({'prompt_optimization': guard_res['prompt_optimization']} if 'prompt_optimization' in guard_res else {}),
             },
             'warnings': list(dict.fromkeys(
                 _model_warnings(args.model) + _proxy_status(env)['warnings'] + frame_qc['warnings']
-                + _prompt_hygiene_warnings(args.prompt, refs, is_video=True) + guard_res['blockers']
+                + _prompt_hygiene_warnings(args.prompt, refs, is_video=True)
+                + guard_res['blockers'] + guard_res['warnings']
             )),
         }
 
@@ -650,7 +676,19 @@ def cmd_video(args, *, source_frames=None):
         'attempt_lock': str(lock_path),
         'outputs': outputs,
         'input_frame_qc': frame_qc['frames'],
-        'warnings': _model_warnings(args.model) + _proxy_status(env)['warnings'] + frame_qc['warnings'] + _prompt_hygiene_warnings(args.prompt, refs, is_video=True),
+        'prompt_guard': {
+            'status': guard_res['status'],
+            'blockers': guard_res['blockers'],
+            'warnings': guard_res['warnings'],
+            'forced': bool(force and guard_res['blockers']),
+            **({'knowledge_review': guard_res['knowledge_review']} if 'knowledge_review' in guard_res else {}),
+            **({'prompt_optimization': guard_res['prompt_optimization']} if 'prompt_optimization' in guard_res else {}),
+        },
+        'warnings': list(dict.fromkeys(
+            _model_warnings(args.model) + _proxy_status(env)['warnings'] + frame_qc['warnings']
+            + _prompt_hygiene_warnings(args.prompt, refs, is_video=True)
+            + guard_res['blockers'] + guard_res['warnings']
+        )),
     }
 
 
@@ -678,24 +716,52 @@ def cmd_lint(args):
         else []
     )
     board_res = None
+    shots_list = []
+    genre = getattr(args, 'genre', None)
     if getattr(args, 'cast_bible', None) or getattr(args, 'shots', None):
+        import prompt_craft
         bible = editor.read_json(args.cast_bible) if getattr(args, 'cast_bible', None) else {}
         shots_payload = editor.read_json(args.shots) if getattr(args, 'shots', None) else []
         shots_list = shots_payload.get('shots', shots_payload) if isinstance(shots_payload, dict) else shots_payload
         wf_mode = getattr(args, 'workflow_mode', None) or (shots_payload.get('workflow_mode') if isinstance(shots_payload, dict) else None)
-        genre = getattr(args, 'genre', None) or (shots_payload.get('genre') if isinstance(shots_payload, dict) else None)
+        genre = genre or (shots_payload.get('genre') if isinstance(shots_payload, dict) else None)
+        guard_genre, guard_wf = prompt_craft._guard_genre_and_workflow(genre, wf_mode)
         board_res = prompt_guard.validate_cast_and_blocking(
-            bible, shots_list, workflow_mode=wf_mode, genre=genre, strict_richness=strict_richness,
+            bible, shots_list, workflow_mode=guard_wf, genre=guard_genre, strict_richness=strict_richness,
         )
+    import knowledge_router
+    import prompt_optimizer
+    kr = knowledge_router.route_knowledge(
+        genre=genre,
+        prompt=getattr(args, 'prompt', None),
+        shots=shots_list if shots_list else None,
+        refs=refs,
+        stage='storyboard' if shots_list else 'prompt',
+    )
+    opt_embed = None
+    opt_warnings = []
+    if getattr(args, 'prompt', None):
+        an = prompt_optimizer.analyze_prompt(
+            args.prompt, is_video=is_video, genre=genre, refs=refs,
+        )
+        opt_embed = prompt_optimizer.summarize_optimization_for_embed(an)
+        opt_warnings = list(an.get('warnings') or [])
     status = board_res['status'] if board_res is not None else 'passed'
     errors = list(board_res['errors']) if board_res is not None else []
-    warnings = prompt_warnings + (list(board_res['warnings']) if board_res is not None else [])
+    warnings = list(dict.fromkeys(
+        prompt_warnings
+        + (list(board_res['warnings']) if board_res is not None else [])
+        + list(kr.get('warnings') or [])
+        + opt_warnings
+    ))
     res = {
         'status': status,
         'errors': errors,
         'warnings': warnings,
         'prompt_warnings': prompt_warnings,
         'cast_blocking': board_res,
+        'knowledge_review': kr,
+        'prompt_optimization': opt_embed,
     }
     if getattr(args, 'prompt', None) and is_video:
         res['richness'] = prompt_guard.score_video_prompt_richness(args.prompt)
@@ -859,7 +925,11 @@ def main():
     p_lint.add_argument('--cast-bible', help='Optional cast-bible.json path')
     p_lint.add_argument('--shots', help='Optional shots JSON path (list or {"shots": [...]})')
     p_lint.add_argument('--workflow-mode', choices=prompt_guard.WORKFLOW_MODES, help='Workflow mode override')
-    p_lint.add_argument('--genre', choices=tuple(sorted(prompt_guard.GENRE_TO_WORKFLOW_MODE)), help='Target genre')
+    p_lint.add_argument(
+        '--genre',
+        choices=tuple(sorted(prompt_guard.GENRE_TO_WORKFLOW_MODE)) + ('mixed_media', 'mixed-media', 'mixedmedia'),
+        help='Target genre',
+    )
 
     args = parser.parse_args()
     try:

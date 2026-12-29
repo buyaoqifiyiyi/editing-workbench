@@ -43,6 +43,7 @@ _MAX_TEXT = 180
 _WIN_NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
 
 _KNOWN_OFFICIAL_BLENDER_SKILLS_SHAS = frozenset({
+    'd26a1324ab74b5e1b952b1f7d5e776231d3aae8e',  # v2.1.3
     '04fbfe6f4e93a9c9df623144e4ba64e43645a58b',  # v2.1.2
     '164b01d081a3a45920402b527c0dddb4b02a3b14',  # v2.1.1
 })

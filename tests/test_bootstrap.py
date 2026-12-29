@@ -578,11 +578,11 @@ class CraftReleaseInstallTests(unittest.TestCase):
 
     def test_pinned_hyperframes_and_blender_skills_installers(self):
         hf_entry = bootstrap_tools.CATALOG_BY_ID['hyperframes']
-        self.assertEqual(hf_entry['packages'], ('hyperframes@0.10.67', 'gsap@3.15.1'))
+        self.assertEqual(hf_entry['packages'], ('hyperframes@0.10.79', 'gsap@3.15.1'))
 
         bs_entry = bootstrap_tools.CATALOG_BY_ID['blender_skills']
-        self.assertEqual(bs_entry.get('git_tag'), 'v2.1.2')
-        self.assertEqual(bs_entry.get('pinned_revision'), '04fbfe6f4e93a9c9df623144e4ba64e43645a58b')
+        self.assertEqual(bs_entry.get('git_tag'), 'v2.1.3')
+        self.assertEqual(bs_entry.get('pinned_revision'), 'd26a1324ab74b5e1b952b1f7d5e776231d3aae8e')
 
         with tempfile.TemporaryDirectory(prefix='openedit-pin-inst-') as tmp:
             tools = Path(tmp) / 'tools'
@@ -593,7 +593,7 @@ class CraftReleaseInstallTests(unittest.TestCase):
             self.assertEqual(res['action'], 'installed')
             npm_cmd = mock_npm.call_args.args[0]
             self.assertIn('--save-exact', npm_cmd)
-            self.assertEqual(npm_cmd[-2:], ['hyperframes@0.10.67', 'gsap@3.15.1'])
+            self.assertEqual(npm_cmd[-2:], ['hyperframes@0.10.79', 'gsap@3.15.1'])
 
             # Pinned git clone verifies exact SHA before replacing an existing dir
             existing = tools / 'blender-skills'
@@ -623,7 +623,7 @@ class CraftReleaseInstallTests(unittest.TestCase):
                 if 'clone' in cmd:
                     stage = Path(cmd[-1])
                     stage.mkdir(parents=True, exist_ok=True)
-                    (stage / 'README.md').write_text('v2.1.2', encoding='utf-8')
+                    (stage / 'README.md').write_text('v2.1.3', encoding='utf-8')
                     return subprocess.CompletedProcess(cmd, 0, '', '')
                 if 'rev-parse' in cmd:
                     return subprocess.CompletedProcess(cmd, 0, bs_entry['pinned_revision'] + '\n', '')
@@ -633,10 +633,10 @@ class CraftReleaseInstallTests(unittest.TestCase):
                     patch('subprocess.run', side_effect=_fake_git_ok):
                 ok_res = bootstrap_tools._install_git_clone(bs_entry, tools)
             self.assertEqual(ok_res['action'], 'installed')
-            self.assertEqual((existing / 'README.md').read_text(encoding='utf-8'), 'v2.1.2')
+            self.assertEqual((existing / 'README.md').read_text(encoding='utf-8'), 'v2.1.3')
             self.assertFalse((existing / 'keep.txt').exists())
             self.assertIn('--branch', clone_cmds[0])
-            self.assertIn('v2.1.2', clone_cmds[0])
+            self.assertIn('v2.1.3', clone_cmds[0])
 
             # Unpinned git_clone entries keep default branch clone behavior
             unpinned = bootstrap_tools.CATALOG_BY_ID['matanyone2_vendor']

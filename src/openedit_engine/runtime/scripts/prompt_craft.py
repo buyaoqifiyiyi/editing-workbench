@@ -7,7 +7,9 @@ import sys
 import tempfile
 
 import editor
+import knowledge_router
 import prompt_guard
+import prompt_optimizer
 
 VIDEO_MODELS = (
     'veo', 'omni', 'seedance', 'sora', 'kling', 'wan', 'runway', 'hailuo', 'happywan',
@@ -40,6 +42,69 @@ SHOT_ROLES = (
     'sensory_broll', 'product_action', 'hero_packshot',
     'dialogue_continuity', 'performance_ugc', 'complex_vfx',
 )
+
+MIXED_MEDIA_SHOT_FIELDS = (
+    'prep_action', 'interaction_anchor', 'contact_zone', 'physical_feedback',
+    'motion_in', 'motion_out', 'clean_margin', 'transition_bridge',
+    'collage_form', 'composition_mode', 'camera_motion_family',
+    'intentional_motif_repeat',
+)
+_MIXED_MEDIA_DIVERSITY_FIELDS = (
+    'collage_form', 'composition_mode', 'camera_motion_family',
+)
+_MIXED_MEDIA_CONSEQUENCE_FIELDS = (
+    'beat_change', 'state_after', 'delete_loss', 'dramatic_event', 'narrative_beat',
+)
+_GENRE_ALIASES = {
+    'mixed-media': 'mixed_media',
+    'mixedmedia': 'mixed_media',
+}
+_EXTRA_GENRE_WORKFLOW_PROFILES = {
+    'mixed_media': {
+        'name_zh': '混合媒介 / 创意拼贴 / 虚实互动短片',
+        'workflow_mode': 'hybrid_precision',
+        'style_profile': 'explainer_vertical',
+        'mode_mix': {'live_or_r2v': '45%', 'vfx_blender_post': '35%', 't2v_or_collage': '20%'},
+        'recommended_video_models': ['veo', 'seedance', 'kling', 'runway', 'omni'],
+        'recommended_image_models': ['midjourney', 'nano3', 'seedream', 'flux'],
+        'keyframe_policy': '实拍或 R2V 主体预留动作准备、接触反馈与后期留白；复杂遮挡转场、虚实交互、手机/相纸容器与 3D 空间配准拆层交 EffectCraft (.ecproj) / HyperFrames / Blender 合成并合入 FilmCraft (.fcproj)，不靠 AI 整段硬抽。',
+        'anti_stiffness_rules': [
+            '主道具移除测试：先写清核心道具如何改写人物下一步行动或画面规则，并在关键互动镜用 beat_change/state_after 写明可见后果、delete_loss 写明删去该拍会损失什么，再反推动作底片',
+            '凡虚实互动镜头必须具备动作准备（prep_action）、接触锚点（interaction_anchor/contact_zone）与受力反馈（physical_feedback）',
+            '先做 3–5s 动态小样与裸片成立测试，确认接触阴影、遮挡前后关系与受光色温一致后再铺全片',
+            '相邻镜头切换 collage_form / composition_mode / camera_motion_family 防止套路重复（有意母题呼应标 intentional_motif_repeat=true）',
+        ],
+        'post_rescue_tools': ['matting', 'sam2', 'tracking', 'blender', 'shader-fx'],
+        'shot_role_overrides': {
+            'complex_vfx': '实拍/AI 只出带动作准备与受力反馈的干净底板，遮挡擦除、3D 配准与拼贴容器交 Blender + EffectCraft (.ecproj) + FilmCraft (.fcproj) 三段拆层合成。',
+            'product_action': '用实体物理容器（手机屏、拍立得相纸、桌面道具）提供视觉合理性，保证接触阴影与环境反射一致。',
+            'sensory_broll': '优先做材质质感微距特写或彻底减法单色背景高光镜，避免满屏杂乱叠层。',
+        },
+    },
+}
+
+
+def _resolve_genre_entry(genre):
+    raw = str(genre or '').strip().lower()
+    if not raw:
+        return None, None
+    canonical = _GENRE_ALIASES.get(raw, raw)
+    if canonical in GENRE_WORKFLOW_MATRIX:
+        return canonical, GENRE_WORKFLOW_MATRIX[canonical]
+    if canonical in _EXTRA_GENRE_WORKFLOW_PROFILES:
+        return canonical, _EXTRA_GENRE_WORKFLOW_PROFILES[canonical]
+    return canonical, None
+
+
+def _is_mixed_media_genre(genre):
+    canonical, _ = _resolve_genre_entry(genre)
+    return canonical == 'mixed_media'
+
+
+def _guard_genre_and_workflow(genre, workflow_mode):
+    if _is_mixed_media_genre(genre):
+        return 'explainer_mv_trailer', (workflow_mode or 'hybrid_precision')
+    return genre, workflow_mode
 
 AIGC_WORKFLOW_MODES = {
     'motion_first': {
@@ -194,37 +259,50 @@ GENRE_WORKFLOW_MATRIX = {
         'name_zh': 'AI 漫剧 / 2D 动漫 / 3D 风格化连续剧',
         'workflow_mode': 'continuity_first',
         'style_profile': 'anime_mix',
-        'mode_mix': {'i2v_or_r2v': '70%', 'v2v_motion': '20%', 't2v': '10%'},
+        'mode_mix': {
+            'r2v_elements': '默认主轨（自然语言导演提示词 + 按画风分责的角色多视图/环境/道具静图）',
+            't2v': '无需锁固定角色或资产的氛围空镜与纯动效镜',
+            'i2v': '按需用于精确接戏、密字定版或单关键帧模型流',
+            'v2v_motion': '仅用户明确要求复刻运镜/物理轨迹时按需启用（白模先作内部预演，留意僵硬与表情衰减风险）',
+        },
         'recommended_video_models': ['kling', 'vidu', 'seedance', 'hailuo', 'happywan'],
         'recommended_image_models': ['midjourney', 'nano3', 'qwen_image'],
-        'keyframe_policy': '2D 动漫严防实拍光学词泄漏（用版面占比/层间视差）；3D 动漫禁写 photorealistic；角色三视图定妆后走 R2V+尾帧接力或 Kling 4.5 动漫精控。',
+        'keyframe_policy': '2D 动漫严防实拍光学词泄漏（用版面占比/层间视差）；3D 动漫禁写 photorealistic；表演优先走「导演提示词 + 按画风分责的角色多视图/环境/道具静图」，不默认强制尾帧；仅难描述的核心构图按需补单张独立原画（不保证锁定时间点）；白模先作内部空间规划，仅用户明确要求复刻轨迹时考虑视频参考并提示僵硬与表情损失风险。',
         'anti_stiffness_rules': [
-            '打斗/复杂位移优先用白模 V2V（openedit whitebox）或 Kling Motion Control 迁移真动态',
-            '正面透明立绘微动走本机 mesh-avatar 真 Live2D 骨骼，不用视频模型硬抽眨眼',
+            '表演优先写清「刺激→眼神先行与眉眼/口角变化→支撑发力→受力回弹与发衣滞后→情绪转折」，留足露脸近景，避免人物过小或道具遮脸',
+            '正面透明立绘微动走本机 mesh-avatar 真 Live2D 骨骼，不用视频模型硬抽眨眼；白模仅作内部预演，不默认喂入最终视频生成',
+            '选材红线：用户已否定的路线/源片及其转绘、衍生剪段一并排除出补镜候选（除非用户另行指定），未拍出的转场或动作如实标未达成',
         ],
         'post_rescue_tools': ['whitebox', 'mesh-avatar', 'matting', 'interpolate'],
         'shot_role_overrides': {
-            'dialogue_continuity': 'cast-bible 锁定画风/时代/非人解剖（如蟹螯禁写五指动词），同场串行尾帧接力。',
-            'complex_vfx': '用 openedit whitebox 先出动作白模，再 Stage-2 换皮生成。',
+            'dialogue_continuity': 'cast-bible 锁定画风/时代/非人解剖（如蟹螯禁写五指动词），默认角色多视图 + 环境静图配自然表演提示词，仅强锚定接戏时按需走尾帧接力。',
+            'complex_vfx': '先在导演提示词拆清触发接触、遮挡破裂与动作接续，难表达构图按需补单张原画（不保证锁时间点）；白模先作内部规划，仅用户明确要求复刻轨迹时启用视频参考并提示动作僵硬与表情损失风险。',
         },
     },
     'theatrical_anime': {
         'name_zh': '剧场版双极动漫（《空之境界》静谧文戏 × 《雾山五行》爆发打戏）',
         'workflow_mode': 'continuity_first',
         'style_profile': 'theatrical_anime',
-        'mode_mix': {'i2v_or_r2v': '65%', 'v2v_motion': '25%', 't2v': '10%'},
+        'mode_mix': {
+            'r2v_elements': '默认主轨（自然语言导演提示词驱动动作与运镜 + 按画风分责的角色多视图/环境/必要道具静图）',
+            't2v': '无需锁固定资产的氛围空镜与纯动效镜头',
+            'i2v': '按需用于精确接戏、关键定版或首尾帧主导模型流',
+            'v2v_motion': '仅用户明确要求精确复刻运镜/运动轨迹时启用（不作为默认武打路径，需提前提示僵硬与表情细节损失风险）',
+        },
         'recommended_video_models': ['kling', 'seedance', 'happywan', 'vidu', 'veo'],
         'recommended_image_models': ['midjourney', 'nano3', 'seedream'],
-        'keyframe_policy': '文戏锁单一强动机光 + 建筑几何框 + 2–3 色有限色谱（深暗部 Y<38 ≥42%）；武戏单视角高清出图再程序横拼，重招用 @视频 真实动作切片驱动，严禁自带 BGM。',
+        'keyframe_policy': '表演与表情优先：默认走「自然语言导演提示词 + 按画风分责的角色多视图/对应环境/必要道具静图」，文戏锁单一强动机光 + 建筑几何框 + 2–3 色有限色谱（深暗部 Y<38 ≥42%）；仅难表达构图按需补少量独立原画（不把静图当时间锁死关键帧）；不默认强制尾帧或绑定白模/动作视频，白模先作内部预演，仅明确要求复刻轨迹时考虑并提示僵硬风险；严禁自带 BGM。',
         'anti_stiffness_rules': [
             '同一部片分文戏轨（ASL 6–9s / DR ≥30dB）与武戏轨（ASL 1.2–2.2s / 25–35 刀/分 / CV ≥1.1），严禁全程平切',
             '重击统一走 OpenEdit 后期非破坏配方（speed_curve=hitstop + wushan_hitstop_impact + audio-master --impact-dip --sub-hit）',
             '近 85% 切点错位（J-cut -350~-425ms / L-cut +288~+425ms），文戏留足窒息停顿与坠静收束',
+            '高表演动画优先靠导演提示词与分画风静图资产放开动作与表情，不默认绑定白模或强制尾帧；单拍不硬塞高密动作、微表情、极端机位与跨界转场，必要时先做减法',
+            '选材红线：已被用户否定的路线/源片及其二维转绘与衍生剪段一并排除出补镜候选（除非用户另行明确指定），缺镜或漏转场如实标未达成',
         ],
         'post_rescue_tools': ['shader-fx', 'audio-master', 'motion-analyze', 'colab-sr'],
         'shot_role_overrides': {
-            'dialogue_continuity': '单一动机光源 + 门框/窗棂几何分割，优先 J/L-cut 声桥与 35mm 暗部压黑柔辉。',
-            'complex_vfx': '高难贴身打斗用真实动作视频切片驱动或白模 V2V，后期叠 3–5f Hitstop 与反相冲击帧。',
+            'dialogue_continuity': '单一动机光源 + 门框/窗棂几何分割，留足露眼露嘴近景与微表情时间，优先 J/L-cut 声桥与 35mm 暗部压黑柔辉。',
+            'complex_vfx': '动作与表情优先用自然语言导演提示词 + 分画风静态角色/环境/道具图驱动，难表达构图按需补单张原画，后期叠 3–5f Hitstop 与反相冲击帧；白模先作内部规划，仅用户明确要求复刻运镜/轨迹时再启用视频参考并提示动作僵硬与表情损失风险。',
         },
     },
     'ecommerce_ugc': {
@@ -1219,41 +1297,81 @@ _MJ_ART_DIRECTOR_GENRES = frozenset((
 ))
 
 
-def build_genre_action_card(genre):
+def _compact_edit_decisions(decisions, limit=4):
+    try:
+        import edit_decisions
+        return edit_decisions.compact(decisions, limit=limit)
+    except Exception:
+        return []
+
+
+def build_genre_action_card(
+    genre,
+    *,
+    brief=None,
+    stage='storyboard',
+    shot_role=None,
+    knowledge_review=None,
+    embed_compact_knowledge=False,
+):
     """Build a compact开工 action card surfacing hot rules, presets, blueprints, and must-read guides."""
-    g = str(genre or '').strip().lower()
-    if g not in GENRE_WORKFLOW_MATRIX:
+    g, entry = _resolve_genre_entry(genre)
+    if entry is None:
         return None
-    entry = GENRE_WORKFLOW_MATRIX[g]
     wf_mode = entry['workflow_mode']
     bp_ids = list(GENRE_TO_BLUEPRINTS.get(g, ()))
     is_theatrical = (g == 'theatrical_anime')
-    uses_mj_master = (g in _MJ_ART_DIRECTOR_GENRES)
-    must_read = (
-        ['reference/styles/anime-mix', 'reference/cinematography-lighting-filters']
-        if is_theatrical
+    is_mixed_media = (g == 'mixed_media')
+    uses_mj_master = (g in _MJ_ART_DIRECTOR_GENRES) or is_mixed_media
+    kr = knowledge_review if knowledge_review is not None else knowledge_router.route_knowledge(
+        genre=g, style_profile=entry['style_profile'], shot_role=shot_role,
+        brief=brief, stage=stage, include_per_shot=False,
+    )
+    active_topics = list(kr.get('active_topics') or [])
+    has_explicit_context = bool((brief and str(brief).strip()) or (knowledge_review is not None and not kr.get('insufficient_context')))
+    has_action_topic = ('action_kinetics' in active_topics) or ('wuxia_martial' in active_topics)
+    has_oner_intent = bool(brief and knowledge_router._CAMERA_ONER_CUE_RE.search(str(brief)) and ('一镜' in str(brief) or '单镜' in str(brief) or 'oner' in str(brief).lower() or 'one-take' in str(brief).lower()))
+
+    base_must_read = (
+        ['reference/mixed-media-direction', 'reference/aesthetic-thinking', 'reference/blender']
+        if is_mixed_media
         else (
-            ['reference/short-drama', 'reference/libtv-canvas-workflows']
-            if g in ('short_drama', 'ai_comic_drama')
-            else ['reference/aigc-production-workflows', 'reference/libtv-canvas-workflows']
+            ['reference/styles/anime-mix', 'reference/cinematography-lighting-filters']
+            if is_theatrical
+            else (
+                ['reference/short-drama', 'reference/libtv-canvas-workflows']
+                if g in ('short_drama', 'ai_comic_drama')
+                else ['reference/aigc-production-workflows', 'reference/libtv-canvas-workflows']
+            )
         )
     )
-    if uses_mj_master and 'reference/midjourney' not in must_read:
-        must_read.append('reference/midjourney')
+    if uses_mj_master and 'reference/midjourney' not in base_must_read:
+        base_must_read.append('reference/midjourney')
     if g in ('short_drama', 'ai_comic_drama', 'theatrical_anime', 'explainer_mv_trailer', 'corporate_promo'):
-        if 'reference/director-prompt-architecture' not in must_read:
-            must_read.append('reference/director-prompt-architecture')
-    rec_template = (
-        'action_physics_choreography'
-        if g == 'theatrical_anime'
-        else ('drama_script_supervisor' if g in ('short_drama', 'ai_comic_drama', 'explainer_mv_trailer', 'corporate_promo') else 'micro_insert_bridge')
-    )
+        if 'reference/director-prompt-architecture' not in base_must_read:
+            base_must_read.append('reference/director-prompt-architecture')
+    routed_primary = [item['guide'] for item in (kr.get('primary_guides') or []) if item.get('guide')]
+    must_read = list(dict.fromkeys(routed_primary + base_must_read))
+
+    if has_action_topic:
+        rec_template = 'action_physics_choreography'
+    elif has_explicit_context and is_theatrical:
+        rec_template = 'drama_script_supervisor'
+    elif g == 'theatrical_anime':
+        rec_template = 'action_physics_choreography'
+    elif g in ('short_drama', 'ai_comic_drama', 'explainer_mv_trailer', 'corporate_promo'):
+        rec_template = 'drama_script_supervisor'
+    else:
+        rec_template = 'micro_insert_bridge'
+
     prompt_blueprint = {
         'recommended_template': rec_template,
         'available_templates': list(PROMPT_BLUEPRINTS),
         'required_blocks': '空间基准 + 道具账本 + 参考图权限 + SPEAKER LOCK / 动作物理锁',
         'compile_command': f'openedit prompt-craft compile --model seedance-2.6 --prompt-template {rec_template}',
     }
+    if has_oner_intent:
+        prompt_blueprint['note'] = '当前含一镜到底意图，保持单镜连续运镜与动作因果，勿强套硬切（HARD CUT）模板。'
     blocking_breakout = '复杂室内/多机位/打戏先出俯视平面图 + 3×3 多角度拆单帧或 2–3 角度无人空景（cast_bible.environments[].angle_plates），彻底破除单机位三脚架站桩。'
     low_budget_iteration = '草稿短镜 + 微距补镜 + 局部重拍机制：先用 Draft/Fast 档试拍验走位与构图 → 过审主力段打包 20–30s 旗舰多镜 → 首条过关后用 canvas extract-voice 抽干声通过 --ref-audio 锁全片音色，用 canvas extract-frame 截尾帧补 3–5s 微距过场，仅做局部单镜外科重拍（预留 15–25% 机动额，禁整幕返工）。'
     premise_contrast_gate = '立意反差自检：开机前在 shots.json 写清 premise_contrast（核心反差/反转钩子/情绪错位），拒绝平铺直叙教科书流程。'
@@ -1269,9 +1387,12 @@ def build_genre_action_card(genre):
         'fashion_luxury': '产品 / 广告',
         'corporate_promo': '宣传片',
     }
+    libtv_recs = kr.get('libtv_recommendations') or {}
     libtv_dual_skill = {
-        'film_skill_query': film_skill_map.get(g, '分镜 / 导演'),
+        'film_skill_query': libtv_recs.get('primary_query') or film_skill_map.get(g, '分镜'),
+        'fallback_queries': list(libtv_recs.get('fallback_queries') or ()),
         'lighting_skill_query': '光影',
+        'execution_status': 'recommended_only',
         'mode': 'autoGenerate=false（0 积分纯文本，分两轮各选 1 模板 <=1250 字，与自研 6 维主稿双线融合并本地三步清洗）',
     }
     presets = {
@@ -1302,47 +1423,288 @@ def build_genre_action_card(genre):
         '阶段 1 资产与预算双门禁：人物/多角度空景/道具拼 assets_signoff_grid.jpg 交用户确认并报备预估费用后再批量生片',
         '视频提示词禁自带 BGM / 禁烧录字幕；断链槽位与辅助板漏声明会被生片前安检默认拦截',
     ])
+    profile_card = None
+    case_guidance = None
+    try:
+        import style_profiles
+        profile_card = style_profiles.profile_action_card(entry['style_profile'], include_knowledge=False)
+        case_guidance = style_profiles.get_genre_case_guidance(g)
+    except (ImportError, ValueError, KeyError, AttributeError):
+        profile_card = None
+        case_guidance = None
+    recommended_theme = profile_card.get('theme') if profile_card else None
+    caption_style = profile_card.get('caption_style') if profile_card else None
+    grading_preset = profile_card.get('grading_preset') if profile_card else None
+    art_direction = profile_card.get('art_direction') if profile_card else None
+    creative_mindset = profile_card.get('creative_mindset') if profile_card else None
+    preferred_recipes = list(profile_card.get('preferred_recipes') or []) if profile_card else []
+    catalog_queries = list((art_direction or {}).get('catalog_queries') or [])
+    if creative_mindset and creative_mindset.get('core_rule'):
+        rules.insert(0, creative_mindset['core_rule'])
+    if art_direction and art_direction.get('typography'):
+        rules.append(f"当代美术指导（主题 {recommended_theme}）：{art_direction['typography']}；{art_direction.get('avoid_cliches', '')}")
+    if catalog_queries:
+        rules.append(f"动效/排版破保守：优先检索 452 组件库（openedit hyperframes-catalog --query \"{catalog_queries[0]}\"）而非复用老圆角蓝黑盒")
     if g in ('short_drama', 'theatrical_anime', 'cinema_trailer'):
-        rules.append('现代高审美选角（去塑料≠显老胡茬/脏土）与打戏四铁律（2–3 角度空景全空间移动 / 1×极速禁莫名慢放 / 贴身手持第三名拳手运镜 / 后期 0.6–2.2s 高密短切）')
+        if has_action_topic or not (brief and str(brief).strip()):
+            rules.append('现代高审美选角（去塑料≠显老胡茬/脏土）；仅有打戏/追逐时启用打戏四铁律（2–3 角度空景全空间移动 / 1×极速禁莫名慢放 / 贴身手持第三名拳手运镜 / 后期 0.6–2.2s 高密短切）')
+        else:
+            rules.append('现代高审美选角（去塑料≠显老胡茬/脏土），文戏保持克制微表演与光影呼吸')
     rules.extend(entry.get('anti_stiffness_rules') or [])
-    return {
+    compact_decs = _compact_edit_decisions(kr.get('edit_decisions'))
+    embedded_kr = (
+        {
+            'stage': kr.get('stage'),
+            'review_status': kr.get('review_status'),
+            'active_topics': active_topics,
+            'primary_guides': kr.get('primary_guides') or [],
+            'edit_decisions': compact_decs,
+            'warnings': kr.get('warnings') or [],
+        }
+        if embed_compact_knowledge
+        else kr
+    )
+    card = {
         'genre': g,
         'name_zh': entry['name_zh'],
         'style_profile': entry['style_profile'],
+        'recommended_theme': recommended_theme,
+        'caption_style': caption_style,
+        'grading_preset': grading_preset,
+        'preferred_recipes': preferred_recipes,
+        'art_direction': art_direction,
+        'creative_mindset': creative_mindset,
+        'catalog_queries': catalog_queries,
         'workflow_mode': wf_mode,
         'blueprints': bp_ids,
         'presets': presets,
         'image_pipeline': image_pipeline,
         'libtv_dual_skill': libtv_dual_skill,
+        'libtv_recommendations': libtv_recs,
+        'knowledge_review': embedded_kr,
+        'edit_decisions': compact_decs,
         'prompt_blueprint': prompt_blueprint,
         'blocking_breakout': blocking_breakout,
         'low_budget_iteration': low_budget_iteration,
         'premise_contrast_gate': premise_contrast_gate,
-        'rules': rules[:13],
+        'rules': rules[:15],
         'must_read_guides': must_read,
         'next_command': f'openedit prompt-craft lint --shots shots.json --genre {g}',
         'audit_command': 'openedit audit --plan edit-plan.json --export out.mp4 --out audit --contact-sheet --visual-qc --motion-review',
     }
+    if case_guidance is not None:
+        card['case_guidance'] = case_guidance
+    return card
 
 
-def recommend_workflow(genre, shot_role=None):
-    """Recommend AIGC workflow mode, generation mix, models, and anti-stiffness guardrails for a genre."""
-    g = str(genre or '').strip().lower()
-    if g not in GENRE_WORKFLOW_MATRIX:
-        raise ValueError(f'Unknown genre {genre!r}; choose from {", ".join(sorted(GENRE_WORKFLOW_MATRIX))}')
-    entry = GENRE_WORKFLOW_MATRIX[g]
-    wf_mode = entry['workflow_mode']
-    wf_info = AIGC_WORKFLOW_MODES[wf_mode]
-    role_advice = None
+def _safe_director_brief(
+    text,
+    *,
+    model=None,
+    submodel=None,
+    medium=None,
+    genre=None,
+    duration=None,
+    refs=None,
+    is_video=None,
+    has_initial_frame=False,
+    has_end_frame=False,
+    topics=None,
+    knowledge_review=None,
+    include_corpus=True,
+    include_feedback=True,
+):
+    """Lazily call prompt_direction.director_brief; only degrade on missing module, never hide programming bugs."""
+    try:
+        import prompt_direction
+    except ImportError as exc:
+        return {
+            'status': 'degraded',
+            'error': f'ImportError: {exc}',
+            'human_review_required': True,
+        }
+    return prompt_direction.director_brief(
+        str(text or ''),
+        model=model,
+        submodel=submodel,
+        medium=medium,
+        genre=genre,
+        duration=duration,
+        refs=refs,
+        is_video=is_video,
+        has_initial_frame=has_initial_frame,
+        has_end_frame=has_end_frame,
+        topics=topics,
+        knowledge_review=knowledge_review,
+        include_corpus=include_corpus,
+        include_feedback=include_feedback,
+    )
+
+
+def _build_storyboard_director_brief(
+    shots_list,
+    *,
+    knowledge_review,
+    default_model=None,
+    default_submodel=None,
+    default_medium=None,
+    default_genre=None,
+    default_is_video=None,
+):
+    """Build per-shot director briefs sharing a single knowledge_review (never re-runs route_knowledge)."""
+    shot_dicts = [s for s in (shots_list or []) if isinstance(s, dict)]
+    if not shot_dicts:
+        return _safe_director_brief(
+            '',
+            model=default_model,
+            submodel=default_submodel,
+            medium=default_medium,
+            genre=default_genre,
+            is_video=default_is_video,
+            topics=(knowledge_review or {}).get('required_topics') or (knowledge_review or {}).get('active_topics'),
+            knowledge_review=knowledge_review,
+            include_corpus=True,
+            include_feedback=True,
+        )
+
+    shot_topic_map = {}
+    for sr in ((knowledge_review or {}).get('shot_reviews') or []):
+        if isinstance(sr, dict) and sr.get('id'):
+            shot_topic_map[str(sr['id'])] = sr.get('required_topics') or sr.get('topics') or []
+
+    per_shot_entries = []
+    for idx, s in enumerate(shot_dicts):
+        sid = str(s.get('id') or f'shot[{idx}]')
+        sp = str(s.get('prompt') or '').strip()
+        s_topics = shot_topic_map.get(sid) or (knowledge_review or {}).get('required_topics') or (knowledge_review or {}).get('active_topics')
+        s_is_vid = s.get('is_video') if s.get('is_video') is not None else default_is_video
+        sd = _safe_director_brief(
+            sp,
+            model=s.get('model') or default_model,
+            submodel=s.get('submodel') or default_submodel,
+            medium=s.get('medium') or default_medium,
+            genre=s.get('genre') or default_genre,
+            duration=s.get('duration'),
+            refs=s.get('refs'),
+            is_video=s_is_vid,
+            has_initial_frame=bool(s.get('has_initial_frame') or s.get('initial_frame') or s.get('start_frame_from')),
+            has_end_frame=bool(s.get('has_end_frame') or s.get('end_frame') or s.get('end_frame_from')),
+            topics=s_topics,
+            knowledge_review=knowledge_review,
+            include_corpus=True,
+            include_feedback=True,
+        )
+        per_shot_entries.append((sid, sd))
+
+    if len(per_shot_entries) == 1:
+        return per_shot_entries[0][1]
+
+    return {
+        'mode': 'multi_shot',
+        'shot_count': len(per_shot_entries),
+        'human_review_required': True,
+        'knowledge_coverage': (knowledge_review or {}).get('coverage'),
+        'per_shot': [{'id': sid, **sd} for sid, sd in per_shot_entries],
+    }
+
+
+def recommend_workflow(
+    genre=None,
+    shot_role=None,
+    *,
+    brief=None,
+    stage='storyboard',
+    model=None,
+    submodel=None,
+    medium=None,
+    duration=None,
+    refs=None,
+    is_video=None,
+    has_initial_frame=False,
+    has_end_frame=False,
+    project_dir=None,
+):
+    """Recommend AIGC workflow mode, T2V/R2V/I2V mix, models, and automatic knowledge routing by genre or brief."""
+    has_genre = genre is not None and bool(str(genre).strip())
+    has_brief = brief is not None and bool(str(brief).strip())
+    if not has_genre and not has_brief:
+        raise ValueError('Provide --genre or --brief to route workflow and knowledge')
     role_norm = None
     if shot_role is not None and str(shot_role).strip():
         role_norm = str(shot_role).strip().lower()
         if role_norm not in SHOT_ROLES:
             raise ValueError(f'Unknown shot_role {shot_role!r}; choose from {", ".join(SHOT_ROLES)}')
+    resolved_project_dir = project_dir if project_dir is not None else Path.cwd()
+    if not has_genre:
+        kr = knowledge_router.route_knowledge(
+            shot_role=role_norm, medium=medium, brief=brief, stage=stage, duration=duration, refs=refs,
+            include_per_shot=False, project_dir=resolved_project_dir,
+        )
+        director = _safe_director_brief(
+            brief or '',
+            model=model,
+            submodel=submodel,
+            medium=medium,
+            genre=None,
+            duration=duration,
+            refs=refs,
+            is_video=is_video,
+            has_initial_frame=has_initial_frame,
+            has_end_frame=has_end_frame,
+            topics=kr.get('required_topics') or kr.get('active_topics'),
+            knowledge_review=kr,
+        )
+        return {
+            'status': 'passed',
+            'genre': None,
+            'genre_status': 'undetermined',
+            'workflow_mode': None,
+            'shot_role': role_norm,
+            'stage': kr['stage'],
+            'edit_decisions': _compact_edit_decisions(kr.get('edit_decisions')),
+            'knowledge_review': kr,
+            'director_brief': director,
+            'libtv_recommendations': kr['libtv_recommendations'],
+            'next_command': 'openedit prompt-craft lint --shots shots.json',
+        }
+    g, entry = _resolve_genre_entry(genre)
+    if entry is None:
+        valid = sorted(set(GENRE_WORKFLOW_MATRIX) | set(_EXTRA_GENRE_WORKFLOW_PROFILES))
+        raise ValueError(f'Unknown genre {genre!r}; choose from {", ".join(valid)}')
+    wf_mode = entry['workflow_mode']
+    wf_info = dict(AIGC_WORKFLOW_MODES[wf_mode])
+    if g in ('ai_comic_drama', 'theatrical_anime'):
+        wf_info.update({
+            'title_zh': '表演优先连续叙事流（导演提示词 + 分画风静图资产，按需原画/尾帧）',
+            'summary': '动画与漫剧优先以自然语言导演提示词放开动作、表情与运镜，配合按画风分责的角色多视图、对应环境与必要道具静图；仅在强锚定接戏或难描述核心构图时按需追加原画/首尾帧，不默认绑定白模视频或强制同场尾帧。',
+            'keyframe_policy': entry['keyframe_policy'],
+            'same_scene_tail_chain': False,
+        })
+    role_advice = None
+    if role_norm is not None:
         role_advice = entry.get('shot_role_overrides', {}).get(
             role_norm,
             f'Follow {wf_mode} default policy: {wf_info["keyframe_policy"]}',
         )
+    kr = knowledge_router.route_knowledge(
+        genre=g, style_profile=entry['style_profile'], shot_role=role_norm, medium=medium,
+        brief=brief, stage=stage, duration=duration, refs=refs, include_per_shot=False,
+        project_dir=resolved_project_dir,
+    )
+    director = _safe_director_brief(
+        brief or entry['name_zh'],
+        model=model,
+        submodel=submodel,
+        medium=medium,
+        genre=g,
+        duration=duration,
+        refs=refs,
+        is_video=is_video,
+        has_initial_frame=has_initial_frame,
+        has_end_frame=has_end_frame,
+        topics=kr.get('required_topics') or kr.get('active_topics'),
+        knowledge_review=kr,
+    )
     return {
         'status': 'passed',
         'genre': g,
@@ -1356,6 +1718,7 @@ def recommend_workflow(genre, shot_role=None):
         'recommended_video_models': entry['recommended_video_models'],
         'recommended_image_models': entry['recommended_image_models'],
         'keyframe_policy': entry['keyframe_policy'],
+        'director_brief': director,
         'asset_pack_checklist': {
             'character_views': '按模型分流：① Seedance 2.5/2.6、HappyWan、MAGI-2（mixed2video）支持直喂角色多视图设定板（优选「上部高清正脸 + 下部无头/弱脸全身正背」程序化无损横拼），正文必写「仅取外貌与服装，不继承分栏边框/浅灰底/棚拍平光」；② Veo/Flow Omni/Kling O3·4.5/I2V 须拆分为独立单视角（ref_<name>_front/3q/back.png）。',
             'environment_plates': '为每个核心场景准备纯净无人环境空景图（env_<scene>.png）；多机位/室内戏/打戏先出俯视平面图（top_down_plan）+ 3×3 九宫格拆单帧或 2–3 角度无人空景（cast_bible.environments[].angle_plates），彻底破除单机位站桩。',
@@ -1370,7 +1733,13 @@ def recommend_workflow(genre, shot_role=None):
             for bp_id in GENRE_TO_BLUEPRINTS.get(g, ())
             if bp_id in CANVAS_WORKFLOW_BLUEPRINTS
         ],
-        'action_card': build_genre_action_card(g),
+        'action_card': build_genre_action_card(
+            g, brief=brief, stage=stage, shot_role=role_norm, knowledge_review=kr,
+            embed_compact_knowledge=False,
+        ),
+        'edit_decisions': _compact_edit_decisions(kr.get('edit_decisions')),
+        'knowledge_review': kr,
+        'libtv_recommendations': kr['libtv_recommendations'],
         'shot_role': role_norm,
         'shot_role_advice': role_advice,
     }
@@ -1450,6 +1819,196 @@ def _compose_camera_clause(spec, *, lang, medium, model):
     return (', '.join(p for p in parts if p) if lang == 'en' else '，'.join(p for p in parts if p))
 
 
+def _compose_mixed_media_clause(spec, *, lang):
+    """Translate optional mixed-media direction fields into natural visual acting/framing cues without leaking internal keys or tool names."""
+    prep = str(spec.get('prep_action') or '').strip()
+    anchor = str(spec.get('interaction_anchor') or '').strip()
+    zone = str(spec.get('contact_zone') or '').strip()
+    feedback = str(spec.get('physical_feedback') or '').strip()
+    motion_in = str(spec.get('motion_in') or '').strip()
+    motion_out = str(spec.get('motion_out') or '').strip()
+    margin = str(spec.get('clean_margin') or '').strip()
+    bridge = str(spec.get('transition_bridge') or '').strip()
+
+    if anchor and zone and zone.lower() not in anchor.lower() and anchor.lower() not in zone.lower():
+        contact_desc = f'{anchor} ({zone})' if lang == 'en' else f'{anchor}的{zone}'
+    else:
+        contact_desc = anchor or zone
+
+    parts = []
+    if lang == 'en':
+        if prep:
+            parts.append(f'starting with {prep}')
+        if motion_in:
+            parts.append(f'entering from {motion_in}')
+        if contact_desc:
+            parts.append(f'aligning cleanly at {contact_desc}')
+        if feedback:
+            parts.append(f'showing {feedback}')
+        if motion_out:
+            parts.append(f'exiting toward {motion_out}')
+        if bridge:
+            parts.append(f'carrying momentum smoothly into {bridge}')
+        if margin:
+            parts.append(f'keeping {margin} uncluttered with open negative space')
+        return ', '.join(parts)
+
+    if prep:
+        parts.append(f'先做{prep}起势')
+    if motion_in:
+        parts.append(f'从{motion_in}方向入画')
+    if contact_desc:
+        parts.append(f'在{contact_desc}精准对位接触')
+    if feedback:
+        parts.append(f'随之呈现{feedback}')
+    if motion_out:
+        parts.append(f'向{motion_out}方向出画')
+    if bridge:
+        parts.append(f'动势顺延为{bridge}')
+    if margin:
+        parts.append(f'画面{margin}保持干净简洁留白')
+    return '，'.join(parts)
+
+
+def _has_mixed_media_fields(shot):
+    if not isinstance(shot, dict):
+        return False
+    for key in MIXED_MEDIA_SHOT_FIELDS:
+        val = shot.get(key)
+        if key == 'intentional_motif_repeat':
+            if bool(val):
+                return True
+        elif val is not None and str(val).strip():
+            return True
+    return False
+
+
+def _lint_mixed_media_shot(shot):
+    """Validate optional mixed-media post-interaction readiness on a single shot."""
+    if not isinstance(shot, dict) or not _has_mixed_media_fields(shot):
+        return []
+    warnings = []
+    anchor = str(shot.get('interaction_anchor') or '').strip()
+    zone = str(shot.get('contact_zone') or '').strip()
+    prep = str(shot.get('prep_action') or '').strip()
+    feedback = str(shot.get('physical_feedback') or '').strip()
+    motion_in = str(shot.get('motion_in') or '').strip()
+    motion_out = str(shot.get('motion_out') or '').strip()
+    bridge = str(shot.get('transition_bridge') or '').strip()
+
+    if anchor or zone:
+        if not feedback:
+            warnings.append(
+                'Mixed-media interaction warning: interaction_anchor/contact_zone is set without physical_feedback '
+                '(specify weight shift, recoil, gaze lock, or hair/fabric reaction to avoid floating composite look).'
+            )
+        if not prep:
+            warnings.append(
+                'Mixed-media anticipation warning: interaction_anchor/contact_zone is set without prep_action '
+                '(add an anticipation beat before contact or trigger).'
+            )
+    elif feedback:
+        warnings.append(
+            'Mixed-media anchor warning: physical_feedback is set without interaction_anchor/contact_zone '
+            '(specify the relative hand/foot/gaze contact zone).'
+        )
+
+    if bridge and not (motion_in or motion_out):
+        warnings.append(
+            'Mixed-media bridge warning: transition_bridge is set without motion_in/motion_out screen flow direction.'
+        )
+    return warnings
+
+
+def lint_mixed_media_storyboard(shots, *, genre=None, workflow_mode=None):
+    """Audit mixed-media interaction readiness and adjacent-shot diversity repetition when mixed-media metadata or genre is active."""
+    shot_list = [s for s in (shots or []) if isinstance(s, dict)]
+    explicit_mm_genre = _is_mixed_media_genre(genre)
+    has_any_mm = explicit_mm_genre or any(_has_mixed_media_fields(s) for s in shot_list)
+    if not has_any_mm:
+        return {
+            'active': False,
+            'checked_shots': 0,
+            'warnings': [],
+            'diversity_repeats': [],
+            'exempted_repeats': [],
+        }
+
+    warnings = []
+    diversity_repeats = []
+    exempted_repeats = []
+    checked_shots = 0
+    interactive_sids = []
+    has_interactive_consequence = False
+
+    for idx, shot in enumerate(shot_list):
+        sid = str(shot.get('id') or f'shot[{idx}]')
+        shot_mm = _has_mixed_media_fields(shot)
+        if shot_mm:
+            checked_shots += 1
+            for w in _lint_mixed_media_shot(shot):
+                warnings.append(f'{sid}: {w}')
+        elif explicit_mm_genre and str(shot.get('shot_role') or '').strip().lower() == 'complex_vfx':
+            checked_shots += 1
+            warnings.append(
+                f'{sid}: Mixed-media preparation warning: complex_vfx shot in mixed_media genre lacks '
+                'interaction_anchor/contact_zone or clean_margin metadata.'
+            )
+
+        has_anchor = bool(
+            str(shot.get('interaction_anchor') or '').strip()
+            or str(shot.get('contact_zone') or '').strip()
+        )
+        if explicit_mm_genre and has_anchor:
+            interactive_sids.append(sid)
+            if any(str(shot.get(k) or '').strip() for k in _MIXED_MEDIA_CONSEQUENCE_FIELDS):
+                has_interactive_consequence = True
+
+        if idx > 0:
+            prev = shot_list[idx - 1]
+            prev_sid = str(prev.get('id') or f'shot[{idx - 1}]')
+            exempt = bool(shot.get('intentional_motif_repeat'))
+            for axis in _MIXED_MEDIA_DIVERSITY_FIELDS:
+                prev_raw = str(prev.get(axis) or '').strip()
+                curr_raw = str(shot.get(axis) or '').strip()
+                if prev_raw and curr_raw and prev_raw.lower() == curr_raw.lower():
+                    rec = {
+                        'prev_shot': prev_sid,
+                        'shot': sid,
+                        'field': axis,
+                        'value': curr_raw,
+                        'exempted': exempt,
+                    }
+                    if exempt:
+                        exempted_repeats.append(rec)
+                    else:
+                        diversity_repeats.append(rec)
+                        warnings.append(
+                            f'{sid}: Mixed-media diversity warning: adjacent shots {prev_sid} -> {sid} repeat '
+                            f'{axis}="{curr_raw}". Vary the visual form or set intentional_motif_repeat=true if intentional.'
+                        )
+
+    if explicit_mm_genre and interactive_sids and not has_interactive_consequence:
+        sample_ids = ', '.join(interactive_sids[:4])
+        if len(interactive_sids) > 4:
+            sample_ids += f' (+{len(interactive_sids) - 4})'
+        warnings.append(
+            f'Mixed-media consequence warning: interactive shot(s) [{sample_ids}] declare '
+            'interaction_anchor/contact_zone without consequence metadata '
+            '(beat_change/state_after/delete_loss/dramatic_event/narrative_beat). '
+            'Pick at least one key interaction to state the visible change or next action lost '
+            'if the prop is removed (pure decorative accents can be omitted).'
+        )
+
+    return {
+        'active': True,
+        'checked_shots': checked_shots,
+        'warnings': list(dict.fromkeys(warnings)),
+        'diversity_repeats': diversity_repeats,
+        'exempted_repeats': exempted_repeats,
+    }
+
+
 def _compose_style_clause(spec, *, lang, medium):
     items = []
     if medium == '3d_animation' and not spec.get('film_stock'):
@@ -1496,6 +2055,9 @@ def render_director_prompt_modules(spec, camera_clause, style_clause, *, lang, m
     refs_list = [str(r).strip() for r in (spec.get('refs') or []) if str(r).strip()]
     subject = str(spec.get('subject') or '').strip()
     action = str(spec.get('action') or '').strip()
+    mm_clause = _compose_mixed_media_clause(spec, lang=lang)
+    if mm_clause:
+        action = (f'{action}, {mm_clause}' if lang == 'en' else f'{action}，{mm_clause}') if action else mm_clause
     env = str(spec.get('environment') or '').strip()
     dialogue = str(spec.get('dialogue') or '').strip()
     sfx = str(spec.get('sfx') or '').strip()
@@ -1785,6 +2347,9 @@ def _format_for_model(spec, camera_clause, style_clause, *, lang, medium):
     model = spec['model']
     subject = str(spec.get('subject') or '').strip()
     action = str(spec.get('action') or '').strip()
+    mm_clause = _compose_mixed_media_clause(spec, lang=lang)
+    if mm_clause:
+        action = (f'{action}, {mm_clause}' if lang == 'en' else f'{action}，{mm_clause}') if action else mm_clause
     env = str(spec.get('environment') or '').strip()
     dialogue = str(spec.get('dialogue') or '').strip()
     sfx = str(spec.get('sfx') or '').strip()
@@ -2325,8 +2890,17 @@ def _normalize_shot_spec(raw):
     else:
         prompt_template = None
 
+    mm_norm = {}
+    for key in MIXED_MEDIA_SHOT_FIELDS:
+        if key == 'intentional_motif_repeat':
+            if key in raw:
+                mm_norm[key] = bool(raw.get(key))
+        elif raw.get(key) is not None and str(raw.get(key)).strip():
+            mm_norm[key] = str(raw.get(key)).strip()
+
     return {
         **raw,
+        **mm_norm,
         'model': model,
         'submodel': submodel,
         'medium': medium,
@@ -2345,7 +2919,7 @@ def _normalize_shot_spec(raw):
     }
 
 
-def compile_shot_prompt(spec):
+def compile_shot_prompt(spec, *, _batch=False):
     """Compile a structured cinematic shot dictionary into a model-native AI prompt and run hygiene lint."""
     norm = _normalize_shot_spec(spec)
     model = norm['model']
@@ -2380,6 +2954,43 @@ def compile_shot_prompt(spec):
         ref_strategy=norm.get('reference_strategy'),
         back_to_front_reveal=norm.get('back_to_front_reveal'),
     )
+    mm_shot_warnings = _lint_mixed_media_shot(norm)
+    if mm_shot_warnings:
+        warnings = list(dict.fromkeys(list(warnings) + mm_shot_warnings))
+    raw_model_spec = spec.get('model') if isinstance(spec, dict) else None
+    opt_analysis = prompt_optimizer.analyze_prompt(
+        prompt_text,
+        model=raw_model_spec or model,
+        submodel=norm.get('submodel'),
+        medium=medium,
+        genre=spec.get('genre') if isinstance(spec, dict) else None,
+        duration=norm.get('duration'),
+        aspect=norm.get('aspect'),
+        is_video=is_video,
+        refs=norm.get('refs'),
+        has_initial_frame=bool(norm.get('has_initial_frame') or norm.get('start_frame_from') or norm.get('initial_frame')),
+        has_end_frame=bool(norm.get('has_end_frame') or norm.get('end_frame') or norm.get('end_frame_from')),
+    )
+    opt_summary = prompt_optimizer.summarize_optimization_for_embed(opt_analysis)
+    if opt_analysis.get('warnings'):
+        warnings = list(dict.fromkeys(list(warnings) + list(opt_analysis['warnings'])))
+    kr = None
+    if not _batch:
+        raw_non_dlg, _ = knowledge_router._extract_shot_texts(spec if isinstance(spec, dict) else {})
+        raw_shot_eval = knowledge_router._extract_shot_text(spec if isinstance(spec, dict) else {})
+        kr = knowledge_router.route_knowledge(
+            genre=spec.get('genre') if isinstance(spec, dict) else None,
+            shot_role=spec.get('shot_role') if isinstance(spec, dict) else None,
+            medium=medium,
+            prompt=raw_shot_eval or prompt_text,
+            decision_prompt=raw_non_dlg,
+            duration=norm.get('duration'),
+            refs=norm.get('refs'),
+            stage='prompt',
+            include_per_shot=False,
+        )
+        if kr.get('warnings'):
+            warnings = list(dict.fromkeys(list(warnings) + list(kr['warnings'])))
     errors = []
 
     out = {
@@ -2404,12 +3015,43 @@ def compile_shot_prompt(spec):
         'warnings': warnings,
         'errors': errors,
     }
+    if kr is not None:
+        out['knowledge_review'] = kr
+        out['director_brief'] = _safe_director_brief(
+            prompt_text,
+            model=raw_model_spec or model,
+            submodel=norm.get('submodel'),
+            medium=medium,
+            genre=spec.get('genre') if isinstance(spec, dict) else None,
+            duration=norm.get('duration'),
+            refs=norm.get('refs'),
+            is_video=is_video,
+            has_initial_frame=bool(norm.get('has_initial_frame') or norm.get('start_frame_from') or norm.get('initial_frame')),
+            has_end_frame=bool(norm.get('has_end_frame') or norm.get('end_frame') or norm.get('end_frame_from')),
+            topics=kr.get('required_topics') or kr.get('active_topics'),
+            knowledge_review=kr,
+            include_corpus=True,
+            include_feedback=True,
+        )
+    out['prompt_optimization'] = opt_summary
+    if _has_mixed_media_fields(norm):
+        out['mixed_media_spec'] = {k: norm[k] for k in MIXED_MEDIA_SHOT_FIELDS if k in norm}
     if is_video:
         out['richness'] = prompt_guard.score_video_prompt_richness(prompt_text, medium=medium)
     return out
 
 
-def compile_storyboard(shots, cast_bible=None, defaults=None, *, workflow_mode=None, genre=None, quick=False, board_meta=None):
+def compile_storyboard(
+    shots,
+    cast_bible=None,
+    defaults=None,
+    *,
+    workflow_mode=None,
+    genre=None,
+    quick=False,
+    board_meta=None,
+    project_dir=None,
+):
     """Compile a storyboard shot list and run workflow-aware cast-bible + blocking + prompt validation."""
     if not isinstance(shots, list):
         raise ValueError('shots must be a list of shot objects')
@@ -2418,12 +3060,14 @@ def compile_storyboard(shots, cast_bible=None, defaults=None, *, workflow_mode=N
     board_shots = []
     all_warnings = []
 
+    raw_merged_shots = []
     for idx, raw in enumerate(shots):
         if not isinstance(raw, dict):
             raise ValueError(f'shot[{idx}] must be an object')
         merged = {**base, **raw}
         sid = str(merged.get('id') or f'shot[{idx}]')
-        compiled = compile_shot_prompt(merged)
+        raw_merged_shots.append({**merged, 'id': sid})
+        compiled = compile_shot_prompt(merged, _batch=True)
         compiled_shots.append({'id': sid, **compiled})
         board_shots.append({
             **merged,
@@ -2433,38 +3077,77 @@ def compile_storyboard(shots, cast_bible=None, defaults=None, *, workflow_mode=N
         for w in compiled['warnings']:
             all_warnings.append(f'{sid}: {w}')
 
+    guard_genre, guard_wf = _guard_genre_and_workflow(genre, workflow_mode)
     board_res = prompt_guard.validate_cast_and_blocking(
         cast_bible or {},
         board_shots,
         valid_camera_moves=CINEMATIC_CAMERA_MOVES,
-        workflow_mode=workflow_mode,
-        genre=genre,
+        workflow_mode=guard_wf,
+        genre=guard_genre,
         strict_richness=not quick,
         viral_discipline=not quick,
     )
     triad_res = None
     if not quick:
         triad_res = prompt_guard.audit_triad_storyboard(
-            board_shots, genre=genre, workflow_mode=board_res.get('workflow_mode') or workflow_mode,
+            board_shots, genre=guard_genre, workflow_mode=board_res.get('workflow_mode') or guard_wf,
             board_meta=board_meta,
         )
+    mm_res = lint_mixed_media_storyboard(
+        board_shots, genre=genre, workflow_mode=board_res.get('workflow_mode') or guard_wf,
+    )
+    kr = knowledge_router.route_knowledge(
+        genre=genre,
+        medium=base.get('medium'),
+        shots=raw_merged_shots,
+        stage='storyboard',
+        project_dir=project_dir,
+    )
     merged_warnings = list(dict.fromkeys(
         all_warnings
         + list(board_res['warnings'])
         + (list(triad_res['warnings']) if triad_res is not None else [])
+        + list(mm_res['warnings'])
+        + list(kr.get('warnings') or [])
     ))
+    board_director = _build_storyboard_director_brief(
+        board_shots,
+        knowledge_review=kr,
+        default_model=base.get('model'),
+        default_submodel=base.get('submodel'),
+        default_medium=base.get('medium'),
+        default_genre=genre,
+        default_is_video=None,
+    )
+    if isinstance(board_director, dict) and board_director.get('mode') == 'multi_shot':
+        by_sid = {item['id']: item for item in (board_director.get('per_shot') or []) if isinstance(item, dict)}
+        for c_item in compiled_shots:
+            if c_item['id'] in by_sid:
+                c_item['director_brief'] = by_sid[c_item['id']]
+    elif len(compiled_shots) == 1:
+        compiled_shots[0]['director_brief'] = board_director
     out = {
         'status': board_res['status'],
         'workflow_mode': board_res.get('workflow_mode'),
         'shots': compiled_shots,
         'cast_blocking': board_res,
+        'knowledge_review': kr,
+        'director_brief': board_director,
+        'prompt_optimization': {
+            'per_shot': [
+                {'id': item['id'], **(item.get('prompt_optimization') or {})}
+                for item in compiled_shots
+            ],
+        },
         'errors': list(board_res['errors']),
         'warnings': merged_warnings,
     }
     if triad_res is not None:
         out['triad_audit'] = triad_res
+    if mm_res['active']:
+        out['mixed_media_audit'] = mm_res
     if genre:
-        card = build_genre_action_card(genre)
+        card = build_genre_action_card(genre, knowledge_review=kr, embed_compact_knowledge=True)
         if card is not None:
             out['action_card'] = card
     return out
@@ -2494,7 +3177,22 @@ def cmd_list(args):
 
 
 def cmd_route(args):
-    return recommend_workflow(args.genre, shot_role=getattr(args, 'shot_role', None))
+    is_vid_flag = True if getattr(args, 'is_video', False) else None
+    return recommend_workflow(
+        getattr(args, 'genre', None),
+        shot_role=getattr(args, 'shot_role', None),
+        brief=getattr(args, 'brief', None),
+        stage=getattr(args, 'stage', None) or 'storyboard',
+        model=getattr(args, 'model', None),
+        submodel=getattr(args, 'submodel', None),
+        medium=getattr(args, 'medium', None),
+        duration=getattr(args, 'duration', None),
+        refs=list(getattr(args, 'ref', None) or []) or None,
+        is_video=is_vid_flag,
+        has_initial_frame=bool(getattr(args, 'has_initial_frame', False)),
+        has_end_frame=bool(getattr(args, 'has_end_frame', False)),
+        project_dir=getattr(args, 'project_dir', None),
+    )
 
 
 def cmd_compile(args):
@@ -2506,9 +3204,14 @@ def cmd_compile(args):
                   'spatial_map', 'prop_ledger', 'speaker_lock', 'reference_authority', 'combat_physics',
                   'dialogue', 'sfx', 'ambient', 'duration', 'aspect',
                   'camera_side', 'flow_direction', 'style_notes', 'edit_instruction',
-                  'on_screen_text', 'character_orientation')
+                  'on_screen_text', 'character_orientation',
+                  'prep_action', 'interaction_anchor', 'contact_zone', 'physical_feedback',
+                  'motion_in', 'motion_out', 'clean_margin', 'transition_bridge',
+                  'collage_form', 'composition_mode', 'camera_motion_family')
         if getattr(args, k, None) is not None
     }
+    if getattr(args, 'intentional_motif_repeat', False):
+        defaults['intentional_motif_repeat'] = True
     if getattr(args, 'back_to_front_reveal', False):
         defaults['back_to_front_reveal'] = True
     if getattr(args, 'has_initial_frame', False):
@@ -2528,8 +3231,11 @@ def cmd_compile(args):
             shots_list, cast_bible=bible, defaults=defaults,
             workflow_mode=wf_mode, genre=genre, quick=bool(getattr(args, 'quick', False)),
             board_meta=payload if isinstance(payload, dict) else None,
+            project_dir=Path(args.shots).resolve().parent,
         )
     else:
+        if getattr(args, 'genre', None):
+            defaults['genre'] = args.genre
         result = compile_shot_prompt(defaults)
 
     if getattr(args, 'out', None):
@@ -2538,11 +3244,22 @@ def cmd_compile(args):
     return result
 
 
-def scaffold_paper_edit(shots, *, genre=None, workflow_mode=None, title=None, viral_gate=False, board_meta=None):
+def scaffold_paper_edit(
+    shots,
+    *,
+    genre=None,
+    workflow_mode=None,
+    title=None,
+    viral_gate=False,
+    board_meta=None,
+    knowledge_review=None,
+    project_dir=None,
+):
     """Build an openedit.paper_edit.v1 pre-shoot timeline skeleton with handles, triad audit, and low-budget iteration protocol."""
     shot_list = [s for s in (shots or []) if isinstance(s, dict)]
+    guard_genre, guard_wf = _guard_genre_and_workflow(genre, workflow_mode)
     triad = prompt_guard.audit_triad_storyboard(
-        shot_list, genre=genre, workflow_mode=workflow_mode, viral_gate=viral_gate, board_meta=board_meta,
+        shot_list, genre=guard_genre, workflow_mode=guard_wf, viral_gate=viral_gate, board_meta=board_meta,
     )
     timeline_beats = []
     recommended_micro_inserts = []
@@ -2592,6 +3309,19 @@ def scaffold_paper_edit(shots, *, genre=None, workflow_mode=None, title=None, vi
             'exit_residue_sec': s.get('exit_residue_sec', 0.5),
         })
     micro_insert_slots = [b['id'] for b in timeline_beats if b['production_tier'] == 'micro_insert_3_5s']
+    if (
+        isinstance(knowledge_review, dict)
+        and len(knowledge_review.get('shot_reviews') or []) == len(shot_list)
+    ):
+        kr = knowledge_review
+    else:
+        kr = knowledge_router.route_knowledge(
+            genre=genre, shots=shot_list, stage='storyboard', project_dir=project_dir,
+        )
+    shot_reviews = kr.get('shot_reviews') or []
+    for idx, beat in enumerate(timeline_beats):
+        sr_decs = shot_reviews[idx].get('edit_decisions') if idx < len(shot_reviews) else []
+        beat['edit_decisions'] = _compact_edit_decisions(sr_decs, limit=2)
     return {
         'schema': 'openedit.paper_edit.v1',
         'title': title or '',
@@ -2612,6 +3342,7 @@ def scaffold_paper_edit(shots, *, genre=None, workflow_mode=None, title=None, vi
         },
         'timeline_beats': timeline_beats,
         'triad_audit': triad,
+        'knowledge_review': kr,
     }
 
 
@@ -2652,6 +3383,7 @@ def cmd_lint(args):
     board_res = None
     narr_res = None
     triad_res = None
+    mm_res = None
     shots_list = []
     wf_mode = getattr(args, 'workflow_mode', None)
     genre = getattr(args, 'genre', None)
@@ -2660,29 +3392,111 @@ def cmd_lint(args):
     if getattr(args, 'cast_bible', None) or getattr(args, 'shots', None):
         bible = editor.read_json(args.cast_bible) if getattr(args, 'cast_bible', None) else {}
         shots_payload = editor.read_json(args.shots) if getattr(args, 'shots', None) else []
-        shots_list = shots_payload.get('shots', shots_payload) if isinstance(shots_payload, dict) else shots_payload
+        raw_shots_list = shots_payload.get('shots', shots_payload) if isinstance(shots_payload, dict) else shots_payload
         wf_mode = wf_mode or (shots_payload.get('workflow_mode') if isinstance(shots_payload, dict) else None)
         genre = genre or (shots_payload.get('genre') if isinstance(shots_payload, dict) else None)
         shots_title = shots_payload.get('title') if isinstance(shots_payload, dict) else None
+        top_defaults = {}
+        if isinstance(shots_payload, dict):
+            for k in ('model', 'submodel', 'medium', 'aspect', 'is_video', 'reference_strategy', 'genre'):
+                if shots_payload.get(k) is not None:
+                    top_defaults[k] = shots_payload.get(k)
+        if medium_name is None and top_defaults.get('medium'):
+            medium_name = top_defaults['medium']
+        if model_name is None and top_defaults.get('model'):
+            model_name = top_defaults['model']
+        shots_list = []
+        for s in (raw_shots_list or []):
+            if isinstance(s, dict):
+                merged_s = {**top_defaults, **s}
+                if 'refs' in s:
+                    merged_s['refs'] = s['refs']
+                shots_list.append(merged_s)
+            else:
+                shots_list.append(s)
+        guard_genre, guard_wf = _guard_genre_and_workflow(genre, wf_mode)
         board_res = prompt_guard.validate_cast_and_blocking(
-            bible, shots_list, valid_camera_moves=CINEMATIC_CAMERA_MOVES, workflow_mode=wf_mode, genre=genre,
+            bible, shots_list, valid_camera_moves=CINEMATIC_CAMERA_MOVES, workflow_mode=guard_wf, genre=guard_genre,
             strict_richness=strict_richness, viral_discipline=viral_discipline,
         )
+        mm_res = lint_mixed_media_storyboard(shots_list, genre=genre, workflow_mode=guard_wf)
     if getattr(args, 'audit_narrative', False) or viral_gate:
         if not getattr(args, 'shots', None):
             flag_name = '--viral-gate' if viral_gate and not getattr(args, 'audit_narrative', False) else '--audit-narrative'
             raise ValueError(f'{flag_name} requires --shots <storyboard.json>')
-        narr_res = prompt_guard.audit_storyboard_narrative(shots_list, genre=genre, viral_gate=viral_gate)
+        guard_genre, _ = _guard_genre_and_workflow(genre, wf_mode)
+        narr_res = prompt_guard.audit_storyboard_narrative(shots_list, genre=guard_genre, viral_gate=viral_gate)
     if triad_gate or paper_edit_out:
         if not getattr(args, 'shots', None):
             flag_name = '--paper-edit-out' if paper_edit_out and not triad_gate else '--triad-gate'
             raise ValueError(f'{flag_name} requires --shots <storyboard.json>')
+        guard_genre, guard_wf = _guard_genre_and_workflow(genre, wf_mode)
         triad_res = prompt_guard.audit_triad_storyboard(
-            shots_list, genre=genre, workflow_mode=wf_mode, viral_gate=viral_gate,
+            shots_list, genre=guard_genre, workflow_mode=guard_wf, viral_gate=viral_gate,
             board_meta=shots_payload if isinstance(shots_payload, dict) else None,
         )
     if not prompt_text and board_res is None:
         raise ValueError('Provide --prompt or --shots/--cast-bible to lint')
+    shots_project_dir = Path(args.shots).resolve().parent if getattr(args, 'shots', None) else None
+    kr = knowledge_router.route_knowledge(
+        genre=genre,
+        medium=medium_name,
+        prompt=prompt_text,
+        shots=shots_list if shots_list else None,
+        duration=getattr(args, 'duration', None),
+        refs=refs,
+        stage='storyboard' if shots_list else 'prompt',
+        project_dir=shots_project_dir,
+    )
+    kr_warnings = list(kr.get('warnings') or [])
+    if prompt_text and not shots_list and kr_warnings:
+        prompt_warnings = list(dict.fromkeys(list(prompt_warnings) + kr_warnings))
+    opt_embed = None
+    opt_warnings = []
+    if shots_list:
+        per_shot_opt = []
+        for idx, s in enumerate(shots_list):
+            if not isinstance(s, dict):
+                continue
+            sp = str(s.get('prompt') or '').strip()
+            if not sp:
+                continue
+            sid = str(s.get('id') or f'shot[{idx}]')
+            an = prompt_optimizer.analyze_prompt(
+                sp,
+                model=s.get('model') or model_name,
+                submodel=s.get('submodel') or getattr(args, 'submodel', None),
+                medium=s.get('medium') or medium_name,
+                genre=s.get('genre') or genre,
+                duration=s.get('duration'),
+                aspect=s.get('aspect') or getattr(args, 'aspect', None),
+                is_video=s.get('is_video') if s.get('is_video') is not None else (True if is_video else None),
+                refs=s.get('refs'),
+                has_initial_frame=bool(s.get('has_initial_frame') or s.get('initial_frame') or s.get('start_frame_from')),
+                has_end_frame=bool(s.get('has_end_frame') or s.get('end_frame') or s.get('end_frame_from')),
+            )
+            per_shot_opt.append({'id': sid, **prompt_optimizer.summarize_optimization_for_embed(an)})
+            for w in an.get('warnings') or []:
+                opt_warnings.append(f'{sid}: {w}')
+        opt_embed = {'per_shot': per_shot_opt}
+    elif prompt_text:
+        an = prompt_optimizer.analyze_prompt(
+            prompt_text,
+            model=model_name,
+            submodel=getattr(args, 'submodel', None),
+            medium=medium_name,
+            genre=genre,
+            duration=getattr(args, 'duration', None),
+            aspect=getattr(args, 'aspect', None),
+            is_video=True if is_video else None,
+            refs=refs,
+            has_initial_frame=bool(getattr(args, 'has_initial_frame', False)),
+            has_end_frame=bool(getattr(args, 'has_end_frame', False)),
+        )
+        opt_embed = prompt_optimizer.summarize_optimization_for_embed(an)
+        opt_warnings = list(an.get('warnings') or [])
+        if opt_warnings:
+            prompt_warnings = list(dict.fromkeys(list(prompt_warnings) + opt_warnings))
     status = board_res['status'] if board_res is not None else 'passed'
     errors = list(board_res['errors']) if board_res is not None else []
     merged_tail = []
@@ -2690,24 +3504,60 @@ def cmd_lint(args):
         merged_tail.extend(triad_res['warnings'])
     elif narr_res is not None:
         merged_tail.extend(narr_res['warnings'])
+    if mm_res is not None and mm_res['active']:
+        merged_tail.extend(mm_res['warnings'])
+    merged_tail.extend(kr_warnings)
+    merged_tail.extend(opt_warnings)
     warnings = list(dict.fromkeys(
         prompt_warnings
         + (list(board_res['warnings']) if board_res is not None else [])
         + merged_tail
     ))
+    if shots_list:
+        director_embed = _build_storyboard_director_brief(
+            shots_list,
+            knowledge_review=kr,
+            default_model=model_name,
+            default_submodel=getattr(args, 'submodel', None),
+            default_medium=medium_name,
+            default_genre=genre,
+            default_is_video=True if is_video else None,
+        )
+    else:
+        director_embed = _safe_director_brief(
+            prompt_text or '',
+            model=model_name,
+            submodel=getattr(args, 'submodel', None),
+            medium=medium_name,
+            genre=genre,
+            duration=getattr(args, 'duration', None),
+            refs=refs,
+            is_video=True if is_video else None,
+            has_initial_frame=bool(getattr(args, 'has_initial_frame', False)),
+            has_end_frame=bool(getattr(args, 'has_end_frame', False)),
+            topics=kr.get('required_topics') or kr.get('active_topics'),
+            knowledge_review=kr,
+            include_corpus=True,
+            include_feedback=True,
+        )
     res = {
         'status': status,
         'errors': errors,
         'warnings': warnings,
         'prompt_warnings': prompt_warnings,
         'cast_blocking': board_res,
+        'knowledge_review': kr,
+        'director_brief': director_embed,
+        'prompt_optimization': opt_embed,
     }
     if narr_res is not None:
         res['narrative_audit'] = narr_res
     if triad_res is not None:
         res['triad_audit'] = triad_res
+    if mm_res is not None and mm_res['active']:
+        res['mixed_media_audit'] = mm_res
     if genre:
-        card = build_genre_action_card(genre)
+        card = build_genre_action_card(genre, knowledge_review=kr, embed_compact_knowledge=True)
         if card is not None:
             res['action_card'] = card
             res['recommended_blueprints'] = list(card['blueprints'])
@@ -2715,10 +3565,137 @@ def cmd_lint(args):
         pe = scaffold_paper_edit(
             shots_list, genre=genre, workflow_mode=wf_mode, title=shots_title, viral_gate=viral_gate,
             board_meta=shots_payload if isinstance(shots_payload, dict) else None,
+            knowledge_review=kr,
+            project_dir=shots_project_dir,
         )
         res['paper_edit_output'] = _write_new_json(paper_edit_out, pe)
     if prompt_text and (is_video or (model_name in VIDEO_MODELS)):
         res['richness'] = prompt_guard.score_video_prompt_richness(prompt_text, medium=medium_name)
+    return res
+
+
+def cmd_optimize(args):
+    prompt_text = getattr(args, 'prompt', None)
+    shots_path = getattr(args, 'shots', None)
+    if bool(prompt_text) == bool(shots_path):
+        raise ValueError('Provide exactly one of --prompt or --shots for prompt-craft optimize.')
+    review_doc = None
+    if getattr(args, 'review', None):
+        rpath = Path(args.review).expanduser().resolve()
+        if not rpath.is_file():
+            raise ValueError(f'Review JSON file does not exist: {rpath}')
+        if rpath.stat().st_size > prompt_optimizer.OPTIMIZATION_THRESHOLDS['max_review_bytes']:
+            raise ValueError(f'Review JSON exceeds max allowed size ({prompt_optimizer.OPTIMIZATION_THRESHOLDS["max_review_bytes"]} bytes).')
+        review_doc = editor.read_json(str(rpath))
+        if not isinstance(review_doc, dict):
+            raise ValueError('--review file must contain a JSON object.')
+    is_vid_flag = True if getattr(args, 'is_video', False) else None
+    if shots_path:
+        payload = editor.read_json(shots_path)
+        res = prompt_optimizer.optimize_storyboard(
+            payload,
+            model=getattr(args, 'model', None),
+            submodel=getattr(args, 'submodel', None),
+            medium=getattr(args, 'medium', None),
+            genre=getattr(args, 'genre', None),
+            aspect=getattr(args, 'aspect', None),
+            is_video=is_vid_flag,
+            feedback=getattr(args, 'feedback', None),
+            review=review_doc,
+            media=getattr(args, 'media', None),
+            candidate=getattr(args, 'candidate', None),
+            record_case_flag=bool(getattr(args, 'record_case', False)),
+        )
+    else:
+        res = prompt_optimizer.optimize_prompt(
+            prompt_text,
+            model=getattr(args, 'model', None),
+            submodel=getattr(args, 'submodel', None),
+            medium=getattr(args, 'medium', None),
+            genre=getattr(args, 'genre', None),
+            duration=getattr(args, 'duration', None),
+            aspect=getattr(args, 'aspect', None),
+            is_video=is_vid_flag,
+            refs=list(getattr(args, 'ref', None) or []),
+            has_initial_frame=bool(getattr(args, 'has_initial_frame', False)),
+            has_end_frame=bool(getattr(args, 'has_end_frame', False)),
+            feedback=getattr(args, 'feedback', None),
+            review=review_doc,
+            media=getattr(args, 'media', None),
+            candidate=getattr(args, 'candidate', None),
+            record_case_flag=bool(getattr(args, 'record_case', False)),
+        )
+    if getattr(args, 'out', None):
+        res['output_path'] = _write_new_json(args.out, res)
+    return res
+
+
+def cmd_corpus_build(args):
+    src_raw = str(getattr(args, 'source', '') or '').strip()
+    if not src_raw or src_raw.lower().startswith(('http://', 'https://')):
+        raise ValueError('--source must be an existing local directory path (remote URLs are rejected).')
+    src_path = Path(src_raw).expanduser().resolve()
+    if not src_path.is_dir():
+        raise ValueError(f'--source directory does not exist: {src_path}')
+    import prompt_corpus
+    res = prompt_corpus.build_index(src_path)
+    if getattr(args, 'out', None):
+        res['output_path'] = _write_new_json(args.out, res)
+    return res
+
+
+def cmd_corpus_status(args):
+    import prompt_corpus
+    res = prompt_corpus.index_status()
+    if getattr(args, 'out', None):
+        res['output_path'] = _write_new_json(args.out, res)
+    return res
+
+
+def cmd_corpus_search(args):
+    brief_txt = str(getattr(args, 'brief', '') or '').strip()
+    if not brief_txt:
+        raise ValueError('--brief cannot be empty for prompt-craft corpus-search.')
+    if len(brief_txt) > 8000:
+        raise ValueError('--brief exceeds maximum allowed length (8000 chars).')
+    limit = getattr(args, 'limit', 3)
+    if limit is None:
+        limit = 3
+    limit = max(1, min(10, int(limit)))
+    is_vid_flag = True if getattr(args, 'is_video', False) else None
+    import prompt_corpus
+    res = prompt_corpus.search_examples(
+        brief_txt,
+        model=getattr(args, 'model', None),
+        submodel=getattr(args, 'submodel', None),
+        medium=getattr(args, 'medium', None),
+        genre=getattr(args, 'genre', None),
+        duration=getattr(args, 'duration', None),
+        refs=list(getattr(args, 'ref', None) or []) or None,
+        is_video=is_vid_flag,
+        limit=limit,
+    )
+    if getattr(args, 'out', None):
+        res['output_path'] = _write_new_json(args.out, res)
+    return res
+
+
+def cmd_compare(args):
+    in_raw = str(getattr(args, 'input', '') or '').strip()
+    if not in_raw or in_raw.lower().startswith(('http://', 'https://')):
+        raise ValueError('--input must be an existing local JSON file path.')
+    in_path = Path(in_raw).expanduser().resolve()
+    if not in_path.is_file():
+        raise ValueError(f'--input JSON file does not exist: {in_path}')
+    if in_path.stat().st_size > 2 * 1024 * 1024:
+        raise ValueError('--input JSON exceeds maximum allowed size (2 MB).')
+    payload = editor.read_json(str(in_path))
+    if not isinstance(payload, dict):
+        raise ValueError('--input JSON must contain an object.')
+    import prompt_compare
+    res = prompt_compare.compare_variants(payload)
+    if getattr(args, 'out', None):
+        res['output_path'] = _write_new_json(args.out, res)
     return res
 
 
@@ -2737,9 +3714,22 @@ def main():
         default='all',
     )
 
-    p_route = sub.add_parser('route', help='Recommend AIGC workflow mode, T2V/R2V/I2V mix, models, and anti-stiffness rules by genre')
-    p_route.add_argument('--genre', required=True, choices=tuple(GENRE_WORKFLOW_MATRIX))
+    cli_genres = tuple(GENRE_WORKFLOW_MATRIX) + tuple(_EXTRA_GENRE_WORKFLOW_PROFILES) + tuple(_GENRE_ALIASES)
+
+    p_route = sub.add_parser('route', help='Recommend AIGC workflow mode, T2V/R2V/I2V mix, models, and automatic knowledge routing by genre or brief')
+    p_route.add_argument('--genre', choices=cli_genres, default=None)
+    p_route.add_argument('--brief', help='Optional creative brief or scene summary for automatic knowledge routing')
+    p_route.add_argument('--stage', choices=knowledge_router.VALID_STAGES, default='storyboard')
     p_route.add_argument('--shot-role', choices=SHOT_ROLES)
+    p_route.add_argument('--model', choices=SUPPORTED_MODELS + tuple(MODEL_ALIASES))
+    p_route.add_argument('--submodel', help='Optional model variant hint')
+    p_route.add_argument('--medium', choices=SUPPORTED_MEDIA)
+    p_route.add_argument('--duration', type=float)
+    p_route.add_argument('--ref', action='append', default=[])
+    p_route.add_argument('--is-video', action='store_true')
+    p_route.add_argument('--has-initial-frame', action='store_true')
+    p_route.add_argument('--has-end-frame', action='store_true')
+    p_route.add_argument('--project-dir', help='Optional local project directory to read project-scoped edit review memory (read-only)')
 
     p_cmp = sub.add_parser('compile', help='Compile a single shot or storyboard shots.json into model-native prompts')
     p_cmp.add_argument('--model', choices=SUPPORTED_MODELS + tuple(MODEL_ALIASES), default='veo')
@@ -2781,10 +3771,22 @@ def main():
     p_cmp.add_argument('--camera-side')
     p_cmp.add_argument('--flow-direction')
     p_cmp.add_argument('--style-notes')
+    p_cmp.add_argument('--prep-action', help='Optional mixed-media anticipation beat before contact/trigger')
+    p_cmp.add_argument('--interaction-anchor', help='Optional relative visual anchor for live/CG interaction')
+    p_cmp.add_argument('--contact-zone', help='Optional hand/foot/gaze contact zone for compositing')
+    p_cmp.add_argument('--physical-feedback', help='Optional weight shift, recoil, gaze, or fabric reaction')
+    p_cmp.add_argument('--motion-in', help='Optional screen entry direction')
+    p_cmp.add_argument('--motion-out', help='Optional screen exit direction')
+    p_cmp.add_argument('--clean-margin', help='Optional uncluttered margin reserved for compositing')
+    p_cmp.add_argument('--transition-bridge', help='Optional cross-shot action transition bridge')
+    p_cmp.add_argument('--collage-form', help='Optional mixed-media spatial collage form metadata')
+    p_cmp.add_argument('--composition-mode', help='Optional framing/composition mode metadata')
+    p_cmp.add_argument('--camera-motion-family', help='Optional camera motion family metadata')
+    p_cmp.add_argument('--intentional-motif-repeat', action='store_true', help='Exempt intentional motif repetition across adjacent shots')
     p_cmp.add_argument('--shots', help='Optional shots JSON path for batch storyboard compilation')
     p_cmp.add_argument('--cast-bible', help='Optional cast-bible.json path for batch validation')
     p_cmp.add_argument('--workflow-mode', choices=prompt_guard.WORKFLOW_MODES)
-    p_cmp.add_argument('--genre', choices=tuple(GENRE_WORKFLOW_MATRIX))
+    p_cmp.add_argument('--genre', choices=cli_genres)
     p_cmp.add_argument('--quick', action='store_true', help='Skip default triad/richness/viral storyboard checks for a quick compile')
     p_cmp.add_argument('--out', help='Optional new JSON output path')
 
@@ -2811,15 +3813,68 @@ def main():
     p_lint.add_argument('--triad-gate', action='store_true', help='Run pre-shoot Screenwriter + Director + Editor paper-edit triad audit on --shots')
     p_lint.add_argument('--paper-edit-out', help='Write openedit.paper_edit.v1 pre-shoot timeline skeleton JSON from --shots')
     p_lint.add_argument('--workflow-mode', choices=prompt_guard.WORKFLOW_MODES)
-    p_lint.add_argument('--genre', choices=tuple(GENRE_WORKFLOW_MATRIX))
+    p_lint.add_argument('--genre', choices=cli_genres)
     p_lint.add_argument('--quick', action='store_true', help='Opt out of default triad/richness/viral checks when linting --shots')
+
+    p_opt = sub.add_parser('optimize', help='Optimize image/video prompts, verify semantic constraints, apply media/review feedback, and optionally record reviewed cases')
+    p_opt.add_argument('--prompt', help='Single prompt text to optimize or verify (mutually exclusive with --shots)')
+    p_opt.add_argument('--shots', help='Storyboard JSON path to optimize per shot (mutually exclusive with --prompt)')
+    p_opt.add_argument('--model', choices=SUPPORTED_MODELS + tuple(MODEL_ALIASES))
+    p_opt.add_argument('--submodel', help='Optional variant hint')
+    p_opt.add_argument('--medium', choices=SUPPORTED_MEDIA)
+    p_opt.add_argument('--genre', choices=cli_genres)
+    p_opt.add_argument('--duration', type=float)
+    p_opt.add_argument('--aspect')
+    p_opt.add_argument('--ref', action='append', default=[])
+    p_opt.add_argument('--is-video', action='store_true')
+    p_opt.add_argument('--has-initial-frame', action='store_true')
+    p_opt.add_argument('--has-end-frame', action='store_true')
+    p_opt.add_argument('--feedback', help='Free-text revision feedback for a single shot')
+    p_opt.add_argument('--review', help='Path to structured review JSON (issues/keep/edits/reference_checks/outcome)')
+    p_opt.add_argument('--media', help='Optional local generated video or image path for motion/visual evidence')
+    p_opt.add_argument('--candidate', help='Optional external/hand-edited candidate prompt to verify against original constraints')
+    p_opt.add_argument('--record-case', action='store_true', help='Explicitly record reviewed outcome and sanitized lessons into local SQLite case library')
+    p_opt.add_argument('--out', help='Optional new JSON output path (refuses overwrite)')
+
+    p_cb = sub.add_parser('corpus-build', help='Build or atomically update the local sanitized real-work prompt corpus SQLite index from a local canvas directory')
+    p_cb.add_argument('--source', required=True, help='Local directory containing public canvas JSON files or research root with canvases/')
+    p_cb.add_argument('--out', help='Optional new JSON output path (refuses overwrite)')
+
+    p_cst = sub.add_parser('corpus-status', help='Inspect local real-work prompt corpus SQLite index status (read-only, never creates a DB)')
+    p_cst.add_argument('--out', help='Optional new JSON output path (refuses overwrite)')
+
+    p_cs = sub.add_parser('corpus-search', help='Search similar real-work examples from the local sanitized prompt corpus index')
+    p_cs.add_argument('--brief', required=True, help='Creative brief or shot description')
+    p_cs.add_argument('--model', choices=SUPPORTED_MODELS + tuple(MODEL_ALIASES))
+    p_cs.add_argument('--submodel', help='Optional variant hint')
+    p_cs.add_argument('--medium', choices=SUPPORTED_MEDIA)
+    p_cs.add_argument('--genre', choices=cli_genres)
+    p_cs.add_argument('--duration', type=float)
+    p_cs.add_argument('--ref', action='append', default=[])
+    p_cs.add_argument('--is-video', action='store_true')
+    p_cs.add_argument('--limit', type=int, default=3)
+    p_cs.add_argument('--out', help='Optional new JSON output path (refuses overwrite)')
+
+    p_cmp_ab = sub.add_parser('compare', help='Run controlled cross-genre A/B prompt and optional empirical run comparison from a local JSON spec')
+    p_cmp_ab.add_argument('--input', required=True, help='Local JSON file describing base_prompt, baseline_config, and variants')
+    p_cmp_ab.add_argument('--out', help='Optional new JSON output path (refuses overwrite)')
 
     args = parser.parse_args()
     try:
-        dispatch = {'list': cmd_list, 'route': cmd_route, 'compile': cmd_compile, 'lint': cmd_lint}
+        dispatch = {
+            'list': cmd_list,
+            'route': cmd_route,
+            'compile': cmd_compile,
+            'lint': cmd_lint,
+            'optimize': cmd_optimize,
+            'corpus-build': cmd_corpus_build,
+            'corpus-status': cmd_corpus_status,
+            'corpus-search': cmd_corpus_search,
+            'compare': cmd_compare,
+        }
         result = dispatch[args.command](args)
         editor.emit(result)
-        return 2 if isinstance(result, dict) and result.get('status') == 'failed' else 0
+        return 2 if isinstance(result, dict) and result.get('status') in ('failed', 'rejected') else 0
     except (ValueError, OSError, KeyError) as exc:
         editor.emit({'status': 'failed', 'error': str(exc)})
         return 2

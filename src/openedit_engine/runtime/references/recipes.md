@@ -33,14 +33,14 @@
 
 ---
 
-## 22 个内置 EffectCraft 声明式配方（`overlays[].recipe`）
+## 44 个内置 EffectCraft 声明式配方（`overlays[].recipe`）
 
-在 `edit-plan.json` 的 `overlays[]`（或 `render-overlay --spec ...`）中直接声明 `recipe` 与 `params`，无需手写长 `layers` 数组或 JSX 脚本；注意**不能与 `layers` 或 `script` 混用**，且画布尺寸/安全区按当前项目 `width` / `height` 自适应缩放；引用本地素材的配方（`whip_transition`、`velocity_cut`、`impact_punch`、`parallax_3d_scene`、`hero_ring_cutout`、`portal_mirror_composite`、`ghost_clone_echo`、`match_cut_mask_wipe`）同样经 `.provenance.json` 校验并入 `素材来源.md`。`hero_ring_cutout` 与 `editorial_card` 支持共享 `theme` 视觉令牌（`editorial_scrapbook` / `neon_cyber` / `cinema_clean`）。
+在 `edit-plan.json` 的 `overlays[]`（或 `render-overlay --spec ...`）中直接声明 `recipe` 与 `params`，无需手写长 `layers` 数组或 JSX 脚本；注意**不能与 `layers` 或 `script` 混用**，且画布尺寸/安全区按当前项目 `width` / `height` 自适应缩放；引用本地素材的配方（`whip_transition`、`velocity_cut`、`impact_punch`、`parallax_3d_scene`、`hero_ring_cutout`、`portal_mirror_composite`、`ghost_clone_echo`、`match_cut_mask_wipe`，以及新增的 `ink_impact_flash`、`ribbed_glass_refraction`、`cutout_jitter_outline`、`freeze_pose_trail`）同样经 `.provenance.json` 校验并入 `素材来源.md`。支持 **8 套当代主题令牌**（`STYLE_THEMES`：`editorial_scrapbook` / `neon_cyber` / `cinema_clean` / `swiss_editorial` / `brutalist_kinetic` / `film_noir_warm` / `mixed_media_zine` / `luxury_minimal`，已淘汰旧版 `#0F172A + #38BDF8` 默认蓝黑盒）。原有 32 套配方叠加新增 12 套 AE 机制衍生特效配方（7 原生等价 + 5 商业近似，完整 111 项映射与 EC 0.27.0 实机边界见 [EC 视效技法目录](ec-ae-vfx-catalog.md)），共计 **44 套**。
 
 ### 1. `title_card` — 居中主副标题卡片
 
 - **必填**：`title`（`<= 200` 字符）
-- **可选**：`subtitle`（`<= 240`）、`highlights`（`[{start, end, color}]` 非重叠字符区间）、`accent_color`（默认 `#38BDF8`）、`text_color`（`#FFFFFF`）、`bg_color`（`#0F172A`）、`bg_opacity`（`0..100`，默认 `82`）、`stroke_color`（`#0B1220`）、`glow`（默认 `true`）、`text_preset`（`none|typewriter|fadeUpCharacters|bounceInWords|trackingIn|scramble|blurIn|jitter|dropInLines`，默认 `fadeUpCharacters`）、`position_y`（`0.1..0.9`，默认 `0.5`）。
+- **可选**：`subtitle`（`<= 240`）、`theme`（8 套当代主题之一）、`highlights`（`[{start, end, color}]` 非重叠字符区间）、`accent_color`（默认主题色或 `#E5A95C`）、`text_color`（`#F4F1EA`）、`bg_color`（默认主题色或 `#0A0A0C`）、`bg_opacity`（`0..100`，默认 `82`）、`stroke_color`（`#0A0A0C`）、`glow`（默认 `false`）、`text_preset`（`none|typewriter|fadeUpCharacters|bounceInWords|trackingIn|scramble|blurIn|jitter|dropInLines`，默认 `fadeUpCharacters`）、`position_y`（`0.1..0.9`，默认 `0.5`）。
 
 ```json
 {
@@ -61,7 +61,7 @@
 ### 2. `lower_third` — 人物 / 章节下三分之一条
 
 - **必填**：`title`（`<= 120` 字符）
-- **可选**：`subtitle`（`<= 180`）、`accent_color`（`#38BDF8`）、`bg_color`（`#0B1220`）、`bg_opacity`（`84`）、`text_color`（`#FFFFFF`）、`align`（`left` | `right`，默认 `left`）、`position_y`（`0.15..0.92`，默认 `0.83`）。
+- **可选**：`subtitle`（`<= 180`）、`theme`、`accent_color`（默认主题色或 `#E5A95C`）、`bg_color`（默认主题色或 `#0A0A0C`）、`bg_opacity`（`84`）、`text_color`（`#F4F1EA`）、`align`（`left` | `right`，默认 `left`）、`position_y`（`0.15..0.92`，默认 `0.83`）。
 
 ```json
 {
@@ -81,7 +81,7 @@
 ### 3. `keyword_callout` — 重点词动效弹字
 
 - **必填**：`text`（`<= 160` 字符）
-- **可选**：`highlights`、`color`（`#FFFFFF`）、`stroke_color`（`#0B1220`）、`stroke_width`（`0..24`，默认 `5`）、`size`（`16..300`，默认随分辨率自适应）、`glow`（默认 `true`）、`text_preset`（默认 `bounceInWords`）、`position_y`（`0.1..0.9`，默认 `0.72`）。
+- **可选**：`theme`、`highlights`、`color`（`#F4F1EA`）、`stroke_color`（`#0A0A0C`）、`stroke_width`（`0..24`，默认 `3`）、`size`（`16..300`，默认随分辨率自适应）、`glow`（默认 `false`）、`text_preset`（默认 `bounceInWords`）、`position_y`（`0.1..0.9`，默认 `0.72`）。
 
 ### 4. `beat_flash` — 节拍闪白冲击
 
@@ -101,7 +101,7 @@
 
 ### 8. `progress_banner` — 章节进度条
 
-- **可选**：`label`（`<= 120` 字符）、`progress_start` / `progress_end`（`0..1`，默认 `0.0` → `1.0`）、`bar_color`（`#38BDF8`）、`track_color`（`#1E293B`）、`text_color`（`#FFFFFF`）、`position`（`top` | `bottom`，默认 `bottom`）。
+- **可选**：`theme`、`label`（`<= 120` 字符）、`progress_start` / `progress_end`（`0..1`，默认 `0.0` → `1.0`）、`bar_color`（默认主题色或 `#E5A95C`）、`track_color`（`#1C1C22`）、`text_color`（`#F4F1EA`）、`position`（`top` | `bottom`，默认 `bottom`）。
 
 ### 9. `chapter_opener` — 章节大标题开场
 
@@ -118,7 +118,7 @@
 
 ### 12. `wipe_transition` — 双色斜切擦除转场叠层
 
-- **可选**：`direction`（`left` | `right` | `up` | `down`，默认 `left`）、`color`（主色 `#0F172A`）、`accent_color`（先导条色 `#38BDF8`）、`angle_offset`（`-35..35` 度，默认 `12`）、`feather`（`0..100`，默认 `16`）、`peak_hold`（中点满屏覆盖比例 `0..0.5`，默认 `0.12`）。
+- **可选**：`theme`、`direction`（`left` | `right` | `up` | `down`，默认 `left`）、`color`（主色 `#0A0A0C`）、`accent_color`（先导条色 `#E5A95C`）、`angle_offset`（`-35..35` 度，默认 `12`）、`feather`（`0..100`，默认 `16`）、`peak_hold`（中点满屏覆盖比例 `0..0.5`，默认 `0.12`）。
 
 ```json
 {
@@ -149,7 +149,7 @@
 ### 16. `parallax_3d_scene` — 真 3D 相机 + Z 轴前后景视差场景（素材 Hero 配方）
 
 - **必填**：`background`（后景层路径，置于 `z=+320`）、`foreground`（ProRes 4444 RGBA 透明前景，适配 `matting` 或 `depth --parallax-layers` 输出，置于 `z=0`）。
-- **可选**：`title`（`<= 120`）、`subtitle`（`<= 160`）、`accent_color`（默认 `#38BDF8`）、`secondary_color`（默认 `#A855F7`）、`bg_exposure`（`-3..3`，默认 `-0.5`）、`camera_pan_x`（`-400..400`，默认 `90`）、`camera_zoom_delta`（`-400..400`，默认 `90`）、`clones`（默认 `false`，左右虚影分身）、`orbit_rings`（默认 `false`，前后 3D 能量环绕光环）。
+- **可选**：`theme`、`title`（`<= 120`）、`subtitle`（`<= 160`）、`accent_color`（默认 `#E5A95C`）、`secondary_color`（默认 `#D97757`）、`bg_exposure`（`-3..3`，默认 `-0.5`）、`camera_pan_x`（`-400..400`，默认 `90`）、`camera_zoom_delta`（`-400..400`，默认 `90`）、`clones`（默认 `false`，左右虚影分身）、`orbit_rings`（默认 `false`，前后 3D 能量环绕光环）。
 
 ### 17. `hero_ring_cutout` — 抠像破框 + 旋转机械圆环 + 拉焦登场（素材 Hero 配方）
 
@@ -173,7 +173,7 @@
 ### 21. `ghost_clone_echo` — 人物动势渐变残影分身拖尾（素材 Hero 配方）
 
 - **必填**：`foreground`（RGBA / ProRes 4444 透明主体抠像）。
-- **可选**：`background`（背景底板，省略时透明直叠主时间轴）、`clones`（`2..6` 层拖尾分身，默认 `4`）、`step_delay`（逐层延时间隔 `0.02..0.30`s）、`spread_x` / `spread_y`（`1080p` 基准散开位移）、`scale_step`（逐层缩放步长）、`tint_color`（首层染色 `#38BDF8`）、`secondary_color`（尾层渐变染色 `#A855F7`）、`blend_mode`（`Screen` | `Add` | `Normal`）、`peak_opacity`（`15..95`）、`glow`（发光，默认 `true`）。
+- **可选**：`theme`、`background`（背景底板，省略时透明直叠主时间轴）、`clones`（`2..6` 层拖尾分身，默认 `4`）、`step_delay`（逐层延时间隔 `0.02..0.30`s）、`spread_x` / `spread_y`（`1080p` 基准散开位移）、`scale_step`（逐层缩放步长）、`tint_color`（首层染色 `#E5A95C`）、`secondary_color`（尾层渐变染色 `#E6392A`）、`blend_mode`（`Screen` | `Add` | `Normal`）、`peak_opacity`（`15..95`）、`glow`（发光，默认 `true`）。
 
 ### 22. `match_cut_mask_wipe` — 斜切匹配擦除 + 光带接缝（素材 Hero 配方）
 
@@ -196,15 +196,39 @@
 
 ### 28–30. 高频复合图层配方（`subject_interleave_stage` / `progressive_split_reveal` / `text_video_knockout`）
 
-- `subject_interleave_stage`：单 `interleave_rig` 主控点同步推动透明前景（`foreground`）、背后大字（`headline`）、前后穿插分裂圆环（`ring_count`/`interleave_split`）与前端胶囊标签（`kicker`），可选 `background`（省略时直接透明叠加主轨）。
+- `subject_interleave_stage`：单 `interleave_rig` 主控点同步推动透明前景（`foreground`）、背后大字（`headline`）或透明字板（`headline_image`，支持 `headline_image_x`/`headline_image_y` `0.0..1.0` 定位，默认 `0.5`）、前后穿插分裂圆环（`ring_count`/`interleave_split`）与前端胶囊标签（`kicker`），可选 `background`（省略时直接透明叠加主轨）。`openedit audit` 默认经 `editorial_qc.interleave_qc` 估算静态 RGBA 穿插遮挡率（原生文本/视频/无 Alpha 返回 `unverifiable`，须实渲染抽帧复核）。
 - `progressive_split_reveal`：`2..4` 路视频/图片（`clip_1..4`）通过合成坐标系纯色 Alpha 轨道遮罩错拍划入分屏（`vertical_strips` \| `horizontal_strips`），支持分隔线与底栏标签，避免源素材分辨率不一致引起的裁切错位。
 - `text_video_knockout`：粗体大字直接作为 Alpha 轨道遮罩实时透视下方流动视频（`video`、`zoom_start/end`、`bg_opacity` 设 `0` 可透明直叠主时间轴），彻底免去手工烘焙静态图片。
+
+### 31–32. 当代无框排版与撞屏转场配方（`editorial_title` / `kinetic_slam_cut`）
+
+- `editorial_title`（默认主题 `swiss_editorial`）：无框杂志/院线主副标题，`2px` 细线伸展 + 可选 `kicker` + 大字号 `trackingIn`/`fadeUpCharacters` 紧贴阴影（无圆角底盒、无霓虹外发光）；支持 `title`, `kicker`, `subtitle`, `theme`, `align` (`left|center|right`), `position_y`, `rule_width_ratio`, `tracking_expand`。
+- `kinetic_slam_cut`（默认主题 `brutalist_kinetic`）：高冲击全画幅撞屏文字/闪切转场，含可选反白闪帧、微震颤、`148% -> 100% -> 104%` 不断势过冲（自动启用 `motion_blur`）；支持 `text`, `subtext`, `theme`, `bg_opacity`（`0` 透明直叠）, `invert_flash`, `shake_px`。
+
+### 33–44. AE 机制衍生特效配方（7 原生等价 + 5 商业近似，详查 [EC 视效技法目录](ec-ae-vfx-catalog.md)）
+
+由 EffectCraft 0.27.0 实机核验落地的 12 套原创声明式特效配方，完整 111 项技法映射、0-based 枚举纠偏与边界见 [EC 视效技法目录](ec-ae-vfx-catalog.md)：
+
+| 配方 ID | 保真度 | 必填输入与前提 | 最新核心默认参数与特性说明 |
+|---|---|---|---|
+| `perspective_text_echo` | `native_equivalent`（原生等价） | `text`（`<=32` 字，无外部素材） | 24mm 广角 3D 描边字 + 预合成 `Echo`（`echoOperator=5`）；`echoes=6`、`decay=0.84`、`stroke_width=6.5`、`vanishing_offset_x=0.14` |
+| `ink_impact_flash` | `native_equivalent`（原生等价） | `clip`（本地图/视频） | 灰阶底层（`blend_original=38`）+ 局部横向分形拉丝（`streak_px=76`、`streak_band="center"`、`maxVertical=0`），可选 `invert_peak` |
+| `ribbed_glass_refraction` | `native_equivalent`（原生等价） | `clip`（本地图/视频） | `CC Tiler` + `Card Wipe` X 抖动 + `CC Blobbylize`（`property=6`）+ 原底兜底零穿洞；`flutes=16`、`softness=24`、`cut_away=0.2`、`sheen_opacity=18` |
+| `cartoon_bar_wipe` | `native_equivalent`（原生等价） | 无（纯程序化透明转场） | 垂直渐变驱动单列多行全宽横条 `Card Wipe` + 多色错帧；`rows=7`、`stagger_frames=3`、`stretch_x=106`，首尾全透明、切点全遮挡 |
+| `cutout_jitter_outline` | `native_equivalent`（原生等价） | `foreground`（必带透明 Alpha） | `Simple Choker(Matte)` + `Extract` + 预合成 + Cut `Roughen Edges`；`outline_px=28`、`jitter_fps=5`、`roughen_border=40`、`roughen_scale=115` |
+| `anime_flame` | `native_equivalent`（原生等价） | 无（纯程序化透明火焰） | 封闭赛璐璐轮廓 + 分形阈值边沿调制 + 流动置换四层错帧硬边火焰；`flow_speed=1.0`、`stagger_frames=4`、`glow_intensity=0.75` |
+| `rgb_card_flip` | `native_equivalent`（原生等价） | `text`（`<=24` 字，`back_text` 可选） | 噪波驱动 X 轴 3D 翻牌 + 原生 `layer.style.stroke` 红绿蓝错帧拖尾按局部时间收净；`rows=6`、`columns=10`、`stroke_px=3.5` |
+| `freeze_pose_trail` | `approximation`（商业近似） | `foreground`（必为带 Alpha 动态视频） | `layer.freezeFrame` 精确锁定历史采样姿态与位置（拒静图/无 Alpha 源）；`snapshots=6`、`trail_opacity=84`、`live_hero=true` |
+| `suspended_type_strings` | `approximation`（商业近似） | `text`（`1..10` 可见字） | 逐字阻尼下落摆动 + 顶部固定悬钉与旋转同步 `ec.generate.beam` 吊线（2D 画面空间近似）；`string_thickness=2.8`、`drop_px=230`、`swing_deg=16` |
+| `pixel_type_converge` | `approximation`（商业近似） | `text`（`<=24` 字） | 块状噪波配 `-48°` 羽化黑遮罩驱动 `ec.sim.carddance` 原生分块斜向汇聚（无永久粗马赛克）；`cols=56`、`rows=28`、`scatter_strength=1.8` |
+| `radial_speed_tunnel` | `approximation`（商业近似） | 无（纯程序化透明叠层） | 多周期循环发射锥形速度线 + 等距扩张发光冲击波环（`Add`，保中心透明）；`rays=24`、`shockwaves=4`、`center_clear_ratio=0.22` |
+| `twisted_ring_sculpture` | `approximation`（商业近似） | 无（纯程序化透明 3D 叠层） | 共享单一真 3D 空间的内外双组线性扭转线环 + 35mm 相机环绕 + 预合成柔光；`rings=20`、`twist_deg=135`、`camera_orbit_deg=22` |
 
 > 边界：上述素材驱动配方引用的媒体文件同样会经过 `validate_plan` 本地安全路径解析与 `.provenance.json` 来源 SHA-256 核验；EffectCraft 渲染时自动加入内容寻址缓存键。
 
 ---
 
-## 14 个 HyperFrames 动画、UI 连续舞台与技术流 MG 配方（`backend: "hyperframes"`）
+## 20 个 HyperFrames 动画、UI 连续舞台与当代动态排版配方（`backend: "hyperframes"`）
 
 当需要制作**KPI 数据图表**、**UI 级连续画布过渡**或**平面剪贴簿 / 技术流 MG 包装**时，可在 `overlays[]`（或 `render-overlay --spec`）中指定 `"backend": "hyperframes"`，引擎会将其纯离线渲染为 `ProRes 4444 RGBA (.mov, yuva444p12le)` 并复用 `overlay-cache` 缓存直接合成进 FilmCraft：
 
@@ -226,9 +250,13 @@
 | `editorial_collage_card` | 商业杂志风半调网点纸底 + 胶带贴纸剪报框 + 定格组装动画 | `theme`, `title`, `kicker`, `note`, `items: [{caption?, accent?, image?|video?, source_in?}]` (`1..3` 项), `bg_color`, `paper_color`, `ink_color`, `bg_opacity`, `stop_motion_fps` (`6..24`) | 复刻杂志拼贴质感（支持活视频/图片/纯文字剪报），按 `stop_motion_fps` 步进量化出定格装配感；无本地素材时可配合 [半调纸拼贴三闸门流程](collage-broll.md) |
 | `spatial_lyrics_3d` | 叠加式级联 3D 摄像机歌词推进 + 四角星视差粒子场 | `lines: [{text, time?, x?, y?, z?, accent?}]` (`2..10`), `star_count`, `camera_fov`, `bg_opacity` | 级联叠加 3D 运镜消除拐角顿挫，支持透明直叠或深空星场 |
 | `chat_dialogue_stage` | 气泡对话缩放弹出 + 3D 摄像机聚焦运镜 + 顶部弹窗滑入 | `messages: [{side, text, time?}]` (`2..6`), `contact_name`, `banner_title`, `zoom_scale` | 圆角气泡从底角不失真弹入并自动拉远接横幅提醒 |
+| `editorial_title_bleed` | 无框出血杂志/院线大字标题 + `1px` 细线 + 轻SVG噪点 + 混合模式 | `title`, `subtitle`, `kicker`, `index_label`, `layout` (`asymmetric\|split\|bleed`), `font_role` (`serif\|sans\|display\|brush`), `grain`, `blend_mode` (`normal\|difference\|screen\|overlay`) | 自动挂载多角色字体包（思源黑/思源宋/Bahnschrift/手写/等宽），零框盒零荧光发光 |
+| `kinetic_brutalist_type` | 先锋粗犷派满屏巨字 + 反色色块撞屏 | `lines` (`2..5` 文本或 `{text, highlight?, invert?}`), `tag`, `stop_motion_fps` (`0\|8\|12\|15\|24`), `skew_deg`, `bg_opacity` | `0px` 直角反色块 + `expo.out` 或定格量化撞屏，适配漫剪/潮牌/Showreel |
+| `mixed_media_cutout_burst` | 撕纸拼贴定格爆发 + 半调圆点 + 手绘 SVG 划线 | `title`, `callout`, `items: [{label?, image?, video?, source_in?, accent?}]` (`1..3`), `stop_motion_fps` (`6..24`) | 原生支持活视频/静图，多边形撕纸边缘 + 胶带 + 笔触动画，适合头部解说/口播 |
+| `minimal_lower_third_editorial` | 极简无框下三分之一条（柔边渐变托底 + `1px` 细线） | `title`, `subtitle`, `index_label`, `align` (`left\|right`), `font_role`, `scrim_opacity` (`0..60`) | 告别电视台蓝底色框，用遮罩滑入与细线承接人物/章节信息 |
 
-- **通用样式与质检参数**：数据/UI/MG 配方支持 `accent_color`、`bg_color`、`bg_opacity` 或共享 `theme`（`editorial_scrapbook` / `neon_cyber` / `cinema_clean`）统配色盘，支持横/竖屏及 4K 按短边自适应缩放，容器配方优先传本地 **`video` + `source_in`**（自动转码预裁为同帧率静音 H.264 进 `assets/` 防冻帧，保留 `image`/`fill_image` 向后兼容）并自动进 `.provenance.json` 溯源与 `overlay-cache` 哈希；设 `"check": true` 可额外执行 `hyperframes check` 布局与 WCAG 对比度核验。发布片整片编排语法见 [商业发布片编排与动效映射](launch-choreography.md)，硬核数学公式/算法演示见 [Manim 动画指南](manim.md)。
-- **官方全量 Catalog 组件与自定义 HTML 接入（448+ Block / Component）**：除上述 14 套开箱即用配方外，还可用 `openedit hyperframes-catalog --query <关键词> [--tag <标签>]` 搜索官方全部转场、叠层、动态字体、Mock UI、图表地图、WebGL/WebGPU Shader 与 3D 组件，用 `openedit hyperframes-catalog --add <名称...> --dir <工程目录>` 一键初始化并安装，编写/组合 `index.html`（遵循 `~/.agents/skills/hyperframes/SKILL.md` 契约，可引用自动链接的 `vendor/gsap.min.js` 与 `vendor/cjk.ttf`）后在 `overlays[]` 传入 `"backend": "hyperframes", "html": "<工程目录>/index.html"` 即可自动渲染为 `ProRes 4444 RGBA .mov` 合入 FilmCraft 主轨（若所装模块含 CDN 链接需放行时加 `"allow_network": true`）。
+- **通用样式与质检参数**：数据/UI/MG 配方支持 `accent_color`、`bg_color`、`bg_opacity` 或共享 **8 套 `theme` 令牌**（`editorial_scrapbook` / `neon_cyber` / `cinema_clean` / `swiss_editorial` / `brutalist_kinetic` / `film_noir_warm` / `mixed_media_zine` / `luxury_minimal`），自动探测并挂载本地多角色字体包（`OpenEditCJK` 思源黑优先 / `OpenEditSerif` 思源宋 / `OpenEditDisplay` 几何粗体 / `OpenEditBrush` 手写 / `OpenEditMono` 等宽）；支持横/竖屏及 4K 按短边自适应缩放，容器配方优先传本地 **`video` + `source_in`**（自动转码预裁为同帧率静音 H.264 进 `assets/` 防冻帧，保留 `image`/`fill_image` 向后兼容）并自动进 `.provenance.json` 溯源与 `overlay-cache` 哈希；设 `"check": true` 可额外执行 `hyperframes check` 布局与 WCAG 对比度核验。发布片整片编排语法见 [商业发布片编排与动效映射](launch-choreography.md)，硬核数学公式/算法演示见 [Manim 动画指南](manim.md)。
+- **官方全量 Catalog 组件与自定义 HTML 接入（452 Block / Component）**：除上述 20 套开箱即用配方外，还可用 `openedit hyperframes-catalog --query <关键词> [--tag <标签>]` 搜索官方全部转场、叠层、动态字体、Mock UI、图表地图、WebGL/WebGPU Shader 与 3D 组件，用 `openedit hyperframes-catalog --add <名称...> --dir <工程目录>` 一键初始化并安装，编写/组合 `index.html`（遵循 `~/.agents/skills/hyperframes/SKILL.md` 契约，可引用自动链接的 `vendor/gsap.min.js`、`vendor/cjk.ttf` 与多角色字体）后在 `overlays[]` 传入 `"backend": "hyperframes", "html": "<工程目录>/index.html"` 即可自动渲染为 `ProRes 4444 RGBA .mov` 合入 FilmCraft 主轨（若所装模块含 CDN 链接需放行时加 `"allow_network": true`）。
 
 ```json
 {
@@ -283,3 +311,11 @@ openedit render-overlay --spec hero_title.json --out .\test_overlay --no-video
 **注意事项**：
 - 第一版 `action_impact` 用了 `color_pop`（选择性保留某色相）打底，实测发现这个思路依赖素材本身要有对应色相的主体——在冷色调素材上测试时整个画面被判定成"非目标色相"而大幅去色，人物也跟着褪色。换成不挑颜色的 `duotone_grade`（整体压对比度+控高光）之后，在任意素材上都稳定。**做通用调色风格预设时优先用 `duotone_grade`/`film_grain_vignette` 这类对全图统一处理的滤镜，避免用 `color_pop` 这种依赖画面本身色相分布的滤镜**，否则预设效果会随素材内容剧烈漂移。
 - 可在 `edit-plan.json` 的 `effects`、`filters` 或 EffectCraft 叠层中组合上述三步参数。
+
+## 当代字幕样式、调色、光影链与 LUT 预设（v1.7 底层升级）
+
+- **字幕样式预设（`captions --style <名称|auto>`）**：`cinema_clean`、`editorial_minimal`、`creator_kinetic`、`luxury_serif`、`brutalist_impact`、`doc_quiet`；默认重音与卡拉 OK 高亮已迁至暖金 `#E5A95C`。
+- **FilmCraft Lumetri 预设（`GRADING_PRESETS` 新增 4 套）**：`editorial_portra_warm`、`luxury_obsidian_clean`、`brutalist_concrete_punch`、`silver_gelatin_mono`。
+- **光学链预设（`shader-fx chain --preset ...` 新增 3 套）**：`editorial_portra_film`、`luxury_obsidian_sheen`、`brutalist_chrome_punch`。
+- **程序化 `.cube` LUT（`motion-analyze --make-lut ...` 新增 2 套）**：`portra_400_editorial`、`obsidian_luxury_clean`（均通过肤色/唇色饱和度自动质检）。
+- **抗节拍器脚手架（`style-profile scaffold`）**：默认对 `>=3` 镜头施加非均匀呼吸时长对比（`--uniform` 可关闭），并向全部片段挂载该片型的当代 `theme`、`caption_style` 与 `grading_preset`。

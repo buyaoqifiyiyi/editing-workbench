@@ -15,7 +15,7 @@ def _currency(cost):
     return str(cost.get('currency') or '').strip().upper()
 
 
-def _check_project_budget(db, job):
+def _check_project_budget(db, job, *, exclude_job_id=None):
     limits = job['project_budget']
     cost = job['cost']
     currency = _currency(cost)
@@ -27,7 +27,13 @@ def _check_project_budget(db, job):
     total = Decimal(str(cost['amount']))
     # Unknown submissions and provider failures still reserve their estimated
     # cost because there is no verified billing or refund receipt.
-    rows = db.execute("SELECT json_extract(record, '$.cost') FROM jobs WHERE project_id = ?", (job['project_id'],))
+    if exclude_job_id:
+        rows = db.execute(
+            "SELECT json_extract(record, '$.cost') FROM jobs WHERE project_id = ? AND id != ?",
+            (job['project_id'], exclude_job_id),
+        )
+    else:
+        rows = db.execute("SELECT json_extract(record, '$.cost') FROM jobs WHERE project_id = ?", (job['project_id'],))
     for (raw_cost,) in rows:
         previous = json.loads(raw_cost)
         previous_currency = _currency(previous)
@@ -80,6 +86,22 @@ class GenerationLedger:
         # Called only by the claimant before any provider submission was attempted.
         with self._open() as db:
             db.execute("DELETE FROM jobs WHERE id=? AND json_extract(record,'$.status')='submitting'", (job_id,))
+
+    def update_reserved_cost(self, job_id, cost):
+        """Atomically replace a submitting job's reserved cost and re-check project budget."""
+        with self._open() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT record FROM jobs WHERE id = ?', (job_id,)).fetchone()
+            if not row:
+                raise ValueError('Unknown local generation job ID.')
+            job = json.loads(row[0])
+            if job.get('status') != 'submitting':
+                raise ValueError('Cannot update reserved cost after submission.')
+            updated = dict(job, cost=cost, updated_at=_now())
+            if updated.get('project_budget') is not None:
+                _check_project_budget(db, updated, exclude_job_id=job_id)
+            db.execute('UPDATE jobs SET record = ? WHERE id = ?', (json.dumps(updated), job_id))
+            return updated
 
     def get(self, job_id):
         if self.path.is_file():

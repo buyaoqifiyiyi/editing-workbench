@@ -374,6 +374,8 @@ def _validate_grading(grade, label):
             'high_key_dreamy', 'idol_stage_rosy',
             'japanese_eterna_air', 'kodak_2383_cinema', 'hk_neon_melancholy',
             'vintage_minidv_2004', 'knk_motivated_noir',
+            'editorial_portra_warm', 'luxury_obsidian_clean',
+            'brutalist_concrete_punch', 'silver_gelatin_mono',
         }
         p_name = check_text(grade['preset'], f'{label}.grading.preset', 64)
         if p_name not in valid_presets:
@@ -1083,6 +1085,109 @@ def effectcraft_motion_tracks(layers, duration, fps, label='layers'):
     return tracks
 
 
+def effectcraft_layer_refs(layers, label='layers', *, parents=None, focus_targets=None, mattes=None, tracks=None):
+    """Validate declarative precompose groups, comp_instance refs, effect layer_inputs, and cross-group links."""
+    active_by_name = {}
+    precomp_names = set()
+    consumed_indices = {}
+    layer_input_links = []
+    for idx, layer in enumerate(layers):
+        ltype = layer.get('type', 'text')
+        lname = layer.get('name')
+        key = f'{label}[{idx}]'
+        if 'visible' in layer and type(layer['visible']) is not bool:
+            raise ValueError(f'{key}.visible must be boolean')
+        if 'freeze_at' in layer and layer['freeze_at'] is not None:
+            number(layer['freeze_at'], f'{key}.freeze_at', 0.0, 86400.0)
+        for tk in ('in', 'out', 'start_time'):
+            if tk in layer and layer[tk] is not None:
+                number(layer[tk], f'{key}.{tk}', -86400.0, 86400.0)
+        if layer.get('in') is not None and layer.get('out') is not None:
+            if float(layer['out']) <= float(layer['in']):
+                raise ValueError(f'{key}.out must be strictly greater than {key}.in')
+        for rk in ('rotation_x', 'rotation_y', 'rotation_z'):
+            if rk in layer:
+                number(layer[rk], f'{key}.{rk}', -36000.0, 36000.0)
+        if 'style_props' in layer:
+            sp = layer['style_props']
+            if not isinstance(sp, dict):
+                raise ValueError(f'{key}.style_props must be an object')
+            for sp_path, sp_val in sp.items():
+                if not isinstance(sp_path, str) or not sp_path.startswith('layerStyles/'):
+                    raise ValueError(f'{key}.style_props keys must start with layerStyles/: {sp_path!r}')
+                if isinstance(sp_val, (int, float)) and not isinstance(sp_val, bool):
+                    if not math.isfinite(float(sp_val)):
+                        raise ValueError(f'{key}.style_props[{sp_path!r}] must be finite')
+                elif isinstance(sp_val, list):
+                    for sv in sp_val:
+                        if isinstance(sv, (int, float)) and not isinstance(sv, bool) and not math.isfinite(float(sv)):
+                            raise ValueError(f'{key}.style_props[{sp_path!r}] entries must be finite')
+        if ltype == 'precompose':
+            if not isinstance(lname, str) or not lname.strip():
+                raise ValueError(f'{key} precompose layer requires a non-empty name')
+            if lname in precomp_names or lname in active_by_name:
+                raise ValueError(f'{key}.name duplicates an existing layer or precompose: {lname!r}')
+            sources = layer.get('sources')
+            if not isinstance(sources, list) or not sources:
+                raise ValueError(f'{key}.sources must be a non-empty array of earlier layer names')
+            seen_src = set()
+            for sname in sources:
+                if not isinstance(sname, str) or not sname.strip():
+                    raise ValueError(f'{key}.sources entries must be non-empty strings')
+                if sname in seen_src:
+                    raise ValueError(f'{key}.sources contains duplicate layer name: {sname!r}')
+                if sname not in active_by_name:
+                    raise ValueError(f'{key}.sources references unknown or unavailable layer: {sname!r}')
+                src_indices = active_by_name.pop(sname)
+                if len(src_indices) != 1:
+                    raise ValueError(f'{key}.sources must identify exactly one earlier layer: {sname!r}')
+                consumed_indices[src_indices[0]] = idx
+                seen_src.add(sname)
+            precomp_names.add(lname)
+        elif ltype == 'comp_instance':
+            sc = layer.get('source_comp')
+            if not isinstance(sc, str) or sc not in precomp_names:
+                raise ValueError(f'{key}.source_comp must name an earlier precompose layer: {sc!r}')
+        for eidx, eff in enumerate(layer.get('effects', [])):
+            if isinstance(eff, dict) and 'layer_inputs' in eff:
+                lin = eff['layer_inputs']
+                if not isinstance(lin, dict):
+                    raise ValueError(f'{key}.effects[{eidx}].layer_inputs must be an object')
+                for param_id, ref_name in lin.items():
+                    if not isinstance(param_id, str) or not param_id.strip():
+                        raise ValueError(f'{key}.effects[{eidx}].layer_inputs param id must be non-empty string')
+                    if not isinstance(ref_name, str) or ref_name == lname or ref_name not in active_by_name:
+                        raise ValueError(
+                            f'{key}.effects[{eidx}].layer_inputs.{param_id} must reference an earlier active layer: {ref_name!r}'
+                        )
+                    if len(active_by_name[ref_name]) != 1:
+                        raise ValueError(
+                            f'{key}.effects[{eidx}].layer_inputs.{param_id} must identify exactly one layer: {ref_name!r}'
+                        )
+                    layer_input_links.append((idx, active_by_name[ref_name][0], f'{key}.effects[{eidx}].layer_inputs.{param_id}'))
+        if isinstance(lname, str) and lname.strip():
+            active_by_name.setdefault(lname, []).append(idx)
+
+    # Enforce same direct composition ownership across parent, focus_target, track_matte, layer_inputs, and motion_track links.
+    for consumer_idx, ref_idx, field_label in layer_input_links:
+        if consumed_indices.get(consumer_idx) != consumed_indices.get(ref_idx):
+            raise ValueError(f'{field_label} cannot link across different precompose groups')
+    for child, parent, _ in (parents or ()):
+        if consumed_indices.get(child) != consumed_indices.get(parent):
+            raise ValueError(f'{label}[{child}].parent cannot link across different precompose groups')
+    for camera, target in (focus_targets or ()):
+        if consumed_indices.get(camera) != consumed_indices.get(target):
+            raise ValueError(f'{label}[{camera}].focus_target cannot link across different precompose groups')
+    for target, matte, _ in (mattes or ()):
+        if consumed_indices.get(target) != consumed_indices.get(matte):
+            raise ValueError(f'{label}[{target}].track_matte cannot link across different precompose groups')
+    for target, source, *_ in (tracks or ()):
+        if consumed_indices.get(target) is not None or consumed_indices.get(source) is not None:
+            raise ValueError(f'{label}[{target}].motion_track cannot reference layers consumed by precompose')
+
+    return {'consumed_by': consumed_indices, 'precomp_names': precomp_names}
+
+
 def _validate_overlays(plan, base_dir, canvas, tracks, track_types):
     overlays = plan.setdefault('overlays', [])
     if not isinstance(overlays, list):
@@ -1154,15 +1259,24 @@ def _validate_overlays(plan, base_dir, canvas, tracks, track_types):
                 mattes = effectcraft_track_mattes(ov.get('layers', []), f'{label}.layers')
                 parents = effectcraft_parents(ov.get('layers', []), f'{label}.layers')
                 focus = effectcraft_focus_targets(ov.get('layers', []), f'{label}.layers')
+                motion = effectcraft_motion_tracks(ov.get('layers', []), ov['duration'], ov['fps'], f'{label}.layers')
+                refs = effectcraft_layer_refs(
+                    ov.get('layers', []), f'{label}.layers',
+                    parents=parents, focus_targets=focus, mattes=mattes, tracks=motion,
+                )
                 if focus and 'script' in ov:
                     raise ValueError(f'{label}.layers focus_target cannot be combined with script')
                 if parents and 'script' in ov:
                     raise ValueError(f'{label}.layers parent cannot be combined with script')
-                motion = effectcraft_motion_tracks(ov.get('layers', []), ov['duration'], ov['fps'], f'{label}.layers')
                 if motion and 'script' in ov:
                     raise ValueError(f'{label}.layers motion_track cannot be combined with script')
                 if mattes and 'script' in ov:
                     raise ValueError(f'{label}.layers track_matte cannot be combined with script')
+                if (refs['precomp_names'] or any(
+                    isinstance(eff, dict) and 'layer_inputs' in eff
+                    for layer in ov.get('layers', []) for eff in layer.get('effects', [])
+                )) and 'script' in ov:
+                    raise ValueError(f'{label}.layers precompose/layer_inputs cannot be combined with script')
 
 
 def provenance(plan):

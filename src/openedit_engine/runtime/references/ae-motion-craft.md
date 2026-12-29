@@ -4,6 +4,7 @@
 > - 主轨运镜与情绪曲线：`motion_curves.CURVE_PRESETS`（含新增 `hover_hold` 滞空曲线）与 FilmCraft `clips[].camera_motion`（[计划格式](plan-format.md)）；
 > - 验证无误的常用 AE 表达式模板：`motion_curves.get_ae_expression(name, ...)`（覆盖 `hover_float`、`wiggle_air`、`counter_floor`、`loop_pingpong`、`loop_cycle`、`counter_rotate`、`anti_scale_stroke`）；
 > - 复合图层、`text_animators`、`line_draw` 与原生细节：见 [动效配方库](recipes.md) 与 [原生命令专题](craft-native-cookbook.md)。
+- 111 项 AE 视效机制的纯开源 EC 0.27.0 映射、共性工程规则与 12 套特效技法配方索引：见 [EC 视效技法目录](ec-ae-vfx-catalog.md)。
 
 ## 一、速度/数值曲线手感与四大情绪
 

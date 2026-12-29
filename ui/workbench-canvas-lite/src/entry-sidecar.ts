@@ -48,9 +48,61 @@ interface HttpRequestOptions {
 
 const DEFAULT_GET_TIMEOUT_MS = 15000;
 const DEFAULT_POST_TIMEOUT_MS = 30000;
+const PLAYBACK_BLOB_TIMEOUT_MS = 15000;
+const MAX_PLAYBACK_BLOB_BYTES = 64 * 1024 * 1024;
 
 let activeCanvasController: AbortController | null = null;
 let activeProjectsController: AbortController | null = null;
+
+async function fetchPlaybackBlob(projectId: string, localPath: string, externalSignal?: AbortSignal): Promise<Blob | null> {
+  if (!projectId || !localPath) return null;
+  const url = `/api/media?project=${encodeURIComponent(projectId)}&path=${encodeURIComponent(localPath)}&playback=1`;
+  const headers: Record<string, string> = {};
+  const token = resolveToken();
+  if (token) headers['X-Sidecar-Token'] = token;
+
+  const ctrl = new AbortController();
+  const onExternalAbort = () => ctrl.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) return null;
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = window.setTimeout(() => ctrl.abort(), PLAYBACK_BLOB_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      redirect: 'error',
+      headers,
+      signal: ctrl.signal,
+    });
+    if (res.status !== 200) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const contentType = (res.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+    if (!contentType.startsWith('video/')) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const rawLen = res.headers.get('Content-Length');
+    const expectedLen = rawLen !== null ? Number(rawLen) : NaN;
+    if (rawLen !== null && (!Number.isFinite(expectedLen) || expectedLen <= 0 || expectedLen > MAX_PLAYBACK_BLOB_BYTES)) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const blob = await res.blob();
+    if (ctrl.signal.aborted) return null;
+    if (blob.size <= 0 || blob.size > MAX_PLAYBACK_BLOB_BYTES) return null;
+    if (Number.isFinite(expectedLen) && expectedLen > 0 && blob.size !== expectedLen) return null;
+    return blob;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+  }
+}
 
 async function httpGet<T>(url: string, opts?: HttpRequestOptions): Promise<T> {
   const headers: Record<string, string> = {};
@@ -143,6 +195,8 @@ const transport: CanvasTransport = {
   saveProviders: (body) => httpPost('/api/providers/save', body),
   syncProvider: (provider) => httpPost('/api/providers/sync', { provider }, { timeoutMs: 95000 }),
   testProvider: (provider) => httpPost('/api/providers/test', { provider }, { timeoutMs: 35000 }),
+  openMediaExternal: (project, path) => httpPost('/api/media/open', { project, path }),
+  readPlaybackBlob: (project, path, signal) => fetchPlaybackBlob(project, path, signal),
   resolveMediaUrl(projectId: string, take: CanvasTake | null): string | null {
     if (!take) return null;
     if (take.local_path && take.exists !== false) {

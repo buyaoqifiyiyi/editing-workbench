@@ -3,6 +3,7 @@ import math
 from pathlib import Path
 import re
 
+import ec_motion_recipes
 import motion_curves
 import runtime_core as core
 
@@ -37,27 +38,80 @@ RECIPE_PATH_PARAMS = {
     'subject_interleave_stage': ('foreground', 'background', 'headline_image'),
     'progressive_split_reveal': ('clip_1', 'clip_2', 'clip_3', 'clip_4'),
     'text_video_knockout': ('video',),
+    **ec_motion_recipes.EC_MOTION_PATH_PARAMS,
 }
-HERO_MOTION_BLUR_RECIPES = frozenset(RECIPE_PATH_PARAMS)
+# Keep motion-blur auto-enable scoped to original kinetic Hero recipes (do not blur crisp outline/freeze/displacement recipes).
+HERO_MOTION_BLUR_RECIPES = frozenset({
+    'whip_transition',
+    'velocity_cut',
+    'impact_punch',
+    'parallax_3d_scene',
+    'hero_ring_cutout',
+    'portal_mirror_composite',
+    'ghost_clone_echo',
+    'match_cut_mask_wipe',
+    'subject_interleave_stage',
+    'progressive_split_reveal',
+    'text_video_knockout',
+    'kinetic_slam_cut',
+})
 
 STYLE_THEMES = {
     'editorial_scrapbook': {
-        'accent_color': '#A855F7',
-        'secondary_color': '#F43F5E',
-        'frame_color': '#F8FAFC',
-        'bg_color': '#0D0B16',
+        'accent_color': '#E6392A',
+        'secondary_color': '#F59E0B',
+        'frame_color': '#F4F0E8',
+        'bg_color': '#141218',
+        'font_role': 'sans',
     },
     'neon_cyber': {
         'accent_color': '#22D3EE',
-        'secondary_color': '#22C55E',
-        'frame_color': '#E2E8F0',
-        'bg_color': '#050811',
+        'secondary_color': '#D9FF00',
+        'frame_color': '#F1F5F9',
+        'bg_color': '#06080D',
+        'font_role': 'display',
     },
     'cinema_clean': {
-        'accent_color': '#38BDF8',
-        'secondary_color': '#F59E0B',
-        'frame_color': '#FFFFFF',
-        'bg_color': '#0F172A',
+        'accent_color': '#E5A95C',
+        'secondary_color': '#D97757',
+        'frame_color': '#F4F1EA',
+        'bg_color': '#0A0A0C',
+        'font_role': 'serif',
+    },
+    'swiss_editorial': {
+        'accent_color': '#E6392A',
+        'secondary_color': '#121212',
+        'frame_color': '#F4F0E8',
+        'bg_color': '#F4F0E8',
+        'font_role': 'serif',
+    },
+    'brutalist_kinetic': {
+        'accent_color': '#D9FF00',
+        'secondary_color': '#FF3B30',
+        'frame_color': '#F5F5F0',
+        'bg_color': '#080808',
+        'font_role': 'display',
+    },
+    'film_noir_warm': {
+        'accent_color': '#D98A4E',
+        'secondary_color': '#B83227',
+        'frame_color': '#EDE6D6',
+        'bg_color': '#09090B',
+        'font_role': 'serif',
+    },
+    'mixed_media_zine': {
+        'accent_color': '#E53E30',
+        'secondary_color': '#F7DF4C',
+        'frame_color': '#F2E9D8',
+        'bg_color': '#171614',
+        'font_role': 'display',
+    },
+    'luxury_minimal': {
+        'accent_color': '#C8B08A',
+        'secondary_color': '#E8E4DC',
+        'frame_color': '#F8F7F4',
+        'bg_color': '#0C0C0E',
+        'font_role': 'serif',
     },
 }
 
@@ -213,7 +267,11 @@ def _fade_out_keys(duration, end_fade, *, start_op=100.0):
     return [{'time': t_out_start, 'value': start_op}, {'time': round(duration, 4), 'value': 0.0}]
 
 
-def _validate_params(recipe_name, raw_params, duration):
+def _validate_params(recipe_name, raw_params, duration, *, fps=30.0):
+    if recipe_name in ec_motion_recipes.EC_MOTION_RECIPES:
+        return ec_motion_recipes.validate_ec_motion_params(
+            recipe_name, raw_params, duration, fps=fps, style_themes=STYLE_THEMES
+        )
     if raw_params is None:
         raw_params = {}
     if not isinstance(raw_params, dict):
@@ -225,6 +283,8 @@ def _validate_params(recipe_name, raw_params, duration):
         raise ValueError(f'overlay recipe {recipe_name} unsupported params: {", ".join(sorted(unknown))}')
 
     p = dict(raw_params)
+    _, tkn = _resolve_theme_tokens(p) if 'theme' in allowed else (None, {})
+    p['_font_role'] = tkn.get('font_role')
     if recipe_name == 'title_card':
         if 'title' not in p:
             raise ValueError('overlay recipe title_card requires params.title')
@@ -234,12 +294,12 @@ def _validate_params(recipe_name, raw_params, duration):
         else:
             p['subtitle'] = ''
         p['highlights'] = _check_highlights(p.get('highlights', []), p['title'], 'params.highlights') if 'highlights' in p else []
-        p['accent_color'] = _check_hex(p.get('accent_color', '#38BDF8'), 'params.accent_color')
-        p['text_color'] = _check_hex(p.get('text_color', '#FFFFFF'), 'params.text_color')
-        p['bg_color'] = _check_hex(p.get('bg_color', '#0F172A'), 'params.bg_color')
+        p['accent_color'] = _check_hex(p.get('accent_color', tkn.get('accent_color', '#E5A95C')), 'params.accent_color')
+        p['text_color'] = _check_hex(p.get('text_color', '#F4F1EA'), 'params.text_color')
+        p['bg_color'] = _check_hex(p.get('bg_color', tkn.get('bg_color', '#0A0A0C')), 'params.bg_color')
         p['bg_opacity'] = _check_num(p.get('bg_opacity', 82.0), 'params.bg_opacity', 0.0, 100.0)
-        p['stroke_color'] = _check_hex(p.get('stroke_color', '#0B1220'), 'params.stroke_color')
-        p['glow'] = _check_bool(p.get('glow', True), 'params.glow')
+        p['stroke_color'] = _check_hex(p.get('stroke_color', '#0A0A0C'), 'params.stroke_color')
+        p['glow'] = _check_bool(p.get('glow', False), 'params.glow')
         tp = p.get('text_preset', 'fadeUpCharacters')
         if tp not in VALID_TEXT_PRESETS:
             raise ValueError(f'params.text_preset must be one of {sorted(VALID_TEXT_PRESETS)}')
@@ -253,10 +313,10 @@ def _validate_params(recipe_name, raw_params, duration):
             p['subtitle'] = _check_text(p['subtitle'], 'params.subtitle', 180, allow_empty=True)
         else:
             p['subtitle'] = ''
-        p['accent_color'] = _check_hex(p.get('accent_color', '#38BDF8'), 'params.accent_color')
-        p['bg_color'] = _check_hex(p.get('bg_color', '#0B1220'), 'params.bg_color')
+        p['accent_color'] = _check_hex(p.get('accent_color', tkn.get('accent_color', '#E5A95C')), 'params.accent_color')
+        p['bg_color'] = _check_hex(p.get('bg_color', tkn.get('bg_color', '#0A0A0C')), 'params.bg_color')
         p['bg_opacity'] = _check_num(p.get('bg_opacity', 84.0), 'params.bg_opacity', 0.0, 100.0)
-        p['text_color'] = _check_hex(p.get('text_color', '#FFFFFF'), 'params.text_color')
+        p['text_color'] = _check_hex(p.get('text_color', '#F4F1EA'), 'params.text_color')
         align = p.get('align', 'left')
         if align not in ('left', 'right'):
             raise ValueError('params.align must be left or right')
@@ -267,12 +327,12 @@ def _validate_params(recipe_name, raw_params, duration):
             raise ValueError('overlay recipe keyword_callout requires params.text')
         p['text'] = _check_text(p['text'], 'params.text', 160)
         p['highlights'] = _check_highlights(p.get('highlights', []), p['text'], 'params.highlights') if 'highlights' in p else []
-        p['color'] = _check_hex(p.get('color', '#FFFFFF'), 'params.color')
-        p['stroke_color'] = _check_hex(p.get('stroke_color', '#0B1220'), 'params.stroke_color')
-        p['stroke_width'] = _check_num(p.get('stroke_width', 5.0), 'params.stroke_width', 0.0, 24.0)
+        p['color'] = _check_hex(p.get('color', '#F4F1EA'), 'params.color')
+        p['stroke_color'] = _check_hex(p.get('stroke_color', '#0A0A0C'), 'params.stroke_color')
+        p['stroke_width'] = _check_num(p.get('stroke_width', 3.0), 'params.stroke_width', 0.0, 24.0)
         if 'size' in p:
             p['size'] = _check_num(p['size'], 'params.size', 16.0, 300.0)
-        p['glow'] = _check_bool(p.get('glow', True), 'params.glow')
+        p['glow'] = _check_bool(p.get('glow', False), 'params.glow')
         tp = p.get('text_preset', 'bounceInWords')
         if tp not in VALID_TEXT_PRESETS:
             raise ValueError(f'params.text_preset must be one of {sorted(VALID_TEXT_PRESETS)}')
@@ -286,10 +346,10 @@ def _validate_params(recipe_name, raw_params, duration):
         if style not in KINETIC_TEXT_STYLES:
             raise ValueError(f'params.style must be one of {sorted(KINETIC_TEXT_STYLES)}')
         p['style'] = style
-        p['color'] = _check_hex(p.get('color', '#FFFFFF'), 'params.color')
-        p['accent_color'] = _check_hex(p.get('accent_color', '#FFD23F'), 'params.accent_color')
-        p['stroke_color'] = _check_hex(p.get('stroke_color', '#0B1220'), 'params.stroke_color')
-        p['stroke_width'] = _check_num(p.get('stroke_width', 4.0), 'params.stroke_width', 0.0, 24.0)
+        p['color'] = _check_hex(p.get('color', '#F4F1EA'), 'params.color')
+        p['accent_color'] = _check_hex(p.get('accent_color', tkn.get('accent_color', '#E5A95C')), 'params.accent_color')
+        p['stroke_color'] = _check_hex(p.get('stroke_color', '#0A0A0C'), 'params.stroke_color')
+        p['stroke_width'] = _check_num(p.get('stroke_width', 3.0), 'params.stroke_width', 0.0, 24.0)
         p['size'] = _check_num(p['size'], 'params.size', 16.0, 300.0) if 'size' in p else None
         p['position_y'] = _check_num(p.get('position_y', 0.5), 'params.position_y', 0.1, 0.9)
         p['start'] = _check_num(p.get('start', 0.0), 'params.start', 0.0, duration)
@@ -349,9 +409,9 @@ def _validate_params(recipe_name, raw_params, duration):
             p['label'] = ''
         p['progress_start'] = _check_num(p.get('progress_start', 0.0), 'params.progress_start', 0.0, 1.0)
         p['progress_end'] = _check_num(p.get('progress_end', 1.0), 'params.progress_end', 0.0, 1.0)
-        p['bar_color'] = _check_hex(p.get('bar_color', '#38BDF8'), 'params.bar_color')
-        p['track_color'] = _check_hex(p.get('track_color', '#1E293B'), 'params.track_color')
-        p['text_color'] = _check_hex(p.get('text_color', '#FFFFFF'), 'params.text_color')
+        p['bar_color'] = _check_hex(p.get('bar_color', tkn.get('accent_color', '#E5A95C')), 'params.bar_color')
+        p['track_color'] = _check_hex(p.get('track_color', '#1C1C22'), 'params.track_color')
+        p['text_color'] = _check_hex(p.get('text_color', '#F4F1EA'), 'params.text_color')
         pos = p.get('position', 'bottom')
         if pos not in ('top', 'bottom'):
             raise ValueError('params.position must be top or bottom')
@@ -363,15 +423,15 @@ def _validate_params(recipe_name, raw_params, duration):
         p['badge'] = _check_text(p['badge'], 'params.badge', 24) if p.get('badge') is not None else '01'
         p['subtitle'] = _check_text(p['subtitle'], 'params.subtitle', 200, allow_empty=True) if p.get('subtitle') is not None else ''
         p['highlights'] = _check_highlights(p.get('highlights', []), p['title'], 'params.highlights') if 'highlights' in p else []
-        p['accent_color'] = _check_hex(p.get('accent_color', '#38BDF8'), 'params.accent_color')
-        p['text_color'] = _check_hex(p.get('text_color', '#FFFFFF'), 'params.text_color')
-        p['bg_color'] = _check_hex(p.get('bg_color', '#0B1220'), 'params.bg_color')
+        p['accent_color'] = _check_hex(p.get('accent_color', tkn.get('accent_color', '#E5A95C')), 'params.accent_color')
+        p['text_color'] = _check_hex(p.get('text_color', '#F4F1EA'), 'params.text_color')
+        p['bg_color'] = _check_hex(p.get('bg_color', tkn.get('bg_color', '#0A0A0C')), 'params.bg_color')
         p['bg_opacity'] = _check_num(p.get('bg_opacity', 78.0), 'params.bg_opacity', 0.0, 100.0)
         cs = p.get('card_style', 'card')
         if cs not in ('card', 'minimal'):
             raise ValueError('params.card_style must be card or minimal')
         p['card_style'] = cs
-        p['glow'] = _check_bool(p.get('glow', True), 'params.glow')
+        p['glow'] = _check_bool(p.get('glow', False), 'params.glow')
         tp = p.get('text_preset', 'fadeUpCharacters')
         if tp not in VALID_TEXT_PRESETS:
             raise ValueError(f'params.text_preset must be one of {sorted(VALID_TEXT_PRESETS)}')
@@ -385,17 +445,17 @@ def _validate_params(recipe_name, raw_params, duration):
         p['corner'] = corner
         p['width_ratio'] = _check_num(p.get('width_ratio', 0.32), 'params.width_ratio', 0.18, 0.65)
         p['aspect'] = _check_num(p.get('aspect', 1.7778), 'params.aspect', 0.4, 2.5)
-        p['border_color'] = _check_hex(p.get('border_color', '#38BDF8'), 'params.border_color')
-        p['border_width'] = _check_num(p.get('border_width', 6.0), 'params.border_width', 1.0, 24.0)
-        p['bg_color'] = _check_hex(p.get('bg_color', '#0F172A'), 'params.bg_color')
-        p['text_color'] = _check_hex(p.get('text_color', '#FFFFFF'), 'params.text_color')
+        p['border_color'] = _check_hex(p.get('border_color', tkn.get('accent_color', '#E5A95C')), 'params.border_color')
+        p['border_width'] = _check_num(p.get('border_width', 3.0), 'params.border_width', 1.0, 24.0)
+        p['bg_color'] = _check_hex(p.get('bg_color', tkn.get('bg_color', '#0A0A0C')), 'params.bg_color')
+        p['text_color'] = _check_hex(p.get('text_color', '#F4F1EA'), 'params.text_color')
         p['glow'] = _check_bool(p.get('glow', False), 'params.glow')
     elif recipe_name == 'split_screen_frame':
         layout = p.get('layout', 'vertical_2')
         if layout not in ('vertical_2', 'horizontal_2', 'vertical_3'):
             raise ValueError('params.layout must be vertical_2, horizontal_2, or vertical_3')
         p['layout'] = layout
-        p['divider_color'] = _check_hex(p.get('divider_color', '#FFFFFF'), 'params.divider_color')
+        p['divider_color'] = _check_hex(p.get('divider_color', '#F4F1EA'), 'params.divider_color')
         p['divider_width'] = _check_num(p.get('divider_width', 6.0), 'params.divider_width', 2.0, 32.0)
         expected_panels = 3 if layout == 'vertical_3' else 2
         if 'labels' in p and p['labels'] is not None:
@@ -405,16 +465,16 @@ def _validate_params(recipe_name, raw_params, duration):
             p['labels'] = [_check_text(item, f'params.labels[{i}]', 40) for i, item in enumerate(raw_labels)]
         else:
             p['labels'] = []
-        p['badge_color'] = _check_hex(p.get('badge_color', '#0F172A'), 'params.badge_color')
-        p['text_color'] = _check_hex(p.get('text_color', '#FFFFFF'), 'params.text_color')
+        p['badge_color'] = _check_hex(p.get('badge_color', tkn.get('bg_color', '#0A0A0C')), 'params.badge_color')
+        p['text_color'] = _check_hex(p.get('text_color', '#F4F1EA'), 'params.text_color')
         p['animate_in'] = _check_num(p.get('animate_in', min(0.35, round(duration * 0.25, 3))), 'params.animate_in', 0.0, duration)
     elif recipe_name == 'wipe_transition':
         direction = p.get('direction', 'left')
         if direction not in ('left', 'right', 'up', 'down'):
             raise ValueError('params.direction must be left, right, up, or down')
         p['direction'] = direction
-        p['color'] = _check_hex(p.get('color', '#0F172A'), 'params.color')
-        p['accent_color'] = _check_hex(p.get('accent_color', '#38BDF8'), 'params.accent_color')
+        p['color'] = _check_hex(p.get('color', tkn.get('bg_color', '#0A0A0C')), 'params.color')
+        p['accent_color'] = _check_hex(p.get('accent_color', tkn.get('accent_color', '#E5A95C')), 'params.accent_color')
         p['angle_offset'] = _check_num(p.get('angle_offset', 12.0), 'params.angle_offset', -35.0, 35.0)
         p['feather'] = _check_num(p.get('feather', 16.0), 'params.feather', 0.0, 100.0)
         p['peak_hold'] = _check_num(p.get('peak_hold', 0.12), 'params.peak_hold', 0.0, 0.5)
@@ -495,8 +555,8 @@ def _validate_params(recipe_name, raw_params, duration):
             p[key] = _check_media_path(p[key], f'params.{key}')
         p['title'] = _check_text(p['title'], 'params.title', 120, allow_empty=True) if p.get('title') is not None else ''
         p['subtitle'] = _check_text(p['subtitle'], 'params.subtitle', 160, allow_empty=True) if p.get('subtitle') is not None else ''
-        p['accent_color'] = _check_hex(p.get('accent_color', '#38BDF8'), 'params.accent_color')
-        p['secondary_color'] = _check_hex(p.get('secondary_color', '#A855F7'), 'params.secondary_color')
+        p['accent_color'] = _check_hex(p.get('accent_color', tkn.get('accent_color', '#E5A95C')), 'params.accent_color')
+        p['secondary_color'] = _check_hex(p.get('secondary_color', tkn.get('secondary_color', '#D97757')), 'params.secondary_color')
         p['bg_exposure'] = _check_num(p.get('bg_exposure', -0.5), 'params.bg_exposure', -3.0, 3.0)
         p['camera_pan_x'] = _check_num(p.get('camera_pan_x', 90.0), 'params.camera_pan_x', -400.0, 400.0)
         p['camera_zoom_delta'] = _check_num(p.get('camera_zoom_delta', 90.0), 'params.camera_zoom_delta', -400.0, 400.0)
@@ -513,9 +573,9 @@ def _validate_params(recipe_name, raw_params, duration):
             p['background'] = None
         p['title'] = _check_text(p['title'], 'params.title', 80, allow_empty=True) if p.get('title') is not None else ''
         p['subtitle'] = _check_text(p['subtitle'], 'params.subtitle', 120, allow_empty=True) if p.get('subtitle') is not None else ''
-        p['accent_color'] = _check_hex(p.get('accent_color', tkn.get('accent_color', '#A855F7')), 'params.accent_color')
-        p['secondary_color'] = _check_hex(p.get('secondary_color', tkn.get('secondary_color', '#38BDF8')), 'params.secondary_color')
-        p['bg_color'] = _check_hex(p.get('bg_color', tkn.get('bg_color', '#0D0B16')), 'params.bg_color')
+        p['accent_color'] = _check_hex(p.get('accent_color', tkn.get('accent_color', '#E5A95C')), 'params.accent_color')
+        p['secondary_color'] = _check_hex(p.get('secondary_color', tkn.get('secondary_color', '#D97757')), 'params.secondary_color')
+        p['bg_color'] = _check_hex(p.get('bg_color', tkn.get('bg_color', '#0A0A0C')), 'params.bg_color')
         p['ring_count'] = _check_int(p.get('ring_count', 2), 'params.ring_count', 1, 3)
         p['ring_speed'] = _check_num(p.get('ring_speed', 48.0), 'params.ring_speed', -360.0, 360.0)
         p['focus_pull_s'] = _check_num(p.get('focus_pull_s', min(0.35, duration)), 'params.focus_pull_s', 0.0, min(2.0, duration))
@@ -535,9 +595,9 @@ def _validate_params(recipe_name, raw_params, duration):
         else:
             p['labels'] = []
         p['header'] = _check_text(p['header'], 'params.header', 80, allow_empty=True) if p.get('header') is not None else ''
-        p['border_color'] = _check_hex(p.get('border_color', tkn.get('frame_color', '#F8FAFC')), 'params.border_color')
-        p['accent_color'] = _check_hex(p.get('accent_color', tkn.get('accent_color', '#A855F7')), 'params.accent_color')
-        p['badge_bg'] = _check_hex(p.get('badge_bg', tkn.get('bg_color', '#0D0B16')), 'params.badge_bg')
+        p['border_color'] = _check_hex(p.get('border_color', tkn.get('frame_color', '#F4F1EA')), 'params.border_color')
+        p['accent_color'] = _check_hex(p.get('accent_color', tkn.get('accent_color', '#E5A95C')), 'params.accent_color')
+        p['badge_bg'] = _check_hex(p.get('badge_bg', tkn.get('bg_color', '#0A0A0C')), 'params.badge_bg')
         p['border_width'] = _check_num(p.get('border_width', 6.0), 'params.border_width', 2.0, 20.0)
         p['gap_px'] = _check_num(p.get('gap_px', 24.0), 'params.gap_px', 8.0, 80.0)
         p['margin_ratio'] = _check_num(p.get('margin_ratio', 0.08), 'params.margin_ratio', 0.04, 0.20)
@@ -617,8 +677,8 @@ def _validate_params(recipe_name, raw_params, duration):
         p['spread_x'] = _check_num(p.get('spread_x', 28.0), 'params.spread_x', -220.0, 220.0)
         p['spread_y'] = _check_num(p.get('spread_y', 0.0), 'params.spread_y', -160.0, 160.0)
         p['scale_step'] = _check_num(p.get('scale_step', -3.0), 'params.scale_step', -12.0, 12.0)
-        p['tint_color'] = _check_hex(p.get('tint_color', '#38BDF8'), 'params.tint_color')
-        p['secondary_color'] = _check_hex(p.get('secondary_color', '#A855F7'), 'params.secondary_color')
+        p['tint_color'] = _check_hex(p.get('tint_color', tkn.get('accent_color', '#E5A95C')), 'params.tint_color')
+        p['secondary_color'] = _check_hex(p.get('secondary_color', tkn.get('secondary_color', '#E6392A')), 'params.secondary_color')
         bm = p.get('blend_mode', 'Screen')
         if bm not in ('Screen', 'Add', 'Normal'):
             raise ValueError("params.blend_mode must be 'Screen', 'Add', or 'Normal'")
@@ -716,9 +776,9 @@ def _validate_params(recipe_name, raw_params, duration):
         p['label'] = _check_text(p['label'], 'params.label', 24)
         p['progress_start'] = _check_num(p.get('progress_start', 0.0), 'params.progress_start', 0.0, 1.0)
         p['progress_end'] = _check_num(p.get('progress_end', 1.0), 'params.progress_end', 0.0, 1.0)
-        p['accent_color'] = _check_hex(p.get('accent_color', '#38BDF8'), 'params.accent_color')
-        p['label_color'] = _check_hex(p.get('label_color', '#EF4444'), 'params.label_color')
-        p['bg_color'] = _check_hex(p.get('bg_color', '#F8FAFC'), 'params.bg_color')
+        p['accent_color'] = _check_hex(p.get('accent_color', tkn.get('accent_color', '#E5A95C')), 'params.accent_color')
+        p['label_color'] = _check_hex(p.get('label_color', tkn.get('secondary_color', '#E6392A')), 'params.label_color')
+        p['bg_color'] = _check_hex(p.get('bg_color', tkn.get('frame_color', '#F4F0E8')), 'params.bg_color')
         p['bg_opacity'] = _check_num(p.get('bg_opacity', 82.0), 'params.bg_opacity', 10.0, 100.0)
         side = str(p.get('side', 'left'))
         if side not in ('left', 'right'):
@@ -730,23 +790,25 @@ def _validate_params(recipe_name, raw_params, duration):
             raise ValueError('params.corner must be top_left, top_right, bottom_left, or bottom_right')
         p['corner'] = corner
         p['diameter_ratio'] = _check_num(p.get('diameter_ratio', 0.26), 'params.diameter_ratio', 0.16, 0.45)
-        p['border_color'] = _check_hex(p.get('border_color', '#FFFFFF'), 'params.border_color')
+        p['border_color'] = _check_hex(p.get('border_color', '#F4F1EA'), 'params.border_color')
         p['border_width'] = _check_num(p.get('border_width', 7.0), 'params.border_width', 2.0, 20.0)
         if 'badge' in p and p['badge'] is not None:
             p['badge'] = _check_text(p['badge'], 'params.badge', 12, allow_empty=True)
         else:
             p['badge'] = ''
-        p['badge_color'] = _check_hex(p.get('badge_color', '#FACC15'), 'params.badge_color')
+        p['badge_color'] = _check_hex(p.get('badge_color', '#E5A95C'), 'params.badge_color')
     elif recipe_name == 'subject_interleave_stage':
         if 'foreground' not in p:
             raise ValueError('overlay recipe subject_interleave_stage requires params.foreground')
         p['foreground'] = _check_media_path(p['foreground'], 'params.foreground')
         p['background'] = _check_media_path(p['background'], 'params.background') if p.get('background') is not None else None
         p['headline_image'] = _check_media_path(p['headline_image'], 'params.headline_image') if p.get('headline_image') is not None else None
+        p['headline_image_x'] = _check_num(p.get('headline_image_x', 0.5), 'params.headline_image_x', 0.0, 1.0)
+        p['headline_image_y'] = _check_num(p.get('headline_image_y', 0.5), 'params.headline_image_y', 0.0, 1.0)
         p['headline'] = _check_text(p.get('headline', ''), 'params.headline', 80, allow_empty=True)
         p['kicker'] = _check_text(p.get('kicker', ''), 'params.kicker', 60, allow_empty=True)
-        p['accent_color'] = _check_hex(p.get('accent_color', '#38BDF8'), 'params.accent_color')
-        p['text_color'] = _check_hex(p.get('text_color', '#FFFFFF'), 'params.text_color')
+        p['accent_color'] = _check_hex(p.get('accent_color', tkn.get('accent_color', '#E5A95C')), 'params.accent_color')
+        p['text_color'] = _check_hex(p.get('text_color', '#F4F1EA'), 'params.text_color')
         p['ring_count'] = _check_int(p.get('ring_count', 1), 'params.ring_count', 0, 2)
         p['ring_speed'] = _check_num(p.get('ring_speed', 42.0), 'params.ring_speed', -360.0, 360.0)
         p['interleave_split'] = _check_num(p.get('interleave_split', 0.54), 'params.interleave_split', 0.0, 0.9)
@@ -787,11 +849,11 @@ def _validate_params(recipe_name, raw_params, duration):
         p['video'] = _check_media_path(p['video'], 'params.video')
         p['text'] = _check_text(p['text'], 'params.text', 36)
         p['subtitle'] = _check_text(p.get('subtitle', ''), 'params.subtitle', 80, allow_empty=True)
-        p['bg_color'] = _check_hex(p.get('bg_color', '#050811'), 'params.bg_color')
+        p['bg_color'] = _check_hex(p.get('bg_color', tkn.get('bg_color', '#0A0A0C')), 'params.bg_color')
         p['bg_opacity'] = _check_num(p.get('bg_opacity', 92.0), 'params.bg_opacity', 0.0, 100.0)
-        p['stroke_color'] = _check_hex(p.get('stroke_color', '#FFFFFF'), 'params.stroke_color')
+        p['stroke_color'] = _check_hex(p.get('stroke_color', '#F4F1EA'), 'params.stroke_color')
         p['stroke_width'] = _check_num(p.get('stroke_width', 2.0), 'params.stroke_width', 0.0, 16.0)
-        p['subtitle_color'] = _check_hex(p.get('subtitle_color', '#CBD5E1'), 'params.subtitle_color')
+        p['subtitle_color'] = _check_hex(p.get('subtitle_color', '#D6D1C7'), 'params.subtitle_color')
         if 'size' in p and p['size'] is not None:
             p['size'] = _check_num(p['size'], 'params.size', 48.0, 420.0)
         else:
@@ -799,6 +861,37 @@ def _validate_params(recipe_name, raw_params, duration):
         p['zoom_start'] = _check_num(p.get('zoom_start', 100.0), 'params.zoom_start', 80.0, 140.0)
         p['zoom_end'] = _check_num(p.get('zoom_end', 112.0), 'params.zoom_end', 80.0, 180.0)
         p['position_y'] = _check_num(p.get('position_y', 0.5), 'params.position_y', 0.2, 0.8)
+    elif recipe_name == 'editorial_title':
+        _, tkn = _resolve_theme_tokens(p)
+        if not tkn:
+            p['theme'] = 'swiss_editorial'
+            tkn = STYLE_THEMES['swiss_editorial']
+        p['title'] = _check_text(p.get('title'), 'params.title', 120)
+        p['kicker'] = _check_text(p.get('kicker', ''), 'params.kicker', 60, allow_empty=True)
+        p['subtitle'] = _check_text(p.get('subtitle', ''), 'params.subtitle', 160, allow_empty=True)
+        align = str(p.get('align', 'left')).lower()
+        if align not in ('left', 'center', 'right'):
+            raise ValueError('params.align must be left, center, or right')
+        p['align'] = align
+        p['text_color'] = _check_hex(p.get('text_color', '#F4F1EA'), 'params.text_color')
+        p['accent_color'] = _check_hex(p.get('accent_color', tkn['accent_color']), 'params.accent_color')
+        p['position_y'] = _check_num(p.get('position_y', 0.48), 'params.position_y', 0.15, 0.85)
+        p['rule_width_ratio'] = _check_num(p.get('rule_width_ratio', 0.42), 'params.rule_width_ratio', 0.12, 0.85)
+        p['tracking_expand'] = _check_bool(p.get('tracking_expand', True), 'params.tracking_expand')
+        p['_font_role'] = tkn.get('font_role', 'serif')
+    elif recipe_name == 'kinetic_slam_cut':
+        _, tkn = _resolve_theme_tokens(p)
+        if not tkn:
+            p['theme'] = 'brutalist_kinetic'
+            tkn = STYLE_THEMES['brutalist_kinetic']
+        p['text'] = _check_text(p.get('text'), 'params.text', 40)
+        p['subtext'] = _check_text(p.get('subtext', ''), 'params.subtext', 48, allow_empty=True)
+        p['accent_color'] = _check_hex(p.get('accent_color', tkn['accent_color']), 'params.accent_color')
+        p['text_color'] = _check_hex(p.get('text_color', '#F5F5F0'), 'params.text_color')
+        p['bg_color'] = _check_hex(p.get('bg_color', tkn['bg_color']), 'params.bg_color')
+        p['bg_opacity'] = _check_num(p.get('bg_opacity', 88.0), 'params.bg_opacity', 0.0, 100.0)
+        p['invert_flash'] = _check_bool(p.get('invert_flash', True), 'params.invert_flash')
+        p['shake_px'] = _check_num(p.get('shake_px', 10.0), 'params.shake_px', 0.0, 40.0)
     return p
 
 
@@ -827,7 +920,7 @@ def _expand_title_card(p, w, h, dur):
         'fill': p['bg_color'],
         'fillOpacity': p['bg_opacity'],
         'stroke': p['accent_color'],
-        'strokeWidth': 3.0,
+        'strokeWidth': 1.5,
         'effects': [
             {'name': 'Linear Wipe', 'values': {'completion': 100.0, 'angle': -90.0, 'feather': 28.0}},
         ],
@@ -870,9 +963,10 @@ def _expand_title_card(p, w, h, dur):
         'name': 'title_main',
         'text': p['title'],
         'size': title_sz,
+        'font_role': p.get('_font_role') or 'serif',
         'color': p['text_color'],
         'stroke_color': p['stroke_color'],
-        'stroke_width': max(2.0, round(title_sz * 0.055, 1)),
+        'stroke_width': max(1.5, round(title_sz * 0.04, 1)),
         'justify': 'center',
         'position': [cx, title_y],
         'styles': ['dropShadow'],
@@ -965,9 +1059,10 @@ def _expand_lower_third(p, w, h, dur):
         'name': 'lt_title',
         'text': p['title'],
         'size': title_sz,
+        'font_role': p.get('_font_role') or 'sans',
         'color': p['text_color'],
-        'stroke_color': '#08101C',
-        'stroke_width': 2.0,
+        'stroke_color': '#0A0A0C',
+        'stroke_width': 1.5,
         'justify': p['align'],
         'position': [text_x, title_y],
         'styles': ['dropShadow'],
@@ -987,8 +1082,8 @@ def _expand_lower_third(p, w, h, dur):
             'text': p['subtitle'],
             'size': sub_sz,
             'color': p['accent_color'],
-            'stroke_color': '#08101C',
-            'stroke_width': 1.5,
+            'stroke_color': '#0A0A0C',
+            'stroke_width': 1.0,
             'justify': p['align'],
             'position': [text_x, sub_y],
             'styles': ['dropShadow'],
@@ -1245,8 +1340,8 @@ def _expand_progress_banner(p, w, h, dur):
             'text': p['label'],
             'size': lbl_sz,
             'color': p['text_color'],
-            'stroke_color': '#0B1220',
-            'stroke_width': 2.0,
+            'stroke_color': '#0A0A0C',
+            'stroke_width': 1.5,
             'justify': 'left',
             'position': [lbl_x, lbl_y],
             'styles': ['dropShadow'],
@@ -1313,7 +1408,8 @@ def _expand_chapter_opener(p, w, h, dur):
         'name': 'chapter_badge_text',
         'text': p['badge'],
         'size': badge_sz,
-        'color': '#0B1220',
+        'font_role': 'mono',
+        'color': '#0A0A0C',
         'stroke': False,
         'stroke_width': 0.0,
         'justify': 'center',
@@ -1353,9 +1449,10 @@ def _expand_chapter_opener(p, w, h, dur):
         'name': 'chapter_title',
         'text': p['title'],
         'size': title_sz,
+        'font_role': p.get('_font_role') or 'serif',
         'color': p['text_color'],
-        'stroke_color': '#0B1220',
-        'stroke_width': max(2.0, round(title_sz * 0.055, 1)),
+        'stroke_color': '#0A0A0C',
+        'stroke_width': max(1.5, round(title_sz * 0.04, 1)),
         'justify': 'center',
         'position': [cx, round(title_cy + title_sz * 0.34, 2)],
         'styles': ['dropShadow'],
@@ -1373,8 +1470,8 @@ def _expand_chapter_opener(p, w, h, dur):
             'text': p['subtitle'],
             'size': sub_sz,
             'color': p['accent_color'],
-            'stroke_color': '#0B1220',
-            'stroke_width': max(1.5, round(sub_sz * 0.05, 1)),
+            'stroke_color': '#0A0A0C',
+            'stroke_width': max(1.0, round(sub_sz * 0.04, 1)),
             'justify': 'center',
             'position': [cx, round(sub_cy + sub_sz * 0.34, 2)],
             'styles': ['dropShadow'],
@@ -3079,8 +3176,8 @@ def _expand_fancy_callout(p, w, h, dur):
             'glow': {'based': 1, 'threshold': 38.0, 'radius': 28.0, 'intensity': 1.25},
         },
         'variety_stroke': {
-            'color': '#FACC15', 'stroke_color': '#EC4899', 'stroke_width': 11.0,
-            'glow': {'based': 1, 'threshold': 60.0, 'radius': 16.0, 'intensity': 0.65},
+            'color': '#E5A95C', 'stroke_color': '#E6392A', 'stroke_width': 9.0,
+            'glow': {'based': 1, 'threshold': 60.0, 'radius': 16.0, 'intensity': 0.55},
         },
         'neon_bevel': {
             'color': '#FFFFFF', 'stroke_color': '#3B82F6', 'stroke_width': 5.5,
@@ -3194,9 +3291,9 @@ def _expand_fancy_callout(p, w, h, dur):
             'name': 'fc_callout_sub',
             'text': p['subtitle'],
             'size': sub_sz,
-            'color': '#F8FAFC',
+            'color': '#F4F1EA',
             'stroke': True,
-            'stroke_color': '#0F172A',
+            'stroke_color': '#0A0A0C',
             'stroke_width': round(max(2.0, 3.0 * k), 2),
             'justify': 'center',
             'position': [cx, sub_y],
@@ -3367,7 +3464,7 @@ def _expand_reaction_circle_pip(p, w, h, dur):
         layers.append({
             'type': 'text', 'name': 'reaction_badge', 'text': p['badge'],
             'size': b_sz, 'color': p['badge_color'],
-            'stroke': True, 'stroke_color': '#0F172A', 'stroke_width': max(2.0, round(b_sz * 0.1, 1)),
+            'stroke': True, 'stroke_color': '#0A0A0C', 'stroke_width': max(2.0, round(b_sz * 0.1, 1)),
             'justify': 'center', 'position': [bx, round(by + b_sz * 0.34, 2)],
             'styles': ['dropShadow'],
             'keyframes': [
@@ -3378,63 +3475,196 @@ def _expand_reaction_circle_pip(p, w, h, dur):
     return layers
 
 
+def _eval_ease_out_pair(keys, fallback, t):
+    if not keys or len(keys) < 2:
+        return [float(fallback[0]), float(fallback[1])]
+    t0, t1 = float(keys[0]['time']), float(keys[-1]['time'])
+    v0, v1 = keys[0]['value'], keys[-1]['value']
+    if t1 <= t0 + 1e-9 or t <= t0:
+        u = 0.0
+    elif t >= t1:
+        u = 1.0
+    else:
+        raw_u = (float(t) - t0) / (t1 - t0)
+        u = 1.0 - (1.0 - raw_u) ** 3
+    return [
+        float(v0[0]) + (float(v1[0]) - float(v0[0])) * u,
+        float(v0[1]) + (float(v1[1]) - float(v0[1])) * u,
+    ]
+
+
+def subject_interleave_plane_transforms(p, w, h, dur):
+    """Shared static and parallax keyframe transforms for subject_interleave_stage expansion and audit."""
+    cx, cy = round(w * 0.5, 2), round(h * 0.5, 2)
+    dur_r = round(float(dur), 4)
+    depth = float(p.get('parallax_depth', 0.0))
+    use_parallax = depth > 1e-4 and dur_r >= 0.05
+
+    cam_motion = str(p.get('camera_motion', 'push'))
+    s0 = round(float(p.get('rig_scale_start', 100.0)), 2)
+    s1 = round(float(p.get('rig_scale_end', 108.0)), 2)
+    rig_has_scale = cam_motion != 'static' and abs(s1 - s0) >= 0.05
+    rig_has_drift = cam_motion == 'drift'
+    rig_dx = round(w * 0.015, 2) if rig_has_drift else 0.0
+    rig_dy = round(h * 0.012, 2) if rig_has_drift else 0.0
+
+    rig = {
+        'position': [cx, cy],
+        'position_keys': (
+            [
+                {'time': 0.0, 'value': [round(cx - rig_dx, 2), round(cy + rig_dy, 2)]},
+                {'time': dur_r, 'value': [round(cx + rig_dx, 2), round(cy - rig_dy, 2)]},
+            ]
+            if rig_has_drift else None
+        ),
+        'scale': [s0, s0] if rig_has_scale else [100.0, 100.0],
+        'scale_keys': (
+            [{'time': 0.0, 'value': [s0, s0]}, {'time': dur_r, 'value': [s1, s1]}]
+            if rig_has_scale else None
+        ),
+    }
+
+    bg_s1 = round(100.0 + 3.0 * depth, 2)
+    bg_dx = round(w * 0.008 * depth, 2)
+    background = {
+        'position': [cx, cy],
+        'position_keys': (
+            [
+                {'time': 0.0, 'value': [round(cx + bg_dx, 2), cy]},
+                {'time': dur_r, 'value': [round(cx - bg_dx, 2), cy]},
+            ]
+            if use_parallax else None
+        ),
+        'scale': [100.0, 100.0],
+        'scale_keys': (
+            [{'time': 0.0, 'value': [100.0, 100.0]}, {'time': dur_r, 'value': [bg_s1, bg_s1]}]
+            if use_parallax else None
+        ),
+    }
+
+    mid_s1 = round(100.0 + 6.5 * depth, 2)
+    mid_dx = round(w * 0.022 * depth, 2)
+    hx = round(w * float(p.get('headline_image_x', 0.5)), 2)
+    hy_img = round(h * float(p.get('headline_image_y', 0.5)), 2)
+    headline_image = {
+        'position': [hx, hy_img],
+        'position_keys': (
+            [
+                {'time': 0.0, 'value': [round(hx - mid_dx, 2), hy_img]},
+                {'time': dur_r, 'value': [round(hx + mid_dx, 2), hy_img]},
+            ]
+            if use_parallax else None
+        ),
+        'scale': [100.0, 100.0],
+        'scale_keys': (
+            [{'time': 0.0, 'value': [100.0, 100.0]}, {'time': dur_r, 'value': [mid_s1, mid_s1]}]
+            if use_parallax else None
+        ),
+    }
+
+    fg_sc = round(float(p.get('fg_scale', 100.0)), 2)
+    fg_s1 = round(fg_sc * (1.0 + 0.095 * depth), 2)
+    fg_dx = round(w * 0.012 * depth, 2)
+    foreground = {
+        'position': [cx, cy],
+        'position_keys': (
+            [
+                {'time': 0.0, 'value': [cx, cy]},
+                {'time': dur_r, 'value': [round(cx - fg_dx, 2), cy]},
+            ]
+            if use_parallax else None
+        ),
+        'scale': [fg_sc, fg_sc],
+        'scale_keys': (
+            [{'time': 0.0, 'value': [fg_sc, fg_sc]}, {'time': dur_r, 'value': [fg_s1, fg_s1]}]
+            if use_parallax else None
+        ),
+    }
+
+    return {
+        'width': w,
+        'height': h,
+        'duration': dur_r,
+        'center': [cx, cy],
+        'use_parallax': use_parallax,
+        'mid_s1': mid_s1,
+        'mid_dx': mid_dx,
+        'rig': rig,
+        'background': background,
+        'headline_image': headline_image,
+        'foreground': foreground,
+    }
+
+
+def eval_subject_interleave_plane(transforms, plane_name, t):
+    """Evaluate composition-space [px, py] and [sx, sy] (%) for a plane at time t under interleave_rig."""
+    plane = transforms[plane_name]
+    rig = transforms['rig']
+    rig_pos0 = _eval_ease_out_pair(rig['position_keys'], rig['position'], 0.0)
+    rig_pos_t = _eval_ease_out_pair(rig['position_keys'], rig['position'], t)
+    rig_sc0 = _eval_ease_out_pair(rig['scale_keys'], rig['scale'], 0.0)
+    rig_sc_t = _eval_ease_out_pair(rig['scale_keys'], rig['scale'], t)
+    r_sx = rig_sc_t[0] / rig_sc0[0] if abs(rig_sc0[0]) > 1e-6 else 1.0
+    r_sy = rig_sc_t[1] / rig_sc0[1] if abs(rig_sc0[1]) > 1e-6 else 1.0
+
+    loc_pos_t = _eval_ease_out_pair(plane['position_keys'], plane['position'], t)
+    loc_sc_t = _eval_ease_out_pair(plane['scale_keys'], plane['scale'], t)
+    return {
+        'position': [
+            round(rig_pos_t[0] + (loc_pos_t[0] - rig_pos0[0]) * r_sx, 4),
+            round(rig_pos_t[1] + (loc_pos_t[1] - rig_pos0[1]) * r_sy, 4),
+        ],
+        'scale': [
+            round(loc_sc_t[0] * r_sx, 4),
+            round(loc_sc_t[1] * r_sy, 4),
+        ],
+    }
+
+
 def _expand_subject_interleave_stage(p, w, h, dur):
     """Master-rigged subject cutout + behind-subject headline/ring + front-torso ring interleave & kicker."""
-    cx, cy = round(w * 0.5, 2), round(h * 0.5, 2)
+    planes = subject_interleave_plane_transforms(p, w, h, dur)
+    cx, cy = planes['center']
     unit = min(w, h)
-    dur_r = round(dur, 4)
+    dur_r = planes['duration']
+    use_parallax = planes['use_parallax']
 
     rig_kfs = []
-    if p['camera_motion'] != 'static':
-        s0, s1 = round(p['rig_scale_start'], 2), round(p['rig_scale_end'], 2)
-        if abs(s1 - s0) >= 0.05:
-            rig_kfs.append({
-                'path': 'transform/scale',
-                'keys': [{'time': 0.0, 'value': [s0, s0]}, {'time': dur_r, 'value': [s1, s1]}],
-                'interpolation': 'easeOut',
-            })
-        if p['camera_motion'] == 'drift':
-            dx = round(w * 0.015, 2)
-            dy = round(h * 0.012, 2)
-            rig_kfs.append({
-                'path': 'transform/position',
-                'keys': [{'time': 0.0, 'value': [round(cx - dx, 2), round(cy + dy, 2)]}, {'time': dur_r, 'value': [round(cx + dx, 2), round(cy - dy, 2)]}],
-                'interpolation': 'easeOut',
-            })
+    if planes['rig']['scale_keys']:
+        rig_kfs.append({
+            'path': 'transform/scale',
+            'keys': planes['rig']['scale_keys'],
+            'interpolation': 'easeOut',
+        })
+    if planes['rig']['position_keys']:
+        rig_kfs.append({
+            'path': 'transform/position',
+            'keys': planes['rig']['position_keys'],
+            'interpolation': 'easeOut',
+        })
 
     layers = [{
         'type': 'null',
         'name': 'interleave_rig',
-        'position': [cx, cy],
+        'position': planes['rig']['position'],
         **({'keyframes': rig_kfs} if rig_kfs else {}),
     }]
-    depth = float(p.get('parallax_depth', 0.0))
-    use_parallax = depth > 1e-4 and dur_r >= 0.05
 
     if p['background']:
+        bg_tf = planes['background']
         bg_layer = {
             'type': 'footage',
             'name': 'interleave_bg',
             'path': p['background'],
             'time': 0.0,
             'out': dur_r,
-            'position': [cx, cy],
+            'position': bg_tf['position'],
             'parent': {'layer': 'interleave_rig'},
         }
         if use_parallax:
-            bg_s1 = round(100.0 + 3.0 * depth, 2)
-            bg_dx = round(w * 0.008 * depth, 2)
             bg_layer['keyframes'] = [
-                {
-                    'path': 'transform/scale',
-                    'keys': [{'time': 0.0, 'value': [100.0, 100.0]}, {'time': dur_r, 'value': [bg_s1, bg_s1]}],
-                    'interpolation': 'easeOut',
-                },
-                {
-                    'path': 'transform/position',
-                    'keys': [{'time': 0.0, 'value': [round(cx + bg_dx, 2), cy]}, {'time': dur_r, 'value': [round(cx - bg_dx, 2), cy]}],
-                    'interpolation': 'easeOut',
-                },
+                {'path': 'transform/scale', 'keys': bg_tf['scale_keys'], 'interpolation': 'easeOut'},
+                {'path': 'transform/position', 'keys': bg_tf['position_keys'], 'interpolation': 'easeOut'},
             ]
         layers.append(bg_layer)
 
@@ -3475,8 +3705,8 @@ def _expand_subject_interleave_stage(p, w, h, dur):
             {'path': 'transform/opacity', 'keys': _clamp_monotone_keys([{'time': 0.0, 'value': 0.0}, {'time': h_in, 'value': 100.0}, *h_out], dur_r), 'interpolation': 'easeOut'},
         ]
         if use_parallax:
-            mid_s1 = round(100.0 + 6.5 * depth, 2)
-            mid_dx = round(w * 0.022 * depth, 2)
+            mid_s1 = planes['mid_s1']
+            mid_dx = planes['mid_dx']
             hl_kfs.extend([
                 {'path': 'transform/scale', 'keys': [{'time': 0.0, 'value': [100.0, 100.0]}, {'time': dur_r, 'value': [mid_s1, mid_s1]}], 'interpolation': 'easeOut'},
                 {'path': 'transform/position', 'keys': [{'time': 0.0, 'value': [round(cx - mid_dx, 2), hy]}, {'time': dur_r, 'value': [round(cx + mid_dx, 2), hy]}], 'interpolation': 'easeOut'},
@@ -3495,15 +3725,14 @@ def _expand_subject_interleave_stage(p, w, h, dur):
         })
 
     if p.get('headline_image'):
+        hl_img_tf = planes['headline_image']
         img_kfs = [
             {'path': 'transform/opacity', 'keys': _clamp_monotone_keys([{'time': 0.0, 'value': 0.0}, {'time': h_in, 'value': 100.0}, *h_out], dur_r), 'interpolation': 'easeOut'},
         ]
         if use_parallax:
-            mid_s1 = round(100.0 + 6.5 * depth, 2)
-            mid_dx = round(w * 0.022 * depth, 2)
             img_kfs.extend([
-                {'path': 'transform/scale', 'keys': [{'time': 0.0, 'value': [100.0, 100.0]}, {'time': dur_r, 'value': [mid_s1, mid_s1]}], 'interpolation': 'easeOut'},
-                {'path': 'transform/position', 'keys': [{'time': 0.0, 'value': [round(cx - mid_dx, 2), cy]}, {'time': dur_r, 'value': [round(cx + mid_dx, 2), cy]}], 'interpolation': 'easeOut'},
+                {'path': 'transform/scale', 'keys': hl_img_tf['scale_keys'], 'interpolation': 'easeOut'},
+                {'path': 'transform/position', 'keys': hl_img_tf['position_keys'], 'interpolation': 'easeOut'},
             ])
         layers.append({
             'type': 'footage',
@@ -3511,36 +3740,26 @@ def _expand_subject_interleave_stage(p, w, h, dur):
             'path': p['headline_image'],
             'time': 0.0,
             'out': dur_r,
-            'position': [cx, cy],
+            'position': hl_img_tf['position'],
             'parent': {'layer': 'interleave_rig'},
             'keyframes': img_kfs,
         })
 
-    fg_sc = round(p['fg_scale'], 2)
+    fg_tf = planes['foreground']
     fg_layer = {
         'type': 'footage',
         'name': 'interleave_fg',
         'path': p['foreground'],
         'time': 0.0,
         'out': dur_r,
-        'position': [cx, cy],
-        'scale': [fg_sc, fg_sc],
+        'position': fg_tf['position'],
+        'scale': fg_tf['scale'],
         'parent': {'layer': 'interleave_rig'},
     }
     if use_parallax:
-        fg_s1 = round(fg_sc * (1.0 + 0.095 * depth), 2)
-        fg_dx = round(w * 0.012 * depth, 2)
         fg_layer['keyframes'] = [
-            {
-                'path': 'transform/scale',
-                'keys': [{'time': 0.0, 'value': [fg_sc, fg_sc]}, {'time': dur_r, 'value': [fg_s1, fg_s1]}],
-                'interpolation': 'easeOut',
-            },
-            {
-                'path': 'transform/position',
-                'keys': [{'time': 0.0, 'value': [cx, cy]}, {'time': dur_r, 'value': [round(cx - fg_dx, 2), cy]}],
-                'interpolation': 'easeOut',
-            },
+            {'path': 'transform/scale', 'keys': fg_tf['scale_keys'], 'interpolation': 'easeOut'},
+            {'path': 'transform/position', 'keys': fg_tf['position_keys'], 'interpolation': 'easeOut'},
         ]
     layers.append(fg_layer)
 
@@ -3587,7 +3806,7 @@ def _expand_subject_interleave_stage(p, w, h, dur):
             'size': [bw, bh],
             'cornerRadius': round(bh * 0.5, 1),
             'position': [cx, ky],
-            'fill': '#0F172A',
+            'fill': '#0A0A0C',
             'fillOpacity': 84.0,
             'stroke': p['accent_color'],
             'strokeWidth': 2.5,
@@ -3678,9 +3897,9 @@ def _expand_progressive_split_reveal(p, w, h, dur):
                 'name': f'split_label_{idx + 1}',
                 'text': labels[idx],
                 'size': lsz,
-                'color': '#FFFFFF',
+                'color': '#F4F1EA',
                 'stroke': True,
-                'stroke_color': '#0F172A',
+                'stroke_color': '#0A0A0C',
                 'stroke_width': max(2.0, round(lsz * 0.1, 1)),
                 'justify': 'center',
                 'position': [lx, ly],
@@ -3801,19 +4020,212 @@ def _expand_text_video_knockout(p, w, h, dur):
     return layers
 
 
+def _expand_editorial_title(p, w, h, dur):
+    """Borderless contemporary magazine/cinema title: hairline rule, kicker, oversized display text, no box/glow."""
+    unit = min(w, h)
+    dur_r = round(dur, 4)
+    title_sz = round(max(36.0, min(124.0, unit * 0.088)), 1)
+    kicker_sz = round(max(16.0, min(28.0, unit * 0.022)), 1)
+    sub_sz = round(max(18.0, min(36.0, title_sz * 0.34)), 1)
+    margin_x = round(max(64.0, w * 0.075), 2)
+    align = p['align']
+    if align == 'left':
+        anchor_x = margin_x
+    elif align == 'right':
+        anchor_x = round(w - margin_x, 2)
+    else:
+        anchor_x = round(w * 0.5, 2)
+
+    cy = round(h * p['position_y'], 2)
+    t_in = round(min(0.45, dur * 0.28), 3)
+    fade_out = round(min(0.32, dur * 0.18), 3)
+    out_keys = _fade_out_keys(dur, fade_out) if dur >= 0.5 else []
+
+    rule_w = round(w * p['rule_width_ratio'], 2)
+    if align == 'left':
+        rule_x = round(anchor_x + rule_w * 0.5, 2)
+    elif align == 'right':
+        rule_x = round(anchor_x - rule_w * 0.5, 2)
+    else:
+        rule_x = anchor_x
+
+    layers = []
+    # Hairline rule (no card box, no border, no neon glow)
+    rule_y = round(cy - title_sz * 0.92, 2)
+    layers.append({
+        'type': 'shape',
+        'kind': 'rect',
+        'name': 'editorial_hairline',
+        'size': [rule_w, 2.0],
+        'position': [rule_x, rule_y],
+        'fill': p['accent_color'],
+        'fillOpacity': 100.0,
+        'strokeWidth': 0.0,
+        'keyframes': [
+            {'path': 'transform/scale', 'keys': [{'time': 0.0, 'value': [0.0, 100.0]}, {'time': t_in, 'value': [100.0, 100.0]}], 'interpolation': 'easyEaseOut'},
+            *([{'path': 'transform/opacity', 'keys': out_keys, 'interpolation': 'easeOut'}] if out_keys else []),
+        ],
+    })
+
+    if p['kicker']:
+        layers.append({
+            'type': 'text',
+            'name': 'editorial_kicker',
+            'text': p['kicker'],
+            'size': kicker_sz,
+            'font_role': 'mono',
+            'color': p['accent_color'],
+            'justify': align,
+            'position': [anchor_x, round(rule_y - kicker_sz * 0.65, 2)],
+            'styles': ['dropShadow'],
+            'keyframes': [
+                {'path': 'transform/opacity', 'keys': _clamp_monotone_keys([{'time': 0.0, 'value': 0.0}, {'time': round(t_in * 0.85, 3), 'value': 95.0}, *out_keys], dur_r), 'interpolation': 'easeOut'},
+            ],
+        })
+
+    title_preset = 'trackingIn' if p['tracking_expand'] else 'fadeUpCharacters'
+    title_kfs = [
+        {
+            'path': 'text/animators/#1/selectors/#1/offset',
+            'keys': [{'time': 0.0, 'value': -100.0}, {'time': round(min(0.7, dur * 0.42), 3), 'value': 100.0}],
+            'interpolation': 'easyEaseOut',
+        },
+        {'path': 'transform/position', 'keys': [{'time': 0.0, 'value': [anchor_x, round(cy + 26.0, 2)]}, {'time': t_in, 'value': [anchor_x, cy]}], 'interpolation': 'easyEaseOut'},
+    ]
+    if out_keys:
+        title_kfs.append({'path': 'transform/opacity', 'keys': out_keys, 'interpolation': 'easeOut'})
+    layers.append({
+        'type': 'text',
+        'name': 'editorial_title_main',
+        'text': p['title'],
+        'size': title_sz,
+        'font_role': p.get('_font_role') or 'serif',
+        'color': p['text_color'],
+        'justify': align,
+        'position': [anchor_x, cy],
+        'styles': ['dropShadow'],
+        'text_preset': title_preset,
+        'keyframes': title_kfs,
+    })
+
+    if p['subtitle']:
+        sub_y = round(cy + title_sz * 0.68, 2)
+        sub_in = round(min(dur * 0.55, t_in + 0.16), 3)
+        layers.append({
+            'type': 'text',
+            'name': 'editorial_subtitle',
+            'text': p['subtitle'],
+            'size': sub_sz,
+            'color': p['text_color'],
+            'justify': align,
+            'position': [anchor_x, sub_y],
+            'styles': ['dropShadow'],
+            'keyframes': [
+                {'path': 'transform/opacity', 'keys': _clamp_monotone_keys([{'time': 0.0, 'value': 0.0}, {'time': sub_in, 'value': 84.0}, *out_keys], dur_r), 'interpolation': 'easeOut'},
+            ],
+        })
+    return layers
+
+
+def _expand_kinetic_slam_cut(p, w, h, dur):
+    """High-impact typographic slam / flash-cut bridge with overshoot, subtle shake, and zero dead-stop."""
+    unit = min(w, h)
+    dur_r = round(dur, 4)
+    cx, cy = round(w * 0.5, 2), round(h * 0.5, 2)
+    sz = round(max(64.0, min(280.0, unit * 0.165)), 1)
+    t_slam = round(min(0.14, dur * 0.24), 3)
+    t_flash = round(min(0.06, dur * 0.12), 3)
+    t_flash_end = round(min(dur_r, t_flash + 0.12), 3)
+    fade_out = round(min(0.18, dur * 0.22), 3)
+    out_keys = _fade_out_keys(dur, fade_out) if dur >= 0.35 else []
+
+    layers = []
+    if p['bg_opacity'] > 0.5:
+        layers.append({
+            'type': 'solid',
+            'name': 'slam_backdrop',
+            'color': p['bg_color'],
+            'opacity': p['bg_opacity'],
+            **({'keyframes': [{'path': 'transform/opacity', 'keys': _clamp_monotone_keys([{'time': 0.0, 'value': p['bg_opacity']}, {'time': max(0.01, dur_r - fade_out), 'value': p['bg_opacity']}, {'time': dur_r, 'value': 0.0}], dur_r), 'interpolation': 'easeOut'}]} if out_keys else {}),
+        })
+
+    if p['invert_flash']:
+        layers.append({
+            'type': 'solid',
+            'name': 'slam_flash',
+            'color': p['accent_color'],
+            'opacity': 0.0,
+            'blend_mode': 'Screen',
+            'keyframes': [
+                {'path': 'transform/opacity', 'keys': _clamp_monotone_keys([
+                    {'time': 0.0, 'value': 0.0},
+                    {'time': t_flash, 'value': 72.0},
+                    {'time': t_flash_end, 'value': 0.0},
+                ], dur_r), 'interpolation': 'easeOut'},
+            ],
+        })
+
+    sh = float(p['shake_px'])
+    pos_keys = _clamp_monotone_keys([
+        {'time': 0.0, 'value': [cx, round(cy + sz * 0.26, 2)]},
+        {'time': t_slam, 'value': [round(cx + sh, 2), round(cy + sz * 0.34 - sh * 0.7, 2)]},
+        {'time': round(min(dur_r, t_slam + 0.05), 3), 'value': [round(cx - sh * 0.6, 2), round(cy + sz * 0.34 + sh * 0.45, 2)]},
+        {'time': round(min(dur_r, t_slam + 0.11), 3), 'value': [cx, round(cy + sz * 0.34, 2)]},
+    ], dur_r)
+    scale_keys = _clamp_monotone_keys([
+        {'time': 0.0, 'value': [148.0, 148.0]},
+        {'time': t_slam, 'value': [100.0, 100.0]},
+        {'time': dur_r, 'value': [104.0, 104.0]},
+    ], dur_r)
+    main_kfs = [
+        {'path': 'transform/scale', 'keys': scale_keys, 'interpolation': 'easyEaseOut'},
+        {'path': 'transform/position', 'keys': pos_keys, 'interpolation': 'easeOut'},
+        {'path': 'transform/opacity', 'keys': _clamp_monotone_keys([{'time': 0.0, 'value': 0.0}, {'time': round(min(0.05, dur_r * 0.1), 3), 'value': 100.0}, *out_keys], dur_r), 'interpolation': 'easeOut'},
+    ]
+    layers.append({
+        'type': 'text',
+        'name': 'slam_main_text',
+        'text': p['text'],
+        'size': sz,
+        'font_role': 'display',
+        'color': p['text_color'],
+        'justify': 'center',
+        'position': [cx, round(cy + sz * 0.34, 2)],
+        'keyframes': main_kfs,
+    })
+
+    if p['subtext']:
+        sub_sz = round(max(18.0, min(42.0, sz * 0.24)), 1)
+        layers.append({
+            'type': 'text',
+            'name': 'slam_subtext',
+            'text': p['subtext'],
+            'size': sub_sz,
+            'font_role': 'mono',
+            'color': p['accent_color'],
+            'justify': 'center',
+            'position': [cx, round(cy + sz * 0.78, 2)],
+            'keyframes': [
+                {'path': 'transform/opacity', 'keys': _clamp_monotone_keys([{'time': 0.0, 'value': 0.0}, {'time': t_slam, 'value': 100.0}, *out_keys], dur_r), 'interpolation': 'easeOut'},
+            ],
+        })
+    return layers
+
+
 RECIPES = {
     'title_card': {
         'description': 'Centered rounded backdrop + accent line + main/subtitle text with wipe reveal, highlights, and drop shadow.',
         'params': {
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'title': 'required str (<=200)',
             'subtitle': 'optional str (<=240)',
             'highlights': 'optional [{start, end, color}] within title',
-            'accent_color': 'hex color (default #38BDF8)',
-            'text_color': 'hex color (default #FFFFFF)',
-            'bg_color': 'hex color (default #0F172A)',
+            'accent_color': 'hex color (default theme or #E5A95C)',
+            'text_color': 'hex color (default #F4F1EA)',
+            'bg_color': 'hex color (default theme or #0A0A0C)',
             'bg_opacity': '0..100 (default 82)',
-            'stroke_color': 'hex color (default #0B1220)',
-            'glow': 'bool (default true)',
+            'stroke_color': 'hex color (default #0A0A0C)',
+            'glow': 'bool (default false)',
             'text_preset': 'text preset or none (default fadeUpCharacters)',
             'position_y': '0.1..0.9 normalized vertical center (default 0.5)',
         },
@@ -3822,27 +4234,29 @@ RECIPES = {
     'lower_third': {
         'description': 'Broadcast speaker/topic lower-third bar with accent pill, directional wipe reveal, and text slide.',
         'params': {
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'title': 'required str (<=120)',
             'subtitle': 'optional str (<=180)',
-            'accent_color': 'hex color (default #38BDF8)',
-            'bg_color': 'hex color (default #0B1220)',
+            'accent_color': 'hex color (default theme or #E5A95C)',
+            'bg_color': 'hex color (default theme or #0A0A0C)',
             'bg_opacity': '0..100 (default 84)',
-            'text_color': 'hex color (default #FFFFFF)',
+            'text_color': 'hex color (default #F4F1EA)',
             'align': 'left | right (default left)',
             'position_y': '0.15..0.92 normalized vertical center (default 0.83)',
         },
         'builder': _expand_lower_third,
     },
     'keyword_callout': {
-        'description': 'High-contrast punchy kinetic word callout with multi-color highlights, text preset, shadow, and glow.',
+        'description': 'High-contrast punchy kinetic word callout with multi-color highlights, text preset, shadow, and optional glow.',
         'params': {
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'text': 'required str (<=160)',
             'highlights': 'optional [{start, end, color}] within text',
-            'color': 'hex color (default #FFFFFF)',
-            'stroke_color': 'hex color (default #0B1220)',
-            'stroke_width': '0..24 px (default 5)',
+            'color': 'hex color (default #F4F1EA)',
+            'stroke_color': 'hex color (default #0A0A0C)',
+            'stroke_width': '0..24 px (default 3)',
             'size': 'optional 16..300 px (default resolution-scaled)',
-            'glow': 'bool (default true)',
+            'glow': 'bool (default false)',
             'text_preset': 'text preset or none (default bounceInWords)',
             'position_y': '0.1..0.9 normalized vertical center (default 0.72)',
         },
@@ -3862,6 +4276,7 @@ RECIPES = {
     'kinetic_text': {
         'description': 'Per-character kinetic title from the reference AE projects: pop_bounce (scale-in + overshoot), tracking_sweep (squeezed fade-in), random_pop (random order), beat_wave / flash_sweep (highlight band on every beat).',
         'params': {
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'text': 'title text (required, <= 120 chars)',
             'style': 'pop_bounce | tracking_sweep | random_pop | beat_wave | flash_sweep | flicker_in | flicker_out (default pop_bounce)',
             'reveal': 'seconds of the reveal / sweep (defaults: pop 0.7, tracking 0.7, random/flicker 1.2, wave 0.35, flash 0.18)',
@@ -3869,8 +4284,8 @@ RECIPES = {
             'beats': 'beat_wave / flash_sweep: local times of each sweep (default [start])',
             'by_words': 'bool, animate per word instead of per character (default false)',
             'size': '16..300 px (default 11% of height)', 'position_y': '0.1..0.9 (default 0.5)',
-            'color': 'hex (default #FFFFFF)', 'accent_color': 'hex highlight for wave/flash (default #FFD23F)',
-            'stroke_color': 'hex (default #0B1220)', 'stroke_width': '0..24 px at 1080p (default 4)',
+            'color': 'hex (default #F4F1EA)', 'accent_color': 'hex highlight for wave/flash (default theme or #E5A95C)',
+            'stroke_color': 'hex (default #0A0A0C)', 'stroke_width': '0..24 px at 1080p (default 3)',
             'tracking': '-300..300 squeeze for tracking_sweep / beat_wave (default -36, reference value)',
             'seed': 'random_pop / flicker order seed (default 7)',
             'seed_sweep': '50..2000 randomSeed sweep delta for flicker_in / flicker_out (default 500)',
@@ -3902,12 +4317,13 @@ RECIPES = {
     'progress_banner': {
         'description': 'Chapter/step progress bar track with linear-wiped fill indicator and optional label.',
         'params': {
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'label': 'optional str (<=120)',
             'progress_start': '0..1 fraction (default 0.0)',
             'progress_end': '0..1 fraction (default 1.0)',
-            'bar_color': 'hex color (default #38BDF8)',
-            'track_color': 'hex color (default #1E293B)',
-            'text_color': 'hex color (default #FFFFFF)',
+            'bar_color': 'hex color (default theme or #E5A95C)',
+            'track_color': 'hex color (default #1C1C22)',
+            'text_color': 'hex color (default #F4F1EA)',
             'position': 'top | bottom (default bottom)',
         },
         'builder': _expand_progress_banner,
@@ -3915,16 +4331,17 @@ RECIPES = {
     'chapter_opener': {
         'description': 'Full-featured chapter opener with top number badge, animated divider, bold title, optional subtitle, and drop shadow.',
         'params': {
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'title': 'required str (<=120)',
             'badge': 'optional str (<=24, default 01)',
             'subtitle': 'optional str (<=200)',
             'highlights': 'optional [{start, end, color}] within title',
-            'accent_color': 'hex color (default #38BDF8)',
-            'text_color': 'hex color (default #FFFFFF)',
-            'bg_color': 'hex color (default #0B1220)',
+            'accent_color': 'hex color (default theme or #E5A95C)',
+            'text_color': 'hex color (default #F4F1EA)',
+            'bg_color': 'hex color (default theme or #0A0A0C)',
             'bg_opacity': '0..100 (default 78)',
             'card_style': 'card | minimal (default card)',
-            'glow': 'bool (default true)',
+            'glow': 'bool (default false)',
             'text_preset': 'text preset or none (default fadeUpCharacters)',
             'position_y': '0.15..0.85 normalized vertical center (default 0.5)',
         },
@@ -3933,14 +4350,15 @@ RECIPES = {
     'pip_card': {
         'description': 'Transparent-interior rounded picture-in-picture border frame with optional attached corner header pill.',
         'params': {
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'title': 'optional str (<=80)',
             'corner': 'top_left | top_right | bottom_left | bottom_right (default bottom_right)',
             'width_ratio': '0.18..0.65 frame width fraction (default 0.32)',
             'aspect': '0.4..2.5 width/height aspect ratio (default 1.7778)',
-            'border_color': 'hex color (default #38BDF8)',
-            'border_width': '1..24 px (default 6)',
-            'bg_color': 'hex color (default #0F172A)',
-            'text_color': 'hex color (default #FFFFFF)',
+            'border_color': 'hex color (default theme or #E5A95C)',
+            'border_width': '1..24 px (default 3)',
+            'bg_color': 'hex color (default theme or #0A0A0C)',
+            'text_color': 'hex color (default #F4F1EA)',
             'glow': 'bool (default false)',
         },
         'builder': _expand_pip_card,
@@ -3948,12 +4366,13 @@ RECIPES = {
     'split_screen_frame': {
         'description': 'Animated 2- or 3-panel split-screen divider overlay with optional panel corner labels and transparent interiors.',
         'params': {
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'layout': 'vertical_2 | horizontal_2 | vertical_3 (default vertical_2)',
-            'divider_color': 'hex color (default #FFFFFF)',
+            'divider_color': 'hex color (default #F4F1EA)',
             'divider_width': '2..32 px (default 6)',
             'labels': 'optional list of 2 (or 3 for vertical_3) panel strings',
-            'badge_color': 'hex color (default #0F172A)',
-            'text_color': 'hex color (default #FFFFFF)',
+            'badge_color': 'hex color (default theme or #0A0A0C)',
+            'text_color': 'hex color (default #F4F1EA)',
             'animate_in': '0..duration seconds (default min(0.35, duration*0.25))',
         },
         'builder': _expand_split_screen_frame,
@@ -3961,9 +4380,10 @@ RECIPES = {
     'wipe_transition': {
         'description': 'Two-tone angled directional wipe transition sweeping cleanly from transparent -> full coverage -> transparent.',
         'params': {
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'direction': 'left | right | up | down (default left)',
-            'color': 'hex color (default #0F172A)',
-            'accent_color': 'hex color (default #38BDF8)',
+            'color': 'hex color (default theme or #0A0A0C)',
+            'accent_color': 'hex color (default theme or #E5A95C)',
             'angle_offset': '-35..35 degrees (default 12)',
             'feather': '0..100 px (default 16)',
             'peak_hold': '0..0.5 midpoint hold fraction (default 0.12)',
@@ -4023,12 +4443,13 @@ RECIPES = {
     'parallax_3d_scene': {
         'description': 'True two-node 3D camera + Z-depth foreground/background parallax scene with optional title, burst clones, and orbit energy rings.',
         'params': {
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'background': 'required local background plate path (placed at z=+320)',
             'foreground': 'required local RGBA/ProRes 4444 foreground path (placed at z=0)',
             'title': 'optional hero title text (<=120)',
             'subtitle': 'optional hero subtitle text (<=160)',
-            'accent_color': 'hex color (default #38BDF8)',
-            'secondary_color': 'hex color (default #A855F7)',
+            'accent_color': 'hex color (default theme or #E5A95C)',
+            'secondary_color': 'hex color (default theme or #D97757)',
             'bg_exposure': '-3..3 EV background darkening (default -0.5)',
             'camera_pan_x': '-400..400 px horizontal camera pan span (default 90)',
             'camera_zoom_delta': '-400..400 px camera zoom push delta (default 90)',
@@ -4042,12 +4463,12 @@ RECIPES = {
         'params': {
             'foreground': 'required local RGBA/ProRes 4444 cutout path',
             'background': 'optional local background plate path (omit for transparent V1 composite)',
-            'theme': 'optional editorial_scrapbook | neon_cyber | cinema_clean preset',
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'title': 'optional archival headline text (<=80)',
             'subtitle': 'optional secondary subtitle text (<=120)',
-            'accent_color': 'hex color (default theme or #A855F7)',
-            'secondary_color': 'hex color (default theme or #38BDF8)',
-            'bg_color': 'hex color for badge backing (default theme or #0D0B16)',
+            'accent_color': 'hex color (default theme or #E5A95C)',
+            'secondary_color': 'hex color (default theme or #D97757)',
+            'bg_color': 'hex color for badge backing (default theme or #0A0A0C)',
             'ring_count': '1..3 rotating orbital rings (default 2)',
             'ring_speed': '-360..360 deg/s rotation speed (default 48.0)',
             'focus_pull_s': '0..2.0 seconds initial Gaussian focus pull (default 0.35)',
@@ -4062,13 +4483,13 @@ RECIPES = {
     'editorial_card': {
         'description': 'Transparent-interior multi-panel scrapbook / split editorial frames with snap-in scale, optional header, and dark-backed tags.',
         'params': {
-            'theme': 'optional editorial_scrapbook | neon_cyber | cinema_clean preset',
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'panels': '1..3 transparent framed windows (default 3)',
             'labels': 'optional array of panel badge strings matching panels count',
             'header': 'optional top editorial header pill (<=80)',
-            'border_color': 'hex color (default theme or #F8FAFC)',
-            'accent_color': 'hex color (default theme or #A855F7)',
-            'badge_bg': 'hex color for tag pills (default theme or #0D0B16)',
+            'border_color': 'hex color (default theme or #F4F1EA)',
+            'accent_color': 'hex color (default theme or #E5A95C)',
+            'badge_bg': 'hex color for tag pills (default theme or #0A0A0C)',
             'border_width': '2..20 px border thickness (default 6)',
             'gap_px': '8..80 px inter-panel gap (default 24)',
             'margin_ratio': '0.04..0.20 outer stage margin fraction (default 0.08)',
@@ -4113,6 +4534,7 @@ RECIPES = {
     'ghost_clone_echo': {
         'description': 'Stepped chromatic time/motion echo clones fanning out behind a crisp RGBA hero subject cutout.',
         'params': {
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'foreground': 'required local RGBA/ProRes 4444 subject cutout path',
             'background': 'optional local background plate path',
             'clones': '2..6 trailing echo copies (default 4)',
@@ -4120,8 +4542,8 @@ RECIPES = {
             'spread_x': '-220..220 horizontal offset px at 1080p per clone (default 28)',
             'spread_y': '-160..160 vertical offset px at 1080p per clone (default 0)',
             'scale_step': '-12..12 percent scale delta per clone (default -3)',
-            'tint_color': 'hex color for first echo trail (default #38BDF8)',
-            'secondary_color': 'hex color blended toward trailing clone (default #A855F7)',
+            'tint_color': 'hex color for first echo trail (default theme or #E5A95C)',
+            'secondary_color': 'hex color blended toward trailing clone (default theme or #E6392A)',
             'blend_mode': 'Screen | Add | Normal (default Screen)',
             'peak_opacity': '15..95 opacity percent for nearest clone (default 64)',
             'glow': 'bool subtle bloom on echo trails (default true)',
@@ -4194,12 +4616,13 @@ RECIPES = {
     'vertical_chapter_rail': {
         'description': 'Top-side vertical frosted progress rail with animated vertical fill and chapter label.',
         'params': {
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'label': 'required short section label (<=24 chars)',
             'progress_start': '0..1 initial progress fill fraction (default 0.0)',
             'progress_end': '0..1 final progress fill fraction (default 1.0)',
-            'accent_color': 'hex color for fill bar (default #38BDF8)',
-            'label_color': 'hex color for chapter text (default #EF4444)',
-            'bg_color': 'hex color for rail track (default #F8FAFC)',
+            'accent_color': 'hex color for fill bar (default theme or #E5A95C)',
+            'label_color': 'hex color for chapter text (default theme or #E6392A)',
+            'bg_color': 'hex color for rail track (default theme or #F4F0E8)',
             'bg_opacity': '10..100 rail background opacity (default 82)',
             'side': 'left | right placement side (default left)',
         },
@@ -4210,23 +4633,26 @@ RECIPES = {
         'params': {
             'corner': 'top_left | top_right | bottom_left | bottom_right (default top_right)',
             'diameter_ratio': '0.16..0.45 ring diameter relative to frame short edge (default 0.26)',
-            'border_color': 'hex ring stroke color (default #FFFFFF)',
+            'border_color': 'hex ring stroke color (default #F4F1EA)',
             'border_width': '2..20 px ring stroke thickness (default 7)',
             'badge': 'optional comic accent tag e.g. "!!!" (<=12 chars)',
-            'badge_color': 'hex color for badge text (default #FACC15)',
+            'badge_color': 'hex color for badge text (default #E5A95C)',
         },
         'builder': _expand_reaction_circle_pip,
     },
     'subject_interleave_stage': {
         'description': 'Master-rigged subject foreground/midground/background interleave with behind-subject headline, split ring wrap, and front kicker.',
         'params': {
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'foreground': 'required local RGBA/ProRes4444 cutout video or image',
             'background': 'optional local background video/image (omit for transparent stage)',
             'headline_image': 'optional local RGBA graphic/typography plate composited behind foreground (supports 3D parallax)',
+            'headline_image_x': '0.0..1.0 normalized horizontal center of headline_image (default 0.5)',
+            'headline_image_y': '0.0..1.0 normalized vertical center of headline_image (default 0.5)',
             'headline': 'optional giant behind-subject headline (<=80)',
             'kicker': 'optional foreground pill kicker (<=60)',
-            'accent_color': 'hex ring/pill border color (default #38BDF8)',
-            'text_color': 'hex text color (default #FFFFFF)',
+            'accent_color': 'hex ring/pill border color (default theme or #E5A95C)',
+            'text_color': 'hex text color (default #F4F1EA)',
             'ring_count': '0..2 interleaved geometric rings (default 1)',
             'ring_speed': '-360..360 deg/s rotation (default 42)',
             'interleave_split': '0.0..0.9 normalized torso front-wrap boundary (default 0.54)',
@@ -4259,14 +4685,15 @@ RECIPES = {
     'text_video_knockout': {
         'description': 'Display text alpha track-matte filled with live moving video, subtle zoom, optional backdrop and outline.',
         'params': {
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)})',
             'video': 'required local video/image filling the text silhouette',
             'text': 'required display text (<=36 chars)',
             'subtitle': 'optional subtitle beneath display text (<=80)',
-            'bg_color': 'hex poster backdrop color (default #050811)',
+            'bg_color': 'hex poster backdrop color (default theme or #0A0A0C)',
             'bg_opacity': '0..100 backdrop opacity, 0 omits opaque poster background (default 92)',
-            'stroke_color': 'hex optional glyph outline color (default #FFFFFF)',
+            'stroke_color': 'hex optional glyph outline color (default #F4F1EA)',
             'stroke_width': '0..16 px glyph outline width (default 2)',
-            'subtitle_color': 'hex subtitle color (default #CBD5E1)',
+            'subtitle_color': 'hex subtitle color (default #D6D1C7)',
             'size': 'optional 48..420 px font size',
             'zoom_start': '80..140 initial fill video scale (default 100)',
             'zoom_end': '80..180 ending fill video scale (default 112)',
@@ -4274,6 +4701,38 @@ RECIPES = {
         },
         'builder': _expand_text_video_knockout,
     },
+    'editorial_title': {
+        'description': 'Borderless contemporary magazine/cinema title with animated hairline rule, kicker, oversized display typography, and zero card box or neon glow.',
+        'params': {
+            'title': 'required str (<=120)',
+            'kicker': 'optional str (<=60)',
+            'subtitle': 'optional str (<=160)',
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)}) (default swiss_editorial)',
+            'align': 'left | center | right (default left)',
+            'text_color': 'hex color (default #F4F1EA)',
+            'accent_color': 'hex color (default theme accent)',
+            'position_y': '0.15..0.85 normalized vertical center (default 0.48)',
+            'rule_width_ratio': '0.12..0.85 hairline width ratio (default 0.42)',
+            'tracking_expand': 'bool (default true, uses trackingIn vs fadeUpCharacters)',
+        },
+        'builder': _expand_editorial_title,
+    },
+    'kinetic_slam_cut': {
+        'description': 'High-impact full-frame typographic slam / flash-cut bridge with overshoot, micro-shake, and continuous drift.',
+        'params': {
+            'text': 'required str (<=40)',
+            'subtext': 'optional str (<=48)',
+            'theme': f'optional theme ({", ".join(STYLE_THEMES)}) (default brutalist_kinetic)',
+            'accent_color': 'hex color (default theme accent)',
+            'text_color': 'hex color (default #F5F5F0)',
+            'bg_color': 'hex color (default theme bg_color)',
+            'bg_opacity': '0..100 backdrop opacity, 0 omits backdrop (default 88)',
+            'invert_flash': 'bool (default true)',
+            'shake_px': '0..40 impact shake amplitude px (default 10)',
+        },
+        'builder': _expand_kinetic_slam_cut,
+    },
+    **ec_motion_recipes.EC_MOTION_RECIPES,
 }
 
 
@@ -4291,12 +4750,15 @@ def validate_recipe_spec(spec):
     if not isinstance(recipe, str) or recipe not in RECIPES:
         raise ValueError(f'Unknown overlay recipe: {recipe!r}; choose from {", ".join(sorted(RECIPES))}')
     duration = _check_num(spec.get('duration'), 'overlay.duration', 0.04, 3600.0)
-    return _validate_params(recipe, spec.get('params'), duration)
+    fps = _check_num(spec.get('fps', 30.0), 'overlay.fps', 1.0, 120.0)
+    return _validate_params(recipe, spec.get('params'), duration, fps=fps)
 
 
 def expand_recipe(spec, *, width=1920, height=1080, fps=30.0):
     """Expand an overlay recipe spec into concrete declarative EffectCraft layers."""
-    params = validate_recipe_spec(spec)
+    spec_with_fps = dict(spec)
+    spec_with_fps.setdefault('fps', fps)
+    params = validate_recipe_spec(spec_with_fps)
     w = int(spec.get('width', width))
     h = int(spec.get('height', height))
     rate = float(spec.get('fps', fps))

@@ -682,6 +682,177 @@ class KnowledgeCodeCapabilitiesTests(unittest.TestCase):
             }
             self.assertTrue(style_profiles.evaluate_plan_against_profile(alias_ta, 'theatrical_anime')['pass_profile_qc'])
 
+    def test_subject_interleave_stage_positioning_and_default_audit_interleave_qc(self):
+        with tempfile.TemporaryDirectory(prefix='oe-interleave-qc-') as tmp:
+            root = Path(tmp)
+            clip = root / 'base.mp4'
+            _make_clip(clip, '#1E293B', width=320, height=180, duration=2.0)
+
+            # 1. Validate headline_image_x / headline_image_y bounds & expansion with parallax
+            fg_box = root / 'fg_box.png'
+            hl_bar = root / 'hl_bar.png'
+            fg_im = Image.new('RGBA', (100, 100), (220, 40, 40, 255))
+            fg_im.save(fg_box)
+            hl_im = Image.new('RGBA', (200, 40), (240, 220, 60, 255))
+            hl_im.save(hl_bar)
+
+            for bad_key, bad_val in (('headline_image_x', -0.05), ('headline_image_x', 1.1), ('headline_image_y', -0.1), ('headline_image_y', 1.5)):
+                with self.assertRaises(ValueError):
+                    overlay_recipes.validate_recipe_spec({
+                        'recipe': 'subject_interleave_stage',
+                        'duration': 2.0,
+                        'params': {'foreground': str(fg_box), 'headline_image': str(hl_bar), bad_key: bad_val},
+                    })
+
+            exp_default = overlay_recipes.expand_recipe({
+                'name': 'def_pos', 'duration': 2.0, 'width': 320, 'height': 180,
+                'recipe': 'subject_interleave_stage',
+                'params': {'foreground': str(fg_box), 'headline_image': str(hl_bar), 'ring_count': 0},
+            })
+            hl_def = next(l for l in exp_default['layers'] if l['name'] == 'interleave_mid_headline_img')
+            self.assertEqual(hl_def['position'], [160.0, 90.0])
+
+            exp_pos = overlay_recipes.expand_recipe({
+                'name': 'custom_pos', 'duration': 2.0, 'width': 320, 'height': 180,
+                'recipe': 'subject_interleave_stage',
+                'params': {
+                    'foreground': str(fg_box), 'headline_image': str(hl_bar),
+                    'headline_image_x': 0.35, 'headline_image_y': 0.25,
+                    'parallax_depth': 0.5, 'ring_count': 0,
+                },
+            })
+            hl_custom = next(l for l in exp_pos['layers'] if l['name'] == 'interleave_mid_headline_img')
+            self.assertEqual(hl_custom['position'], [112.0, 45.0])
+            pos_kfs = next(k['keys'] for k in hl_custom['keyframes'] if k['path'] == 'transform/position')
+            self.assertEqual(pos_kfs[0]['value'][1], 45.0)
+            self.assertEqual(pos_kfs[1]['value'][1], 45.0)
+            self.assertLess(pos_kfs[0]['value'][0], 112.0)
+            self.assertGreater(pos_kfs[1]['value'][0], 112.0)
+
+            def _run_default_audit(case_name, overlays):
+                plan_path = root / f'plan_{case_name}.json'
+                core.write_json(plan_path, {
+                    'schema_version': 2,
+                    'name': f'interleave-{case_name}',
+                    'canvas': {'width': 320, 'height': 180, 'fps': 24},
+                    'clips': [{'path': str(clip), 'start': 0.0, 'duration': 2.0, 'track': 'video'}],
+                    'overlays': overlays,
+                })
+                return audit_project.run_audit(SimpleNamespace(
+                    plan=str(plan_path), export=None, build_dir=None, beats=None, preset=None,
+                    profile=None, contact_sheet=False, visual_qc=False, motion_review=False,
+                    review_sheets=False, review_fps=12, inspect_frames=False, dense_step=None,
+                    inspect_max=12, font_check=None, overlap_tolerance=0.05, sheet_frames=4,
+                    out=str(root / f'audit_{case_name}'),
+                ))
+
+            # 2. Unrelated plan: zero interference
+            rep_plain = _run_default_audit('plain', [])
+            iqc_plain = rep_plain['editorial_qc']['interleave_qc']
+            self.assertEqual(iqc_plain['checked_overlays'], 0)
+            self.assertEqual(iqc_plain['status'], 'not_applicable')
+            self.assertTrue(iqc_plain['pass_interleave_qc'])
+            self.assertEqual(rep_plain['status'], 'passed')
+
+            # 3. None overlap (headline far above foreground)
+            rep_none = _run_default_audit('none', [{
+                'name': 'ov_none', 'start': 0.0, 'duration': 2.0, 'recipe': 'subject_interleave_stage',
+                'params': {
+                    'foreground': str(fg_box), 'headline_image': str(hl_bar),
+                    'headline_image_y': 0.10, 'camera_motion': 'static', 'ring_count': 0,
+                },
+            }])
+            iqc_none = rep_none['editorial_qc']['interleave_qc']
+            self.assertFalse(iqc_none['pass_interleave_qc'])
+            self.assertEqual(iqc_none['items'][0]['status'], 'none')
+            self.assertEqual(iqc_none['items'][0]['mid_overlap_ratio'], 0.0)
+            self.assertEqual(iqc_none['items'][0]['measurement_mode'], 'plan_transform_estimate')
+            self.assertEqual(rep_none['status'], 'attention')
+            self.assertTrue(any('headline_image_y' in w for w in iqc_none['warnings']))
+
+            # 4. Negligible (<1%) grazing overlap: fg_box (100x100 at y=90 -> y in [40,140]),
+            #    hl_wide (200x40 centered at y=21 -> y in [1,41] => 1px vertical x 100px = 100 / 8000 = 1.25% -> use 1px on 300x40 => 100/12000 = 0.83%)
+            hl_wide = root / 'hl_wide.png'
+            Image.new('RGBA', (300, 40), (240, 220, 60, 255)).save(hl_wide)
+            rep_neg = _run_default_audit('negligible', [{
+                'name': 'ov_neg', 'start': 0.0, 'duration': 2.0, 'recipe': 'subject_interleave_stage',
+                'params': {
+                    'foreground': str(fg_box), 'headline_image': str(hl_wide),
+                    'headline_image_y': 21.0 / 180.0, 'camera_motion': 'static', 'ring_count': 0,
+                },
+            }])
+            iqc_neg = rep_neg['editorial_qc']['interleave_qc']
+            self.assertFalse(iqc_neg['pass_interleave_qc'])
+            self.assertEqual(iqc_neg['items'][0]['status'], 'negligible')
+            self.assertGreater(iqc_neg['items'][0]['mid_overlap_ratio'], 0.0)
+            self.assertLess(iqc_neg['items'][0]['mid_overlap_ratio'], audit_project.OCCLUSION_MIN_RATIO)
+            self.assertEqual(rep_neg['status'], 'attention')
+
+            # 5. Partial (valid effective interleave, ~50% overlap of 200x40 bar by 100x100 fg)
+            rep_partial = _run_default_audit('partial', [{
+                'name': 'ov_partial', 'start': 0.0, 'duration': 2.0, 'recipe': 'subject_interleave_stage',
+                'params': {
+                    'foreground': str(fg_box), 'headline_image': str(hl_bar),
+                    'headline_image_y': 0.50, 'parallax_depth': 0.3, 'camera_motion': 'push', 'ring_count': 0,
+                },
+            }])
+            iqc_partial = rep_partial['editorial_qc']['interleave_qc']
+            self.assertTrue(iqc_partial['pass_interleave_qc'])
+            self.assertEqual(iqc_partial['items'][0]['status'], 'partial')
+            self.assertEqual(len(iqc_partial['items'][0]['samples']), 3)
+            self.assertGreaterEqual(iqc_partial['items'][0]['mid_overlap_ratio'], audit_project.OCCLUSION_MIN_RATIO)
+            self.assertLessEqual(iqc_partial['items'][0]['mid_overlap_ratio'], audit_project.OCCLUSION_FULL_RATIO)
+            self.assertEqual(iqc_partial['warnings'], [])
+
+            # 6. Full (>95% occluded: small 60x30 headline completely behind 100x100 fg)
+            hl_small = root / 'hl_small.png'
+            Image.new('RGBA', (60, 30), (240, 220, 60, 255)).save(hl_small)
+            rep_full = _run_default_audit('full', [{
+                'name': 'ov_full', 'start': 0.0, 'duration': 2.0, 'recipe': 'subject_interleave_stage',
+                'params': {
+                    'foreground': str(fg_box), 'headline_image': str(hl_small),
+                    'headline_image_y': 0.50, 'camera_motion': 'static', 'ring_count': 0,
+                },
+            }])
+            iqc_full = rep_full['editorial_qc']['interleave_qc']
+            self.assertFalse(iqc_full['pass_interleave_qc'])
+            self.assertEqual(iqc_full['items'][0]['status'], 'full')
+            self.assertGreater(iqc_full['items'][0]['mid_overlap_ratio'], audit_project.OCCLUSION_FULL_RATIO)
+            self.assertEqual(rep_full['status'], 'attention')
+
+            # 7. no_base_ink (fully transparent headline_image)
+            hl_empty = root / 'hl_empty.png'
+            Image.new('RGBA', (120, 40), (0, 0, 0, 0)).save(hl_empty)
+            rep_empty = _run_default_audit('no_base_ink', [{
+                'name': 'ov_empty', 'start': 0.0, 'duration': 2.0, 'recipe': 'subject_interleave_stage',
+                'params': {
+                    'foreground': str(fg_box), 'headline_image': str(hl_empty),
+                    'camera_motion': 'static', 'ring_count': 0,
+                },
+            }])
+            iqc_empty = rep_empty['editorial_qc']['interleave_qc']
+            self.assertFalse(iqc_empty['pass_interleave_qc'])
+            self.assertEqual(iqc_empty['items'][0]['status'], 'no_base_ink')
+
+            # 8. Unverifiable cases: RGB without alpha, text-only headline, and video foreground
+            fg_rgb = root / 'fg_rgb.png'
+            Image.new('RGB', (100, 100), (220, 40, 40)).save(fg_rgb)
+            for tag, ov_params in (
+                ('no_alpha', {'foreground': str(fg_rgb), 'headline_image': str(hl_bar), 'ring_count': 0}),
+                ('text_only', {'foreground': str(fg_box), 'headline': 'BEHIND', 'ring_count': 0}),
+                ('video_fg', {'foreground': str(clip), 'headline_image': str(hl_bar), 'ring_count': 0}),
+            ):
+                with self.subTest(unverifiable=tag):
+                    rep_u = _run_default_audit(f'unv_{tag}', [{
+                        'name': f'ov_{tag}', 'start': 0.0, 'duration': 2.0,
+                        'recipe': 'subject_interleave_stage', 'params': ov_params,
+                    }])
+                    iqc_u = rep_u['editorial_qc']['interleave_qc']
+                    self.assertEqual(iqc_u['status'], 'unverifiable')
+                    self.assertIsNone(iqc_u['pass_interleave_qc'])
+                    self.assertTrue(iqc_u['requires_render_review'])
+                    self.assertEqual(iqc_u['items'][0]['status'], 'unverifiable')
+
 
 if __name__ == '__main__':
     unittest.main()

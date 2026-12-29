@@ -519,6 +519,22 @@ def capabilities(query=None, live=False):
     return caps
 
 
+def _plan_content_sha256(plan):
+    import edit_review
+    return edit_review.plan_content_sha256(plan)
+
+
+def _safe_plan_decisions(plan, probes, plan_path):
+    try:
+        import edit_decisions
+    except ImportError:
+        return []
+    try:
+        return edit_decisions.for_plan(plan, probes, plan_path=plan_path)
+    except (OSError, ValueError):
+        return []
+
+
 def build(
     plan_path,
     out_dir,
@@ -533,6 +549,8 @@ def build(
     use_overlay_cache=True,
 ):
     plan, probes, warnings = core.validate_plan(plan_path)
+    plan_sha256 = _plan_content_sha256(plan)
+    plan_decisions = _safe_plan_decisions(plan, probes, plan_path)
     report = filmcraft_backend.build_project(
         plan,
         out_dir,
@@ -546,6 +564,8 @@ def build(
         export_fcpxml=export_fcpxml,
         use_overlay_cache=use_overlay_cache,
     )
+    report['plan_sha256'] = plan_sha256
+    report['edit_decisions'] = plan_decisions
     if warnings:
         report['warnings'] = warnings
     core.write_json(Path(out_dir).resolve() / 'build-report.json', report)
@@ -723,7 +743,8 @@ def main(argv=None):
             result = {'status': 'valid', 'name': plan['name'], 'canvas': plan['canvas'],
                       'clips': len(plan['clips']), 'audio': len(plan['audio']),
                       'captions': len(plan['captions']), 'overlays': len(plan['overlays']),
-                      'probes': probes, 'warnings': warnings}
+                      'probes': probes, 'warnings': warnings,
+                      'edit_decisions': _safe_plan_decisions(plan, probes, args.plan)}
         elif args.action == 'build':
             result = build(args.plan, args.out, export_path=args.export_path, preview_times=args.preview_times,
                            hardware_encoding=args.hardware_encoding, export_scale=args.export_scale, draft=args.draft,

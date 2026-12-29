@@ -45,3 +45,13 @@
 - check 校验默认变量页面；带 `variables` 的渲染变体不在 check 覆盖内（上游无 `--variables` 支持），结果以 `variables_applied=false` 明示。
 - 未接云渲染、GUI、网站捕捉与本地 AI；`inspect/diff/keyframes/measure/audio` 等待与引擎现有能力去重后评估。
 - 实测为无头渲染与有限叠层样本；连续视听审美确认仍需使用者完成。
+
+## 0.10.79 更新与单页动效质检适配（2026-12-28）
+
+- **版本与基线**：升级至 HyperFrames `0.10.79`（Apache-2.0，Node `>=22.19.0`，[Release v0.10.79](https://github.com/heygen-com/hyperframes/releases/tag/v0.10.79)），GSAP 保持 `3.15.1`。
+- **自动生效改进**：内嵌音频导出与 >2 GiB 长音频淡出修复、带括号 CSS 图片路径隔离、compile worker 退出防 `ffmpeg` 孤儿进程、Windows 显卡可用时 `snapshot`/`check` 浏览器复用提速，以及 US/World/Spain 地图块离线内嵌数据。
+- **工作台单页作用域质检与防误判适配（`hyperframes_backend.py`）**：
+  - 针对文件型 `spec.html` 在多页面工程或存在同名 `*.motion.json` sidecar 时的串用/歧义问题，在 `check=true`（非 `draft`）阶段按原入口文件名传入 `hyperframes check <staged-entry.html>`（检查结束后清理临时副入口文件，不改原工程、渲染仍走 `index.html`），同时保留单页单个任意命名 sidecar 的向后兼容；上游 `visibleDuring` 规则由 CLI 原生解析，不在引擎重复实现 schema。
+  - `_overlay_cache_key` 对文件型 `html` 纳入 `html_entry_name`，避免同内容不同入口名命中错误缓存。
+  - `_summarize_check` 透出 `browser_skipped`、`entry_file` 与 `ignored_motion_specs`，当 `browserSkipped=true` 时强制将 `ok` 置为 `false` 并阻断，防止浏览器审计跳过被误判为通过；不全局开启 `--strict` 以避免无害忽略提示误拦。
+- **已知上游注意项**：`v0.10.79` 标注源音频静音空隙起剪时下一段声音可能提前（#11059），可见层无法捕获时由静默黑屏改为直接报错中止，`hyperframes add` 始终联网拉最新清单；工作台仍只接无头能力，不接 Studio/GUI/云端外发命令。

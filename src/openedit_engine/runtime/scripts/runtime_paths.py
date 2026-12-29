@@ -190,7 +190,7 @@ def discover_hyperframes_gsap(cli_path=None):
 
 
 def discover_cjk_font_file(explicit=None):
-    """Locate a standalone static CJK TTF/OTF font file for deterministic offline @font-face."""
+    """Locate a standalone CJK TTF/OTF font file for deterministic offline @font-face (modern sans first)."""
     if explicit:
         cand = Path(os.path.expandvars(str(explicit))).expanduser().resolve()
         if not cand.is_file():
@@ -201,17 +201,74 @@ def discover_cjk_font_file(explicit=None):
         cand = Path(os.path.expandvars(env_font)).expanduser().resolve()
         if cand.is_file():
             return cand
+    win_fonts = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts'
+    user_fonts = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'Microsoft' / 'Windows' / 'Fonts'
     cands = [
-        Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts' / 'simhei.ttf',
+        user_fonts / 'NotoSansSC-VF.ttf',
+        win_fonts / 'NotoSansSC-VF.ttf',
+        win_fonts / 'NotoSansSC-Regular.ttf',
+        win_fonts / 'Deng.ttf',
+        Path('/System/Library/Fonts/PingFang.ttc'),
+        Path('/System/Library/Fonts/Hiragino Sans GB.ttc'),
         Path('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc'),
         Path('/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc'),
         Path('/usr/share/fonts/truetype/noto/NotoSansSC-Regular.ttf'),
+        win_fonts / 'simhei.ttf',
         Path('/System/Library/Fonts/STHeiti Medium.ttc'),
     ]
     for cand in cands:
         if cand.is_file():
             return cand.resolve()
     return None
+
+
+def discover_font_pack(explicit_cjk=None):
+    """Discover curated local typography files by editorial role (sans/serif/display/brush/mono)."""
+    win_fonts = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts'
+    user_fonts = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'Microsoft' / 'Windows' / 'Fonts'
+
+    def _first(paths):
+        for p in paths:
+            if p is not None and p.is_file():
+                return p.resolve()
+        return None
+
+    sans = discover_cjk_font_file(explicit_cjk)
+    serif = _first([
+        user_fonts / 'NotoSerifSC-VF.ttf',
+        win_fonts / 'NotoSerifSC-VF.ttf',
+        win_fonts / 'STZHONGS.TTF',
+        win_fonts / 'STSONG.TTF',
+        win_fonts / 'GARA.TTF',
+        Path('/System/Library/Fonts/Songti.ttc'),
+        Path('/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc'),
+        Path('/usr/share/fonts/truetype/noto/NotoSerifSC-Regular.ttf'),
+    ])
+    display = _first([
+        win_fonts / 'bahnschrift.ttf',
+        win_fonts / 'ariblk.ttf',
+        win_fonts / 'GOTHICB.TTF',
+        win_fonts / 'impact.ttf',
+        Path('/System/Library/Fonts/Supplemental/DIN Alternate Bold.ttf'),
+        Path('/System/Library/Fonts/Supplemental/Futura.ttc'),
+        Path('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'),
+    ])
+    brush = _first([
+        user_fonts / 'LongCang-Regular.ttf',
+        user_fonts / 'ZhiMangXing-Regular.ttf',
+        win_fonts / 'STXINGKA.TTF',
+        win_fonts / 'STXINWEI.TTF',
+        win_fonts / 'STKAITI.TTF',
+        Path('/System/Library/Fonts/STHeiti Medium.ttc'),
+    ])
+    mono = discover_mono_font_file()
+    return {
+        'sans': sans,
+        'serif': serif or sans,
+        'display': display or sans,
+        'brush': brush or serif or sans,
+        'mono': mono or sans,
+    }
 
 
 def discover_mono_font_file():
@@ -1087,6 +1144,7 @@ def discover_blender_exe(explicit=None):
         explicit,
         os.environ.get('OPENEDIT_BLENDER_EXE', '').strip() or None,
         os.environ.get('BLENDER_EXE', '').strip() or None,
+        os.environ.get('BLENDER_PATH', '').strip() or None,
     ):
         if raw:
             cand = Path(os.path.expandvars(str(raw))).expanduser()

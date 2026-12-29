@@ -881,6 +881,60 @@ class CloudRuntimeTests(unittest.TestCase):
             self.assertEqual(routed['routed_to'], 'colab')
             self.assertTrue((out_dir / 'interpolated.mp4').is_file())
 
+    def test_practical_rife_pin_and_pair_decision_ast_behavior(self):
+        import textwrap
+
+        expected_sha = '0ad9b77d61b63121219e605f0c00649ad05aeab0'
+        self.assertEqual(cloud_tasks.PINNED_CLOUD_REPOS['practical_rife'][1], expected_sha)
+        rife_spec = cloud_tasks.validate_task_spec({'id': 'rf1', 'task': 'rife-vfi', 'input': 'clip.mp4', 'params': {'multiplier': 2}})
+        script = cloud_tasks.build_batch_remote_script('gdrive', 'scratch/test', [rife_spec])
+        tree = ast.parse(script)
+        self.assertIn(expected_sha, script)
+        self.assertIn("Practical-RIFE-{rife_repo_sha[:12]}", script)
+        self.assertIn("'frame_gate_enabled': True", script)
+        self.assertIn("'skipped_duplicates': skipped_duplicates", script)
+
+        outer = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_run_rife_vfi')
+        inner = next(n for n in ast.walk(outer) if isinstance(n, ast.FunctionDef) and n.name == '_pair_decision')
+        pd_src = textwrap.dedent(ast.get_source_segment(script, inner))
+
+        class _FakeScalar:
+            def __init__(self, val):
+                self._val = float(val)
+
+            def item(self):
+                return self._val
+
+        class _FakeTensor:
+            def __init__(self, val):
+                self._val = float(val)
+
+            def __sub__(self, other):
+                return _FakeTensor(self._val - other._val)
+
+            def abs(self):
+                return _FakeTensor(abs(self._val))
+
+            def mean(self):
+                return _FakeScalar(self._val)
+
+        def eval_pd(gate_action, diff_val, *, explicit_scene_thresh=False, scene_thresh=0.32):
+            ns = {
+                '_gate_classify': lambda _a, _b: {'action': gate_action},
+                'explicit_scene_thresh': explicit_scene_thresh,
+                'scene_thresh': scene_thresh,
+            }
+            exec(compile(pd_src, '<test_pair_decision>', 'exec'), ns)
+            return ns['_pair_decision'](None, None, _FakeTensor(0.0), _FakeTensor(diff_val))
+
+        self.assertEqual(eval_pd('exact_duplicate', 0.0), 'duplicate')
+        self.assertEqual(eval_pd('exact_duplicate', 0.0, explicit_scene_thresh=True, scene_thresh=0.95), 'duplicate')
+        self.assertEqual(eval_pd('confirmed_cut_candidate', 0.10), 'cut')
+        self.assertEqual(eval_pd('interpolate', 0.05), 'interpolate')
+        self.assertEqual(eval_pd('interpolate', 0.50), 'cut')
+        self.assertEqual(eval_pd('confirmed_cut_candidate', 0.45, explicit_scene_thresh=True, scene_thresh=0.95), 'interpolate')
+        self.assertEqual(eval_pd('interpolate', 0.02, explicit_scene_thresh=True, scene_thresh=0.0), 'cut')
+
     def test_remote_batch_paths_are_isolated_by_batch_id(self):
         from types import SimpleNamespace
 

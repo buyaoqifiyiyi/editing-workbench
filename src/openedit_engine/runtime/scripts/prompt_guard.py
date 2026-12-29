@@ -93,6 +93,11 @@ _STAMPEDE_RE = re.compile(
     r'(撤退|溃退|逃跑|狂奔|多米诺|挤撞|人潮|踩踏|\bstampede\b|\bfleeing\b|\bretreat\b)',
     re.IGNORECASE,
 )
+_CROWD_CONTEXT_RE = re.compile(
+    r'(大军|小兵|士兵|群演|兵卒|兵马|人潮|队伍|人群|众人|全军|尸群|蜂拥|四散奔逃|踩踏|多米诺|'
+    r'\bcrowd\b|\bsoldiers?\b|\barmy\b|\btroops\b|\bstampede\b|\bmob\b|\bhorde\b|\bmultitude\b)',
+    re.IGNORECASE,
+)
 _SCREEN_DIRECTION_RE = re.compile(
     r'(从左向右|从左往右|从右向左|从右往左|朝画面左|朝画面右|向画面左|向画面右|朝右|朝左|同向|'
     r'\bleft\s+to\s+right\b|\bright\s+to\s+left\b|\bsame\s+screen\s+direction\b)',
@@ -419,11 +424,47 @@ def lint_crowd_and_motion(prompt, refs=None):
             'Non-human anatomy warning: avoid human hand/limb verbs (e.g. 叉腰/握拳/攥缰绳); '
             'specify creature limb anatomy (e.g. 举双蟹螯/双螯抱胸).'
         )
-    if _STAMPEDE_RE.search(text) and not _SCREEN_DIRECTION_RE.search(text):
+    if _STAMPEDE_RE.search(text) and _CROWD_CONTEXT_RE.search(text) and not _SCREEN_DIRECTION_RE.search(text):
         warnings.append(
             'Crowd flow direction warning: lock a single explicit screen-space running direction '
             '(e.g. 全军统一从左向右同向狂奔) so the stampede brushes past the hero in passing '
             'instead of converging inward onto them.'
+        )
+    return warnings
+
+
+_AI_VISUAL_SLOP_RE = re.compile(
+    r'(8k\s+ultra\s+detailed|trending\s+on\s+artstation|unreal\s+engine\s*5|octane\s+render|'
+    r'hyperrealistic\s+masterpiece|hdr\s*超饱和|超高清\s*8k\s*大片|满屏发光粒子|炫酷粒子特效)',
+    re.IGNORECASE,
+)
+_CYBER_NEON_SLOP_RE = re.compile(
+    r'(?:(?:cyberpunk|赛博朋克)[^，。,.\n]{0,18}(?:blue\s+and\s+purple|neon\s+blue|蓝紫霓虹|青紫霓虹)|'
+    r'(?:蓝紫|青紫)霓虹(?:光|氛围|渐变))',
+    re.IGNORECASE,
+)
+_MOTIVATED_LIGHT_RE = re.compile(
+    r'(practical\s+light|motivated|实景光源|钠灯|钨丝|3200k|5600k|霓虹灯牌)',
+    re.IGNORECASE,
+)
+
+
+def lint_ai_visual_cliches(prompt, *, medium=None):
+    """Warn against dated AI-slop visual clichés lacking contemporary art direction or motivated lighting."""
+    _ = medium
+    text = str(prompt or '').strip()
+    if not text:
+        return []
+    warnings = []
+    if _AI_VISUAL_SLOP_RE.search(text):
+        warnings.append(
+            'AI visual cliché warning: drop render-engine/8K spam (8k ultra detailed / ArtStation / UE5 / Octane / HDR超饱和); '
+            'anchor real film stock (Kodak Vision3 / Portra / Eterna), optical texture, and asymmetric editorial negative space.'
+        )
+    if _CYBER_NEON_SLOP_RE.search(text) and not _MOTIVATED_LIGHT_RE.search(text):
+        warnings.append(
+            'AI neon cliché warning: generic blue-purple cyberpunk neon looks dated; specify motivated single-source '
+            'practical lighting (e.g. sodium vapor / tungsten 3200K / real signage) with shadow falloff.'
         )
     return warnings
 
@@ -558,7 +599,11 @@ def lint_viral_video_discipline(prompt, *, is_video=False, model=None, medium=No
             '(add "洁净无字无字幕画面").'
         )
     norm_med = str(medium or '').strip().lower()
-    if norm_med in ('', 'live_action') and not _VIRAL_ANTI_GLOSS_RE.search(text):
+    _non_live_text = bool(re.search(
+        r'(二维动画|2D\s*动画|手绘动画|赛璐璐|日系剧场版|定格动画|黏土动画|粘土动画|3D\s*动画|2d_anime|3d_animation|cel[\s-]?shaded|stop[\s-]?motion)',
+        text, re.IGNORECASE,
+    ))
+    if norm_med in ('', 'live_action') and not (norm_med == '' and _non_live_text) and not _VIRAL_ANTI_GLOSS_RE.search(text):
         warnings.append(
             'Viral anti-AI-gloss discipline: add organic live-action camera/texture cues '
             '(e.g. "轻微手持呼吸感、前景遮挡、自然光实拍质感、35mm/50mm") to avoid glossy staged AI framing.'
@@ -1979,6 +2024,7 @@ def lint_prompt(
     warnings.extend(lint_reference_overload(refs=refs, is_video=is_video, model=model))
     warnings.extend(lint_crowd_and_motion(prompt, refs))
     warnings.extend(lint_vague_buzzwords(prompt))
+    warnings.extend(lint_ai_visual_cliches(prompt, medium=medium))
     warnings.extend(lint_camera_motion_prompt(prompt, model=model, is_video=is_video, strict_camera=strict_camera))
     warnings.extend(lint_action_combat_craft(prompt, refs=refs, is_video=is_video, model=model, duration=duration))
     warnings.extend(lint_casting_aesthetic(prompt, is_video=is_video, model=model, medium=medium))
@@ -2016,6 +2062,8 @@ def lint_generation_blockers(
     aspect=None,
     has_initial_frame=False,
     has_end_frame=False,
+    genre=None,
+    medium=None,
 ):
     """Classify deterministic spend-blocking prompt bugs vs soft advisory warnings before AI generation."""
     blockers = list(dict.fromkeys(
@@ -2029,6 +2077,7 @@ def lint_generation_blockers(
         refs=refs,
         is_video=is_video,
         model=model,
+        medium=medium,
         duration=duration,
         aspect=aspect,
         has_initial_frame=has_initial_frame,
@@ -2036,12 +2085,47 @@ def lint_generation_blockers(
         strict_richness=is_video,
         viral_discipline=is_video,
     )
+    kr = None
+    opt_summary = None
+    if str(prompt or '').strip():
+        import knowledge_router
+        import prompt_optimizer
+        kr = knowledge_router.route_knowledge(
+            genre=genre,
+            medium=medium,
+            prompt=prompt,
+            duration=duration,
+            refs=refs,
+            stage='prompt',
+            include_per_shot=False,
+        )
+        all_warns = list(all_warns) + list(kr.get('warnings') or [])
+        opt_analysis = prompt_optimizer.analyze_prompt(
+            prompt,
+            model=model,
+            medium=medium,
+            genre=genre,
+            duration=duration,
+            aspect=aspect,
+            is_video=is_video,
+            refs=refs,
+            has_initial_frame=has_initial_frame,
+            has_end_frame=has_end_frame,
+            include_cases=False,
+        )
+        opt_summary = prompt_optimizer.summarize_optimization_for_embed(opt_analysis)
+        all_warns = list(all_warns) + list(opt_analysis.get('warnings') or [])
     warnings = [w for w in dict.fromkeys(all_warns) if w not in blocker_set]
-    return {
+    out = {
         'status': 'blocked' if blockers else 'passed',
         'blockers': blockers,
         'warnings': warnings,
     }
+    if kr is not None:
+        out['knowledge_review'] = kr
+    if opt_summary is not None:
+        out['prompt_optimization'] = opt_summary
+    return out
 
 
 def _resolve_workflow_mode(bible, *, workflow_mode=None, genre=None):
@@ -2251,10 +2335,18 @@ def validate_cast_and_blocking(cast_bible, shots, *, valid_camera_moves=None, wo
         # 4. Prompt lint
         prompt_text = str(shot.get('prompt') or '').strip()
         if prompt_text:
+            _shot_model = str(shot.get('model') or '').strip().lower()
+            _image_models = {'flux', 'midjourney', 'mj', 'niji', 'niji6', 'niji7', 'niji8', 'gpt_image', 'seedream', 'nano3', 'qwen_image'}
+            if shot.get('is_video') is not None:
+                _shot_is_video = bool(shot.get('is_video'))
+            elif _shot_model in _image_models:
+                _shot_is_video = False
+            else:
+                _shot_is_video = True
             for w in lint_prompt(
                 prompt_text,
                 refs=shot_refs,
-                is_video=True,
+                is_video=_shot_is_video,
                 model=shot.get('model'),
                 medium=shot.get('medium'),
                 duration=shot.get('duration'),

@@ -9,6 +9,7 @@
 | 优先补齐 | 成片交付与叠层检查 | `media-qc` 定位连续黑场、冻结、静音。HyperFrames 正式渲染可启用 `check` 检查转场和运行时错误。 |
 | 优先修复 | 粗剪字幕与音乐结构 | 异常词时码可回退到分段字幕，要求逐词高亮时继续严格校验。allin1 用现有四轨分离和本地权重完成冷缓存推理。 |
 | 本轮接入 | 参考片拆解、搜镜和英文字幕 | `reference`、`shot-search` 新增自适应检测。`transcribe --task translate` 接受多语输入并输出分段英文字幕。 |
+| 本轮接入 | 云端高帧率插帧（`rife-vfi`） | `PINNED_CLOUD_REPOS['practical_rife']` 升级至 `0ad9b77d61`（MIT，已过 Colab T4 FP16 实机验收），接入 `model/frame_gate.py` 重复帧/硬切保守门禁并按提交 SHA 隔离远端仓路径；保留原有 4.25/4.26 权重缓存、FP16 回退、显式 `scene_threshold` 覆盖与音轨封装，不启用可选 FFmpeg MCI 替代神经推理。 |
 | 后续候选 | 特殊输入和诊断 | HDR 转 SDR、隔行素材、逐声道异常、动效逐帧差异及更多检测器分别需要匹配的素材或交付判据。各组文档列有适用条件。 |
 
 FFmpeg 9.1 的 AAC 编码变化直接关系到现有 H.264/AAC 交付。该版还增加了 NVIDIA 光流插帧和 DirectML 零拷贝推理，工作台当前分别走 RIFE 和独立模型执行器。双版本的成片解码与区间检查可复现，音质变化、这些新增硬件路径尚待专项验证。[FFmpeg 9.1 变更说明](https://github.com/FFmpeg/FFmpeg/blob/n9.1/Changelog)

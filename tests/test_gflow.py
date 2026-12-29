@@ -311,6 +311,33 @@ class GflowTests(unittest.TestCase):
             self.assertEqual(dry['prompt_guard']['status'], 'blocked')
             self.assertTrue(dry['prompt_guard']['blockers'])
 
+    def test_credits_command_flags_compatible_with_0124(self):
+        seen = []
+
+        class FakeProc:
+            returncode = 0
+            stdout = json.dumps({'credits': 1200})
+            stderr = ''
+
+        def fake_run(_cli, sub_args, **_kwargs):
+            seen.append(list(sub_args))
+            return FakeProc()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_cli = Path(tmp) / ('gflow.exe' if os.name == 'nt' else 'gflow')
+            fake_cli.write_text('stub', encoding='utf-8')
+            with patch.object(gflow, '_run_gflow', side_effect=fake_run):
+                r_user = gflow.cmd_credits(type('Args', (), {
+                    'cli': str(fake_cli), 'all': False, 'profile': 'work', 'refresh': True,
+                })())
+                r_list = gflow.cmd_credits(type('Args', (), {
+                    'cli': str(fake_cli), 'all': True, 'profile': 'work', 'refresh': True,
+                })())
+        self.assertEqual(r_user['status'], 'ok')
+        self.assertEqual(r_list['status'], 'ok')
+        self.assertEqual(seen[0], ['credits', 'user', '--json', '--profile', 'work', '--refresh'])
+        self.assertEqual(seen[1], ['credits', 'list', '--json', '--refresh'])
+
 
 if __name__ == '__main__':
     unittest.main()

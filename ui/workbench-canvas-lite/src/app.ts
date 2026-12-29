@@ -1,4 +1,13 @@
 import { el } from './dom';
+import {
+  attachImageCardMedia,
+  attachVideoCardMedia,
+  closeMediaPreview,
+  initMediaPreview,
+  isAnyVideoActive,
+  isPreviewOpen,
+  releaseAllPlayback,
+} from './media-preview';
 import type { CanvasTransport, ProjectsListResponse } from './transport';
 import { generationSummary, progressPanel } from './progress';
 import type {
@@ -30,6 +39,15 @@ const FALLBACK_TEMPLATES: ProviderTemplate[] = [
     catalog_url: 'https://orbiorbi.com/api/catalog/models?currency=CNY',
     protocol: 'auto',
     download_auth: 'same_origin',
+  },
+  {
+    id: 'up8',
+    name: 'UpUp（UP8）',
+    kind: 'up8',
+    base_url: 'https://api.up8.me',
+    catalog_url: '',
+    protocol: 'up8-generations',
+    download_auth: 'never',
   },
   {
     id: '',
@@ -122,6 +140,7 @@ let isSwitchingProject = false;
 let switchSeq = 0;
 let projectsLoadSeq = 0;
 let userSelectedProject = false;
+let pendingDeferredRender = false;
 
 function stillHere(project: string, epoch: number): boolean {
   return project === state.activeProjectId && epoch === switchSeq;
@@ -164,7 +183,7 @@ function pumpVideoLoadQueue() {
   while (activeVideoLoads < MAX_CONCURRENT_VIDEO_LOADS && pendingVideoLoads.length > 0) {
     const item = pendingVideoLoads.shift()!;
     if (item.gen !== videoQueueGen || !item.video.isConnected) continue;
-    if (item.video.getAttribute('src') === item.src) continue;
+    if (item.video.getAttribute('src')) continue;
     activeVideoLoads += 1;
     const itemGen = item.gen;
     attachVideoSrcNow(item.video, item.src, () => {
@@ -177,7 +196,7 @@ function pumpVideoLoadQueue() {
 
 function enqueueVideoLoad(video: HTMLVideoElement, src: string) {
   const triggerNow = () => {
-    if (video.getAttribute('src') === src) return;
+    if (video.getAttribute('src')) return;
     attachVideoSrcNow(video, src);
   };
   video.addEventListener('pointerdown', triggerNow, { once: true });
@@ -190,6 +209,7 @@ function enqueueVideoLoad(video: HTMLVideoElement, src: string) {
 
 function pauseAllStageVideos() {
   resetVideoLoadQueue();
+  releaseAllPlayback({ keepCardMetadata: false });
   const videos = document.querySelectorAll('video');
   for (const node of videos) {
     const v = node as HTMLVideoElement;
@@ -262,6 +282,8 @@ function applyViewportTransform() {
   const zoomLabel = document.getElementById('zoom-label');
   if (stage) {
     stage.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+    const invZoom = Math.min(2.1, Math.max(1, 1 / Math.max(0.25, state.zoom)));
+    stage.style.setProperty('--canvas-inv-zoom', invZoom.toFixed(3));
   }
   if (zoomLabel) {
     zoomLabel.textContent = `${Math.round(state.zoom * 100)}%`;
@@ -392,40 +414,27 @@ function buildNodeCard(node: CanvasNode, projectId: string): HTMLElement {
     const box = el('div', { className: `media-box${srcUrl ? ' has-media' : ''}` });
     if (node.status === 'generating' && !srcUrl) {
       box.append(el('div', { className: 'placeholder-text' }, el('span', { className: 'pulse-dot' }), '正在调用 API 生成...'));
-    } else if (node.kind === 'video' && srcUrl) {
-      const video = el('video', {
-        controls: true,
-        preload: 'metadata',
-        playsinline: true,
-      }) as HTMLVideoElement;
-      video.addEventListener('pointerdown', (ev) => ev.stopPropagation());
-      box.append(video);
-      enqueueVideoLoad(video, srcUrl);
-    } else if (node.kind === 'video' && take?.local_path && take.exists !== false && activeTransport.readMediaFallback) {
-      const button = el('button', { className: 'btn xs', onclick: async () => {
-        button.disabled = true;
-        button.textContent = '加载预览…';
-        const url = await activeTransport.readMediaFallback!(projectId, take.local_path!).catch(() => null);
-        if (!button.isConnected) return;
-        if (url) {
-          box.append(el('video', { controls: true, playsinline: true, autoplay: true, src: url }));
-          button.remove();
-        } else {
-          button.disabled = false;
-          button.textContent = '预览失败，重试';
-        }
-      } }, '加载本地预览');
-      box.append(button);
+    } else if (node.kind === 'video' && take && (srcUrl || (take.local_path && take.exists !== false && activeTransport?.readMediaFallback))) {
+      attachVideoCardMedia({
+        box,
+        node,
+        projectId,
+        take,
+        srcUrl,
+        enqueueVideoLoad,
+        attachVideoSrcNow,
+      });
     } else if (/\.(wav|mp3|m4a|aac)$/i.test(take?.local_path ?? '')) {
       box.append(srcUrl ? el('audio', { controls: true, preload: 'none', src: srcUrl }) : el('span', null, '音频素材'));
-    } else if (srcUrl || (node.kind !== 'video' && take?.local_path && take.exists !== false && activeTransport?.readMediaFallback)) {
-      const img = el('img', {
-        ...(srcUrl ? { src: srcUrl } : {}),
-        alt: node.title || node.id,
-        loading: 'lazy',
-      }) as HTMLImageElement;
-      attachImgFallback(img, projectId, take);
-      box.append(img);
+    } else if (take && (srcUrl || (node.kind !== 'video' && take.local_path && take.exists !== false && activeTransport?.readMediaFallback))) {
+      attachImageCardMedia({
+        box,
+        node,
+        projectId,
+        take,
+        srcUrl,
+        attachImgFallback,
+      });
     } else {
       box.append(el('div', { className: 'placeholder-text' }, node.kind === 'video' ? '待生成视频' : '待出图'));
     }
@@ -480,6 +489,7 @@ function buildViewport(): HTMLElement {
   const vp = el('section', { id: 'canvas-viewport', className: 'viewport', 'aria-label': '项目画布' });
   const stage = el('div', { id: 'canvas-stage', className: 'stage' });
   stage.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+  stage.style.setProperty('--canvas-inv-zoom', Math.min(2.1, Math.max(1, 1 / Math.max(0.25, state.zoom))).toFixed(3));
 
   if (state.canvas && state.canvas.nodes.length > 0 && state.activeProjectId) {
     stage.append(renderEdgesSvg());
@@ -566,6 +576,13 @@ function buildViewport(): HTMLElement {
   return vp;
 }
 
+function modelModalityLabel(modality?: string): string {
+  const kind = (modality || '').trim().toLowerCase();
+  if (kind === 'image') return '图片';
+  if (kind === 'video') return '视频';
+  return '';
+}
+
 function modelSettings(provider: ProviderItem) {
   const models = provider.models ?? [];
   const list = el('div', { className: 'model-list' });
@@ -575,7 +592,25 @@ function modelSettings(provider: ProviderItem) {
       const label = price?.summary || (price?.base != null ? price.base + ' ' + (price.currency || '') : '未报价');
       return [o.route_name, price?.local ? '本地估价' : '', label].filter(Boolean).join(' · ');
     });
-    list.append(el('div', null, m.id, el('small', null, prices.join(' / ') || '未报价')));
+    const rawId = (m.id || '').trim();
+    const displayName = (m.display_name || '').trim();
+    const hasDistinctName = Boolean(displayName && displayName !== rawId);
+    const kindLabel = modelModalityLabel(m.modality);
+    const head = el(
+      'div',
+      { className: 'model-head' },
+      el('span', { className: 'model-name' }, hasDistinctName ? displayName : rawId),
+      kindLabel ? el('span', { className: 'model-kind' }, kindLabel) : null,
+    );
+    list.append(
+      el(
+        'div',
+        { className: 'model-item' },
+        head,
+        el('small', { className: 'model-price' }, prices.join(' / ') || '未报价'),
+        hasDistinctName && rawId ? el('code', { className: 'model-id', title: rawId }, rawId) : null,
+      ),
+    );
   }
   const section = el('details', { className: 'adv-box model-settings' },
     el('summary', null, '模型与价格'), list);
@@ -779,6 +814,7 @@ function buildProviderDrawer(): DocumentFragment {
     for (const [val, label] of [
       ['wuwu-videos', 'Wuwu /v1/videos'],
       ['auto', '自动 (Orbis)'],
+      ['up8-generations', 'UpUp（UP8） /v1/generations'],
       ['openai-tasks', 'OpenAI 异步任务'],
       ['openai-images', 'OpenAI 兼容生图'],
     ]) {
@@ -790,7 +826,28 @@ function buildProviderDrawer(): DocumentFragment {
     idIn.addEventListener('input', () => { state.addDraft.id = idIn.value; });
     nameIn.addEventListener('input', () => { state.addDraft.name = nameIn.value; });
     baseIn.addEventListener('input', () => { state.addDraft.base_url = baseIn.value; });
-    protoSel.addEventListener('change', () => { state.addDraft.protocol = protoSel.value; });
+    protoSel.addEventListener('change', () => {
+      const nextProto = protoSel.value;
+      state.addDraft.protocol = nextProto;
+      if (nextProto === 'up8-generations') {
+        state.addDraft.kind = 'up8';
+        state.addDraft.download_auth = 'never';
+        state.addDraft.catalog_url = '';
+        if (!state.addDraft.base_url || state.addDraft.base_url === 'https://api.example.com') {
+          state.addDraft.base_url = 'https://api.up8.me';
+          baseIn.value = state.addDraft.base_url;
+        }
+      } else if (nextProto === 'wuwu-videos') {
+        state.addDraft.kind = 'wuwu';
+        state.addDraft.download_auth = 'always';
+      } else if (nextProto === 'auto') {
+        state.addDraft.kind = /orbiorbi\.com/i.test(state.addDraft.base_url) ? 'orbis' : 'custom';
+        state.addDraft.download_auth = 'same_origin';
+      } else {
+        state.addDraft.kind = 'custom';
+        state.addDraft.download_auth = 'same_origin';
+      }
+    });
     keyIn.addEventListener('input', () => { state.addDraft.api_key = keyIn.value; });
 
     addBox.append(
@@ -892,6 +949,10 @@ function renderAll() {
   const app = document.getElementById('app');
   if (!app) return;
   resetVideoLoadQueue();
+  if (!isPreviewOpen()) {
+    releaseAllPlayback({ keepCardMetadata: false });
+  }
+  pendingDeferredRender = false;
   app.replaceChildren(
     el(
       'div',
@@ -913,6 +974,8 @@ function renderAll() {
 }
 
 function resetProject(projectId: string | null) {
+  closeMediaPreview();
+  pendingDeferredRender = false;
   state.progressOpen = false;
   switchSeq += 1;
   isSwitchingProject = false;
@@ -951,7 +1014,7 @@ async function loadProjects(): Promise<boolean> {
   const seq = ++projectsLoadSeq;
   const epoch = switchSeq;
   const res = await activeTransport.getProjects().catch((error): ProjectsListResponse => ({ error: String(error) }));
-  if (res.aborted || seq !== projectsLoadSeq || epoch !== switchSeq || state.drawerOpen) return false;
+  if (res.aborted || seq !== projectsLoadSeq || epoch !== switchSeq || state.drawerOpen || isPreviewOpen()) return false;
   if (res.error || !Array.isArray(res.projects)) {
     const msg = res.error || '项目列表响应异常';
     const changed = state.projectsError !== msg;
@@ -978,7 +1041,7 @@ async function loadCanvas(projectId: string, force = false): Promise<boolean> {
   const epoch = switchSeq;
   const res = await activeTransport.getCanvas(projectId).catch((error) => ({ error: String(error), canvas: undefined, aborted: false }));
   if (res.aborted) return false;
-  if (seq !== canvasLoadSeq || !stillHere(projectId, epoch) || state.drawerOpen) return false;
+  if (seq !== canvasLoadSeq || !stillHere(projectId, epoch) || state.drawerOpen || (!force && isPreviewOpen())) return false;
   if (res.error || res.canvas?.project_id !== projectId) {
     const msg = res.error || '画布加载失败';
     const changed = state.bootError !== msg;
@@ -1032,14 +1095,17 @@ async function handleAddProviderSubmit() {
     showToast('Base URL 须以 http:// 或 https:// 开头');
     return;
   }
+  const protocol = state.addDraft.protocol || 'openai-tasks';
+  const kind = protocol === 'up8-generations' ? 'up8' : (state.addDraft.kind || 'custom');
+  const downloadAuth = protocol === 'up8-generations' ? 'never' : (state.addDraft.download_auth || 'same_origin');
   const patch: Record<string, unknown> = {
     id,
     name: state.addDraft.name.trim() || id,
-    kind: state.addDraft.kind || 'custom',
+    kind,
     base_url: baseUrl,
-    catalog_url: state.addDraft.catalog_url || '',
-    protocol: state.addDraft.protocol || 'openai-tasks',
-    download_auth: state.addDraft.download_auth || 'same_origin',
+    catalog_url: protocol === 'up8-generations' ? '' : (state.addDraft.catalog_url || ''),
+    protocol,
+    download_auth: downloadAuth,
     enabled: true,
   };
   if (state.addDraft.api_key.trim()) {
@@ -1052,7 +1118,16 @@ async function handleAddProviderSubmit() {
   }
   state.providers = res.providers;
   state.addFormOpen = false;
-  state.addDraft = { ...state.addDraft, id: '', name: '', base_url: '', api_key: '' };
+  state.addDraft = {
+    id: '',
+    name: '',
+    kind: 'custom',
+    base_url: '',
+    catalog_url: '',
+    protocol: 'openai-tasks',
+    download_auth: 'same_origin',
+    api_key: '',
+  };
   renderAll();
   showToast(`已添加渠道 ${id}`);
 }
@@ -1089,10 +1164,13 @@ async function handleTestProvider(id: string) {
   showToast('正在检测连通性（不扣费）...');
   const res = await activeTransport.testProvider(id);
   if (res.status === 'ok') {
-    const extra = res.auth_ok ? `鉴权通过（可见 ${res.auth_model_count ?? 0} 模型）` : '目录可达';
+    const balance = res.balance_points !== undefined && res.balance_points !== null
+      ? `，余额 ${res.balance_points} 积分`
+      : (res.account_ok === false ? '，余额未可读' : '');
+    const extra = res.auth_ok ? `鉴权通过（可见 ${res.auth_model_count ?? 0} 模型${balance}）` : '目录可达';
     showToast(`${id} 连通正常：${extra}`);
   } else {
-    showToast(`检测未通过：${res.auth_error || res.error || '请检查 Key 和地址'}`);
+    showToast(`检测未通过：${res.auth_error || res.error || res.message || '请检查 Key 和地址'}`);
   }
 }
 
@@ -1114,19 +1192,36 @@ async function handleSaveUploader(mode: string, url: string) {
 }
 
 async function refreshAll(force = false) {
-  if (state.drawerOpen) return;
+  if (state.drawerOpen || (!force && isAnyVideoActive())) return;
   const projChanged = await loadProjects();
   if (isSwitchingProject || state.drawerOpen) return;
+  if (!force && isAnyVideoActive()) {
+    if (projChanged) pendingDeferredRender = true;
+    return;
+  }
   const epoch = switchSeq;
   const canvasChanged = state.activeProjectId ? await loadCanvas(state.activeProjectId, force) : false;
-  if (epoch === switchSeq && !state.drawerOpen && (force || projChanged || canvasChanged)) renderAll();
+  if (epoch !== switchSeq || state.drawerOpen) return;
+  const needsRender = force || projChanged || canvasChanged || pendingDeferredRender;
+  if (!needsRender) return;
+  if (!force && isAnyVideoActive()) {
+    pendingDeferredRender = true;
+    return;
+  }
+  renderAll();
 }
 
 function schedulePoll() {
   if (pollTimer !== null) window.clearTimeout(pollTimer);
   pollTimer = window.setTimeout(async () => {
     try {
-      if (!isPanning && !isSwitchingProject && !document.hidden) await refreshAll();
+      if (!isPanning && !isSwitchingProject && !isAnyVideoActive() && !document.hidden) {
+        if (pendingDeferredRender && !state.drawerOpen) {
+          renderAll();
+        } else {
+          await refreshAll();
+        }
+      }
     } finally {
       schedulePoll();
     }
@@ -1134,7 +1229,7 @@ function schedulePoll() {
 }
 
 window.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && (state.drawerOpen || state.progressOpen)) {
+  if (e.key === 'Escape' && !isPreviewOpen() && (state.drawerOpen || state.progressOpen)) {
     state.drawerOpen = state.progressOpen = false;
     renderOverlayOnly();
   }
@@ -1177,6 +1272,13 @@ function saveBootCache() {
 
 export function mountCanvasApp(transport: CanvasTransport) {
   activeTransport = transport;
+  initMediaPreview({
+    getCanvas: () => state.canvas,
+    getProjectId: () => state.activeProjectId,
+    getTransport: () => activeTransport,
+    resolveMediaUrl: mediaUrl,
+    showToast,
+  });
   let receivedBootData = false;
   let fallbackTimer: number | null = null;
   let pollStarted = false;
@@ -1239,7 +1341,10 @@ export function mountCanvasApp(transport: CanvasTransport) {
   };
 
   transport.onExternalUpdate?.(() => {
-    if (state.drawerOpen) return;
+    if (state.drawerOpen || isAnyVideoActive()) {
+      pendingDeferredRender = true;
+      return;
+    }
     if (receivedBootData || userSelectedProject) {
       void refreshAll();
       ensurePoll();

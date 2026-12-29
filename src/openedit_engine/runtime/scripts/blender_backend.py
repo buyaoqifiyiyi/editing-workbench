@@ -183,7 +183,7 @@ def probe_status(*, probe_gpu=False):
         'hdri_presets': {k: v['label'] for k, v in HDRI_PRESETS.items()},
         'license': 'GPL-3.0-or-later (Blender) + MIT (EL4CTEO/blender-skills)',
         'install_hint': (
-            'Install Blender 5.2 LTS+ (set OPENEDIT_BLENDER_EXE or BLENDER_EXE) and clone '
+            'Install Blender 5.2 LTS+ (set OPENEDIT_BLENDER_EXE, BLENDER_EXE, or BLENDER_PATH) and clone '
             'https://github.com/EL4CTEO/blender-skills into %LOCALAPPDATA%\\OpenEditTools\\blender-skills'
         ),
     }
@@ -427,7 +427,7 @@ def _require_blender_exe():
     exe = runtime_paths.discover_blender_exe()
     if exe is None:
         raise ValueError(
-            'Blender (>=5.2) executable not found; install Blender 5.2 LTS+ or set OPENEDIT_BLENDER_EXE / BLENDER_EXE'
+            'Blender (>=5.2) executable not found; install Blender 5.2 LTS+ or set OPENEDIT_BLENDER_EXE / BLENDER_EXE / BLENDER_PATH'
         )
     return exe
 

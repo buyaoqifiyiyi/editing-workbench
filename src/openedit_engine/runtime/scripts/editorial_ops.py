@@ -4,12 +4,12 @@ import copy
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-import cv2
 import numpy as np
 
 import runtime_core as core
@@ -60,6 +60,7 @@ def _decode_rgb_window(media_path, center_s, half_span_s, fps, width=160, height
 
 def _frame_features(frames_rgb):
     """Extract optical flow vectors, dilated Canny edges, and normalized histograms."""
+    import cv2
     grays = [cv2.cvtColor(f, cv2.COLOR_RGB2GRAY) for f in frames_rgb]
     edges = [cv2.dilate(cv2.Canny(g, 60, 140), np.ones((3, 3), np.uint8), iterations=1) > 0 for g in grays]
     hists = []
@@ -506,20 +507,565 @@ def _safe_clip_dur(clip, probes, target_dur, min_dur=0.12):
 
 
 def _save_validated_plan(plan_dict, out_path):
-    out_p = Path(out_path).resolve()
+    import fc_edits
+    return fc_edits.save_validated_plan_exclusive(plan_dict, out_path)
+
+
+_TRY_EDIT_FORBIDDEN_KEYS = frozenset({'recipe', 'layers', 'script', 'project', 'backend', 'plan'})
+_TRY_EDIT_DEMO_VALUES = frozenset({'破界', '像素汇聚', '开场', '破局', '悬丝落字', '<DISPLAY TEXT>'})
+
+
+def _reject_nonfinite_or_bool_num(val, label):
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+        raise ValueError(f'{label} must be a finite number')
+    return float(val)
+
+
+def _load_try_edit_inputs(raw_inputs):
+    if raw_inputs is None or not str(raw_inputs).strip():
+        return {}, None
+    raw_s = str(raw_inputs).strip()
+    if raw_s.startswith('{'):
+        data = json.loads(raw_s, parse_constant=core.reject_constant)
+        base_dir = Path.cwd()
+    else:
+        cand = Path(raw_s)
+        if cand.is_file():
+            data = core.read_json(cand)
+            base_dir = cand.resolve().parent
+        else:
+            data = json.loads(raw_s, parse_constant=core.reject_constant)
+            base_dir = Path.cwd()
+    if not isinstance(data, dict):
+        raise ValueError('--inputs must be a JSON object or path to a JSON object file')
+    bad = sorted(k for k in data if k in _TRY_EDIT_FORBIDDEN_KEYS)
+    if bad:
+        raise ValueError(f'--inputs may not inject raw execution keys: {", ".join(bad)}')
+    return data, base_dir
+
+
+def _ranges_overlap(a_start, a_dur, b_start, b_dur, eps=1e-4):
+    a_end = float(a_start) + float(a_dur)
+    b_end = float(b_start) + float(b_dur)
+    return (float(a_start) < b_end - eps) and (float(b_start) < a_end - eps)
+
+
+def _insert_overlay_track_in_layer_order(plan_dict, track_name, main_track):
+    lo = plan_dict.get('layer_order')
+    if not isinstance(lo, list) or track_name in lo:
+        return
+    caption_tracks = {
+        str(cap.get('track') or 'captions')
+        for cap in (plan_dict.get('captions') or [])
+        if isinstance(cap, dict)
+    }
+    caption_idx = None
+    for idx, t in enumerate(lo):
+        ts = str(t)
+        tl = ts.lower()
+        if ts in caption_tracks or tl in ('captions', 'caption', 'subtitles', 'subtitle', 'c1') or tl.startswith('caption') or tl.startswith('sub'):
+            caption_idx = idx
+            break
+    if caption_idx is not None:
+        lo.insert(caption_idx, track_name)
+    elif main_track in lo:
+        lo.insert(lo.index(main_track) + 1, track_name)
+    else:
+        lo.append(track_name)
+
+
+def run_try_edit(args):
+    import edit_decisions
+    import overlay_recipes
+
+    raw_out = Path(args.out)
+    if raw_out.exists() or raw_out.is_symlink():
+        raise ValueError(f'Output plan already exists: {args.out}')
+    out_p = raw_out.resolve()
     if out_p.exists() or out_p.is_symlink():
         raise ValueError(f'Output plan already exists: {out_p}')
-    tmp_p = None
-    try:
-        with tempfile.NamedTemporaryFile('w', encoding='utf-8', suffix='.json', dir=out_p.parent, delete=False) as fh:
-            tmp_p = Path(fh.name)
-            json.dump(plan_dict, fh, ensure_ascii=False, indent=2)
-        norm_plan, _, warnings = core.validate_plan(tmp_p)
-    finally:
-        if tmp_p is not None:
-            tmp_p.unlink(missing_ok=True)
-    core.write_json(out_p, norm_plan)
-    return out_p, norm_plan, warnings
+
+    src_p = Path(args.plan).resolve()
+    norm_plan, probes, _ = core.validate_plan(src_p)
+    main_track = str(norm_plan.get('main_track') or 'video')
+    indexed_main = [
+        (plan_i, c)
+        for plan_i, c in enumerate(norm_plan.get('clips', []))
+        if str(c.get('track') or 'video') == main_track
+    ]
+    indexed_main.sort(key=lambda pair: float(pair[1]['start']))
+    if not indexed_main:
+        raise ValueError(f'Plan has no clips on main_track {main_track!r}')
+
+    clip_index = int(args.clip_index)
+    if clip_index < 0 or clip_index >= len(indexed_main):
+        raise ValueError(f'--clip-index {clip_index} out of range (0..{len(indexed_main) - 1})')
+
+    target_plan_clip_idx, target_clip = indexed_main[clip_index]
+    main_clips = [c for _, c in indexed_main]
+    clip_start = float(target_clip['start'])
+    clip_dur = float(target_clip['duration'])
+    clip_end = round(clip_start + clip_dur, 6)
+
+    inputs, inputs_base = _load_try_edit_inputs(getattr(args, 'inputs', None))
+    brief_text = str(args.brief or '').strip()
+    if not brief_text:
+        raise ValueError('--brief cannot be empty for try-edit')
+
+    def _no_change(state, reason, dec=None, extra=None):
+        res = {
+            'status': 'no_change',
+            'action': 'try-edit',
+            'clip_index': clip_index,
+            'clip_window': [clip_start, clip_end],
+            'decision_state': state,
+            'reason': reason,
+            'decision': dec,
+            'output_written': False,
+        }
+        if extra:
+            res.update(extra)
+        return res
+
+    # Decide strictly from current brief (never let stale plan notes inject unrelated intents)
+    brief_c = edit_decisions._extract_constraints(edit_decisions._strip_for_intent_scan(brief_text))
+    if brief_c.get('advice_only'):
+        return _no_change('hold', '当前需求明确仅要建议/不落盘改动，不写出候选计划文件。')
+
+    scoped_shot = {
+        'id': f'clip[{clip_index}]',
+        'action': brief_text,
+        'start_sec': clip_start,
+        'duration': clip_dur,
+    }
+    bundle = edit_decisions.decide(
+        shots=[scoped_shot],
+        style_profile=norm_plan.get('style_profile'),
+        stage='edit',
+        project_dir=src_p.parent,
+    )
+    clip_decs = list(bundle.get('per_shot', {}).get(f'0:clip[{clip_index}]') or [])
+    if not clip_decs:
+        # Proactive structural fallback when user gives a clear viewer goal (e.g., "不够悬疑"/"太拖") without naming a method
+        end_opt = inputs.get('end_index') if isinstance(inputs.get('end_index'), int) and not isinstance(inputs.get('end_index'), bool) else None
+        clip_decs = edit_decisions.proactive_try_candidates(
+            norm_plan, probes,
+            brief=brief_text, clip_index=clip_index, end_index=end_opt,
+            project_dir=src_p.parent, style_profile=norm_plan.get('style_profile'),
+        )
+    if not clip_decs:
+        return _no_change('baseline', '当前需求未命中可自动落盘的单一试剪变更，保留原基准计划。')
+
+    from openedit_engine import fc_editorial as fce
+
+    # Single-variable guard across ALL actionable candidates (EC visual + FC timeline/audio combined).
+    # NEVER bypass fc_recipe=None / recipe=None via intent name alone!
+    actionable = [
+        d for d in clip_decs
+        if (d.get('recipe') or d.get('fc_recipe'))
+        and d.get('state') not in ('hold', 'research')
+    ]
+    if len(actionable) > 1:
+        return _no_change(
+            'needs_input',
+            '同一镜头同时命中多个可操作候选（视觉或剪辑），请每次只改动一个变量分轮试剪。',
+            dec=actionable[0],
+            extra={'candidates': [d.get('intent') for d in actionable]},
+        )
+
+    chosen = actionable[0] if len(actionable) == 1 else clip_decs[0]
+    intent = chosen.get('intent')
+    state = chosen.get('state')
+    if state in ('hold', 'research'):
+        return _no_change(state, chosen.get('choice') or chosen.get('fallback') or '当前条件不适合自动试剪。', dec=chosen)
+    if not chosen.get('recipe') and not chosen.get('fc_recipe'):
+        return _no_change(state or 'baseline', chosen.get('choice') or '当前为非可执行基线/限制条件，保留原基准计划。', dec=chosen)
+
+    # Bound proactive window cleanly if the proactive suggestion scoped an exact end_index
+    chosen_scope = chosen.get('scope') if isinstance(chosen.get('scope'), dict) else {}
+    if inputs.get('end_index') is None and isinstance(chosen_scope.get('end_index'), int):
+        inputs = dict(inputs)
+        inputs['end_index'] = chosen_scope['end_index']
+
+    # Route B: Safe J-cut / L-cut on an explicitly whitelisted independent audio track at a real adjacent cut
+    if chosen.get('fc_recipe') in ('j_cut_audio_lead', 'l_cut_audio_carry') and intent in ('j_cut_audio_lead', 'l_cut_audio_carry'):
+        allowed_audio_keys = {'audio_index', 'offset_sec', 'fade_sec'}
+        unknown_keys = sorted(k for k in inputs if k not in allowed_audio_keys)
+        if unknown_keys:
+            raise ValueError(f'Unknown --inputs keys for {intent}: {", ".join(unknown_keys)}')
+        audio_list = norm_plan.get('audio') or []
+        if not audio_list:
+            return _no_change('needs_input', '原计划没有可调整的独立环境/音效轨，请先添加 sfx/ambient 音轨再做 J/L-cut。', dec=chosen)
+        if inputs.get('offset_sec') is None:
+            return _no_change('needs_input', '请通过 --inputs 提供正数 offset_sec（建议 0.4–1.5s）明确声桥偏移量。', dec=chosen)
+        offset_sec = float(core.number(_reject_nonfinite_or_bool_num(inputs['offset_sec'], 'inputs.offset_sec'), 'inputs.offset_sec', 0.05, 5.0))
+
+        if 'audio_index' in inputs and inputs['audio_index'] is not None:
+            if isinstance(inputs['audio_index'], bool) or not isinstance(inputs['audio_index'], int):
+                raise ValueError('inputs.audio_index must be an integer')
+            a_idx = inputs['audio_index']
+            if a_idx < 0 or a_idx >= len(audio_list):
+                raise ValueError(f'inputs.audio_index {a_idx} out of range (0..{len(audio_list) - 1})')
+        else:
+            eligible = [
+                i for i, a in enumerate(audio_list)
+                if str(a.get('track') or 'voice').lower() in edit_decisions.INDEPENDENT_AUDIO_TRACKS
+                and not a.get('keyframes') and not a.get('beat_marks')
+            ]
+            if len(eligible) != 1:
+                return _no_change(
+                    'needs_input',
+                    '请通过 --inputs 明确指定 audio_index（仅限独立 sfx/ambient 轨，不自动猜测多轨或受保护轨道）。',
+                    dec=chosen,
+                )
+            a_idx = eligible[0]
+
+        target_audio = audio_list[a_idx]
+        a_track = str(target_audio.get('track') or 'voice')
+        if a_track.lower() not in edit_decisions.INDEPENDENT_AUDIO_TRACKS or target_audio.get('keyframes') or target_audio.get('beat_marks'):
+            return _no_change(
+                'hold',
+                f'audio[{a_idx}] 位于非独立白名单轨道 {a_track!r} 或带有关键帧/节拍标记，try-edit 不擅改音乐/对白/未知轨道。',
+                dec=chosen,
+            )
+
+        a_probe = probes.get(target_audio['path']) or core.probe(target_audio['path'])
+        if not a_probe.get('has_audio'):
+            return _no_change('needs_input', f'audio[{a_idx}] 源文件无有效音频流。', dec=chosen)
+        a_speed = float(target_audio.get('speed', 1.0))
+        a_start = float(target_audio['start'])
+        a_dur = float(target_audio['duration'])
+        a_end = round(a_start + a_dur, 6)
+        a_src_in = float(target_audio.get('source_in', 0.0))
+        a_total = float(a_probe.get('duration') or 0.0)
+
+        out_plan = copy.deepcopy(norm_plan)
+        upd = out_plan['audio'][a_idx]
+        fade_in_req = None
+        if inputs.get('fade_sec') is not None:
+            fade_in_req = float(core.number(_reject_nonfinite_or_bool_num(inputs['fade_sec'], 'inputs.fade_sec'), 'inputs.fade_sec', 0.0, offset_sec))
+
+        if intent == 'j_cut_audio_lead':
+            if clip_index == 0:
+                return _no_change('needs_input', '目标镜头是第一镜（无前序切点），请对切入镜头（clip_index>=1）做 J-cut。', dec=chosen)
+            prev_clip = main_clips[clip_index - 1]
+            prev_start = float(prev_clip['start'])
+            prev_end = round(prev_start + float(prev_clip['duration']), 6)
+            if abs(prev_end - clip_start) > 0.05:
+                return _no_change('needs_input', f'clip[{clip_index}] 与前镜间不存在紧邻切点（前镜尾 {prev_end:.3f}s vs 入点 {clip_start:.3f}s）。', dec=chosen)
+            if abs(a_start - clip_start) > 0.08:
+                return _no_change('needs_input', f'audio[{a_idx}] 起点 {a_start:.3f}s 未对齐当前切点 {clip_start:.3f}s，拒绝误改无关时段音轨。', dec=chosen)
+            new_start = round(a_start - offset_sec, 6)
+            new_src_in = round(a_src_in - offset_sec * a_speed, 6)
+            new_dur = round(a_dur + offset_sec, 6)
+            if new_start < prev_start - 1e-6 or new_start < -1e-6:
+                return _no_change('needs_input', f'提前量 {offset_sec}s 超出前镜覆盖范围 [{prev_start:.3f}, {prev_end:.3f}]s。', dec=chosen)
+            if new_src_in < -1e-6:
+                return _no_change('needs_input', f'audio[{a_idx}] source_in={a_src_in:.3f}s 不足回拉 {offset_sec * a_speed:.3f}s，无法保住切后同步。', dec=chosen)
+            for j, other in enumerate(audio_list):
+                if j == a_idx or str(other.get('track') or 'voice') != a_track:
+                    continue
+                if _ranges_overlap(new_start, new_dur, other['start'], other['duration']):
+                    return _no_change('hold', f'提前后将与同轨 audio[{j}] 重叠，取消自动修改。', dec=chosen)
+            upd['start'] = max(0.0, new_start)
+            upd['source_in'] = max(0.0, new_src_in)
+            upd['duration'] = new_dur
+            if 'fade_in' not in upd:
+                fade_v = fade_in_req if fade_in_req is not None else min(0.25, offset_sec * 0.5)
+                upd['fade_in'] = round(max(0.0, min(fade_v, offset_sec)), 3)
+            cut_t = clip_start
+            change_summary = (
+                f'J-cut audio[{a_idx}] on {a_track}: start {a_start:.3f}s->{upd["start"]:.3f}s, '
+                f'source_in {a_src_in:.3f}s->{upd["source_in"]:.3f}s, duration {a_dur:.3f}s->{upd["duration"]:.3f}s'
+            )
+        else:
+            if clip_index >= len(main_clips) - 1:
+                return _no_change('needs_input', '目标镜头已是最后一镜（无后序切点），不执行 L-cut。', dec=chosen)
+            next_clip = main_clips[clip_index + 1]
+            next_start = float(next_clip['start'])
+            next_end = round(next_start + float(next_clip['duration']), 6)
+            if abs(next_start - clip_end) > 0.05:
+                return _no_change('needs_input', f'clip[{clip_index}] 与后镜间不存在紧邻切点（出点 {clip_end:.3f}s vs 后镜入点 {next_start:.3f}s）。', dec=chosen)
+            if abs(a_end - clip_end) > 0.08:
+                return _no_change('needs_input', f'audio[{a_idx}] 尾点 {a_end:.3f}s 未对齐当前切点 {clip_end:.3f}s，拒绝误改无关时段音轨。', dec=chosen)
+            new_dur = round(a_dur + offset_sec, 6)
+            if a_start + new_dur > next_end + 1e-6:
+                return _no_change('needs_input', f'延留量 {offset_sec}s 超出后镜覆盖范围 [{next_start:.3f}, {next_end:.3f}]s。', dec=chosen)
+            if a_total > 0 and a_src_in + new_dur * a_speed > a_total + 0.01:
+                return _no_change('needs_input', f'audio[{a_idx}] 源音频尾余量不足（总长 {a_total:.3f}s），无法延留 {offset_sec}s。', dec=chosen)
+            for j, other in enumerate(audio_list):
+                if j == a_idx or str(other.get('track') or 'voice') != a_track:
+                    continue
+                if _ranges_overlap(a_start, new_dur, other['start'], other['duration']):
+                    return _no_change('hold', f'延留后将与同轨 audio[{j}] 重叠，取消自动修改。', dec=chosen)
+            upd['duration'] = new_dur
+            if 'fade_out' not in upd:
+                fade_v = fade_in_req if fade_in_req is not None else min(0.25, offset_sec * 0.5)
+                upd['fade_out'] = round(max(0.0, min(fade_v, offset_sec)), 3)
+            cut_t = clip_end
+            change_summary = f'L-cut audio[{a_idx}] on {a_track}: duration {a_dur:.3f}s->{upd["duration"]:.3f}s'
+
+        import hashlib
+        import edit_review
+        base_file_sha = hashlib.sha256(src_p.read_bytes()).hexdigest()
+        base_struct = edit_review.plan_structure_digest(norm_plan, plan_dir=src_p.parent)['sha256']
+        after_struct = edit_review.plan_structure_digest(out_plan, plan_dir=out_p.parent)['sha256']
+        if base_struct == after_struct:
+            return _no_change('baseline', '候选音轨结构与基准一致，不写伪标签。', dec=chosen)
+
+        t_clip = out_plan['clips'][target_plan_clip_idx]
+        t_clip.setdefault('notes', [])
+        if f'edit_intent = {intent}' not in t_clip['notes']:
+            t_clip['notes'].append(f'edit_intent = {intent}')
+        t_clip['notes'].append(
+            f'try_edit_meta = audio_bridge|audio_index={a_idx}|cut={cut_t:.3f}|offset={offset_sec:.3f}|track={a_track}'
+            f'|intent={intent}|base_name={src_p.name}|base_file_sha={base_file_sha}'
+            f'|base_struct={base_struct}|after_struct={after_struct}'
+        )
+        out_saved, _, warnings = _save_validated_plan(out_plan, out_p)
+        return {
+            'status': 'passed',
+            'action': 'try-edit',
+            'mode': 'audio_bridge',
+            'intent': intent,
+            'fc_recipe': intent,
+            'clip_index': clip_index,
+            'audio_index': a_idx,
+            'change': change_summary,
+            'decision': chosen,
+            'plan': str(out_saved),
+            'warnings': warnings,
+            'output_written': True,
+        }
+
+    # Route C: Deterministic FilmCraft editorial timeline recipes (34 non-J/L FC recipes + clean_dialogue_trim)
+    if chosen.get('fc_recipe') and fce.is_fc_intent(intent) and intent not in ('j_cut_audio_lead', 'l_cut_audio_carry') and not chosen.get('recipe'):
+        import fc_edits
+        return fc_edits.apply_fc_recipe(
+            intent=intent,
+            norm_plan=norm_plan,
+            probes=probes,
+            src_plan_path=src_p,
+            out_path=out_p,
+            clip_index=clip_index,
+            inputs=inputs,
+            inputs_base=inputs_base,
+            chosen_decision=chosen,
+        )
+
+    # Pure editorial intents without executable handler stay manual
+    rname = chosen.get('recipe')
+    if not rname:
+        return _no_change(state or 'baseline', chosen.get('choice') or '该剪辑目标需按画面表演与停顿手工定切点，不自动强加特效。', dec=chosen)
+
+    # Documentary / interview style guard for impact flash
+    if intent == 'impact_weight' and (
+        str(norm_plan.get('style_profile') or '').lower() == 'documentary'
+        or '访谈' in brief_text or '纪实' in brief_text
+    ):
+        return _no_change('hold', '纪实/访谈风格不自动添加黑白冲击闪，请改用接触点切剪与声音处理。', dec=chosen)
+
+    meta = edit_decisions.get_recipe_metadata(rname)
+    rmeta = overlay_recipes.list_recipes().get(rname)
+    if not meta or not rmeta:
+        return _no_change('hold', f'未找到已注册配方 {rname!r} 的权威元数据，拒绝盲试。', dec=chosen)
+
+    allowed_param_keys = set((rmeta.get('params') or {}).keys())
+    allowed_ctrl_keys = {'start', 'duration', 'track', 'name'}
+    unknown_keys = sorted(k for k in inputs if k not in allowed_param_keys and k not in allowed_ctrl_keys)
+    if unknown_keys:
+        raise ValueError(f'Unknown --inputs keys for {rname}: {", ".join(unknown_keys)}')
+
+    tpl = copy.deepcopy(meta.get('overlay_template') or {})
+    params = {}
+    for k, v in (tpl.get('params') or {}).items():
+        if isinstance(v, str) and (v in _TRY_EDIT_DEMO_VALUES or (v.startswith('<') and v.endswith('>'))):
+            continue
+        params[k] = v
+    for k, v in inputs.items():
+        if k in allowed_param_keys:
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and not math.isfinite(float(v)):
+                raise ValueError(f'inputs.{k} must be a finite number')
+            params[k] = v
+
+    # Compute window first (validated with core.number)
+    ov_start = (
+        float(core.number(_reject_nonfinite_or_bool_num(inputs['start'], 'inputs.start'), 'inputs.start', 0.0, 86400.0))
+        if inputs.get('start') is not None else clip_start
+    )
+    default_dur = min(clip_dur, float(tpl.get('duration') or clip_dur))
+    ov_dur = (
+        float(core.number(_reject_nonfinite_or_bool_num(inputs['duration'], 'inputs.duration'), 'inputs.duration', 0.12, 3600.0))
+        if inputs.get('duration') is not None else default_dur
+    )
+    ov_end = round(ov_start + ov_dur, 6)
+
+    # cartoon_bar_wipe MUST straddle a real adjacent cut between two clips
+    if rname == 'cartoon_bar_wipe':
+        adj_cuts = [
+            round(float(main_clips[i]['start']), 6)
+            for i in range(1, len(main_clips))
+            if abs((float(main_clips[i - 1]['start']) + float(main_clips[i - 1]['duration'])) - float(main_clips[i]['start'])) <= 0.05
+        ]
+        if not adj_cuts:
+            return _no_change('needs_input', 'cartoon_bar_wipe 仅用于两镜切点遮挡换场，单镜计划不自动放置。', dec=chosen)
+        straddled = [ct for ct in adj_cuts if ov_start <= ct - 0.15 and ov_end >= ct + 0.15]
+        if not straddled:
+            return _no_change('needs_input', '请将 cartoon_bar_wipe 的 start/duration 对准真实两镜切点且两侧各留 >=0.15s，勿放在单镜开头。', dec=chosen)
+    else:
+        if ov_start < clip_start - 1e-6 or ov_end > clip_end + 1e-6:
+            return _no_change(
+                'needs_input',
+                f'候选叠层时段 [{ov_start:.3f}, {ov_end:.3f}]s 超出目标镜头范围 [{clip_start:.3f}, {clip_end:.3f}]s。',
+                dec=chosen,
+            )
+
+    # ink_impact_flash: MUST have explicit impact_time + frame-aligned clip
+    if rname == 'ink_impact_flash':
+        if inputs.get('impact_time') is None:
+            return _no_change('needs_input', '短试 ink_impact_flash 必须通过 --inputs 明确提供接触帧 impact_time，绝不盲猜闪帧时刻。', dec=chosen)
+        _reject_nonfinite_or_bool_num(inputs['impact_time'], 'inputs.impact_time')
+        if not params.get('clip'):
+            clip_aligned = (
+                abs(float(target_clip.get('source_in', 0.0))) <= 1e-6
+                and abs(float(target_clip.get('speed', 1.0)) - 1.0) <= 1e-6
+                and not target_clip.get('reverse')
+                and not target_clip.get('speed_curve')
+                and not target_clip.get('shader_fx')
+                and abs(ov_start - clip_start) <= 1e-4
+            )
+            if not clip_aligned:
+                return _no_change(
+                    'needs_input',
+                    '目标镜头含 source_in/变速/子窗口偏移或滤镜，自动复用原素材首帧会错帧；请提供已裁切对齐的底片 clip 或退回切点+声音方案。',
+                    dec=chosen,
+                )
+            params['clip'] = target_clip['path']
+
+    # rgb_card_flip: require real back_text when brief asks to flip to another line
+    if rname == 'rgb_card_flip' and re.search(r'(?:另一行|另一句|背面|变成另一|切到另一|换字)', brief_text):
+        bt = str(params.get('back_text') or '').strip()
+        if not bt or bt in _TRY_EDIT_DEMO_VALUES:
+            return _no_change('needs_input', '翻面切换另一行字须通过 --inputs 提供真实 back_text（勿用演示占位字）。', dec=chosen)
+
+    path_inputs = set(meta.get('path_inputs') or ())
+    required_inputs = list(meta.get('required_inputs') or ())
+    base_for_paths = inputs_base or src_p.parent
+    for pk in path_inputs:
+        if pk not in params or params[pk] is None or not str(params[pk]).strip():
+            continue
+        resolved_media = core.local_media_path(str(params[pk]), base_for_paths, f'inputs.{pk}')
+        minfo = core.probe(resolved_media)
+        if rname == 'freeze_pose_trail' and pk == 'foreground':
+            if minfo.get('kind') != 'video' or not minfo.get('has_alpha'):
+                return _no_change('needs_input', 'freeze_pose_trail 强要求带真实透明 Alpha 通道的动态视频前景（ProRes 4444 .mov）。', dec=chosen)
+        if rname in ('cutout_jitter_outline', 'subject_interleave_stage') and pk == 'foreground':
+            if minfo.get('kind') not in ('video', 'image') or not minfo.get('has_alpha'):
+                return _no_change('needs_input', f'{rname} 强要求带真实透明 Alpha 的抠像前景 foreground。', dec=chosen)
+        if rname == 'text_video_knockout' and pk == 'video':
+            if minfo.get('kind') != 'video':
+                return _no_change('needs_input', 'text_video_knockout 需要真实本地视频作为 video 参数。', dec=chosen)
+        params[pk] = resolved_media
+
+    missing_req = [
+        rk for rk in required_inputs
+        if params.get(rk) is None or (isinstance(params.get(rk), str) and not str(params.get(rk)).strip())
+    ]
+    if rname == 'subject_interleave_stage' and not (params.get('headline') or params.get('headline_image')):
+        missing_req.append('headline_or_headline_image')
+    if missing_req:
+        return _no_change(
+            'needs_input',
+            f'缺少试剪 {rname} 必需的真实输入：{", ".join(missing_req)}（绝不拿模板占位字或假路径充数）。',
+            dec=chosen,
+            extra={'missing_inputs': missing_req},
+        )
+
+    existing_overlays = norm_plan.get('overlays') or []
+    for ov in existing_overlays:
+        if ov.get('recipe') == rname and _ranges_overlap(ov['start'], ov['duration'], ov_start, ov_dur):
+            return _no_change(
+                'hold',
+                f'原计划在 [{ov["start"]}, {round(float(ov["start"]) + float(ov["duration"]), 3)}]s 已包含同配方 {rname}，避免重复叠加。',
+                dec=chosen,
+            )
+
+    used_names = {str(ov.get('name') or '') for ov in existing_overlays}
+    base_name = str(inputs.get('name') or f'try_{rname}').strip() or f'try_{rname}'
+    ov_name = base_name
+    suffix = 2
+    while ov_name in used_names:
+        ov_name = f'{base_name}_{suffix}'
+        suffix += 1
+
+    requested_track = str(inputs.get('track') or '').strip()
+    if requested_track:
+        ov_track = requested_track
+        if any(
+            str(ov.get('track') or 'overlay') == ov_track and _ranges_overlap(ov['start'], ov['duration'], ov_start, ov_dur)
+            for ov in existing_overlays
+        ):
+            return _no_change('hold', f'指定叠层轨 {ov_track!r} 在该时间窗已有其他叠层重叠。', dec=chosen)
+    else:
+        ov_track = 'overlay'
+        idx_t = 1
+        while any(
+            str(ov.get('track') or 'overlay') == ov_track and _ranges_overlap(ov['start'], ov['duration'], ov_start, ov_dur)
+            for ov in existing_overlays
+        ):
+            ov_track = f'overlay_try_{idx_t}'
+            idx_t += 1
+
+    canvas_fps = float((norm_plan.get('canvas') or {}).get('fps', 30.0))
+    ov_spec = {
+        'name': ov_name,
+        'track': ov_track,
+        'start': round(ov_start, 6),
+        'duration': round(ov_dur, 6),
+        'recipe': rname,
+        'params': params,
+    }
+    overlay_recipes.validate_recipe_spec({**ov_spec, 'fps': canvas_fps})
+
+    out_plan = copy.deepcopy(norm_plan)
+    out_plan.setdefault('overlays', []).append(ov_spec)
+    _insert_overlay_track_in_layer_order(out_plan, ov_track, main_track)
+    t_clip = out_plan['clips'][target_plan_clip_idx]
+    t_clip.setdefault('notes', [])
+    if f'edit_intent = {intent}' not in t_clip['notes']:
+        t_clip['notes'].append(f'edit_intent = {intent}')
+    t_clip['notes'].append(
+        f'try_edit_meta = ec_overlay|name={ov_name}|recipe={rname}|start={ov_spec["start"]:.3f}|end={round(ov_spec["start"] + ov_spec["duration"], 3):.3f}'
+    )
+
+    out_saved, _, warnings = _save_validated_plan(out_plan, out_p)
+    return {
+        'status': 'passed',
+        'action': 'try-edit',
+        'mode': 'ec_recipe_overlay',
+        'intent': intent,
+        'recipe': rname,
+        'clip_index': clip_index,
+        'overlay': ov_spec,
+        'decision': chosen,
+        'plan': str(out_saved),
+        'warnings': warnings,
+        'output_written': True,
+    }
+
+
+def run_review_edit(args):
+    import edit_review
+    return edit_review.record_edit_feedback(
+        args.audit,
+        args.feedback,
+        export_path=getattr(args, 'export', None),
+    )
+
+
+def run_list_fc_recipes(args):
+    from openedit_engine import fc_editorial
+    return fc_editorial.catalog_payload(family=getattr(args, 'family', None))
 
 
 def run_inject_pause(args):
@@ -728,6 +1274,21 @@ def main(argv=None):
     p_pp.add_argument('--preset', choices=('contrast_3s1l', 'decel_to_slowmo', 'trailer_accel_brake', 'prune_dead_process', 'scene_group_order'), required=True)
     p_pp.add_argument('--scale-syntax', choices=('detail_to_reveal', 'establish_to_detail'), default='detail_to_reveal')
 
+    p_te = sub.add_parser('try-edit', help='Generate a validated non-destructive candidate edit plan from a natural-language viewer goal')
+    p_te.add_argument('--plan', required=True)
+    p_te.add_argument('--out', required=True)
+    p_te.add_argument('--brief', required=True)
+    p_te.add_argument('--clip-index', type=int, default=0)
+    p_te.add_argument('--inputs', default=None)
+
+    p_re = sub.add_parser('review-edit', help='Record verified Agent visual observation or explicit user feedback into an audit directory')
+    p_re.add_argument('--audit', required=True)
+    p_re.add_argument('--feedback', required=True)
+    p_re.add_argument('--export', default=None)
+
+    p_lfc = sub.add_parser('list-fc-recipes', help='List the 36 executable FilmCraft editorial recipes by family with preconditions and input schemas')
+    p_lfc.add_argument('--family', choices=('narrative', 'emotion', 'transition', 'rhythm', 'audiovisual', 'information'), default=None)
+
     args = parser.parse_args(argv)
     try:
         if args.action == 'match-cut-align':
@@ -752,6 +1313,12 @@ def main(argv=None):
             rep = run_inject_pause(args)
         elif args.action == 'plan-pace':
             rep = run_plan_pace(args)
+        elif args.action == 'try-edit':
+            rep = run_try_edit(args)
+        elif args.action == 'review-edit':
+            rep = run_review_edit(args)
+        elif args.action == 'list-fc-recipes':
+            rep = run_list_fc_recipes(args)
         else:
             raise ValueError(f'Unknown action: {args.action}')
     except Exception as exc:

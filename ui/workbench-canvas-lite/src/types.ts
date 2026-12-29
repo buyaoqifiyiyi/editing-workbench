@@ -114,7 +114,7 @@ export interface CanvasDoc {
 export interface ProviderItem {
   id: string;
   name: string;
-  kind: 'wuwu' | 'orbis' | 'custom' | string;
+  kind: 'wuwu' | 'orbis' | 'up8' | 'custom' | string;
   base_url: string;
   catalog_url?: string;
   protocol?: string;

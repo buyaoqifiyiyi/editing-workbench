@@ -100,6 +100,41 @@ GRADING_PRESETS = {
         'tint': -3.0,
         'saturation': 90.0,
     },
+    'editorial_portra_warm': {
+        'exposure': 0.08,
+        'contrast': 8.0,
+        'highlights': -10.0,
+        'shadows': 14.0,
+        'faded_film': 6.0,
+        'temperature': 6.0,
+        'tint': 2.0,
+        'saturation': 96.0,
+    },
+    'luxury_obsidian_clean': {
+        'exposure': -0.06,
+        'contrast': 14.0,
+        'highlights': -8.0,
+        'shadows': -10.0,
+        'blacks': -4.0,
+        'temperature': -2.0,
+        'saturation': 92.0,
+    },
+    'brutalist_concrete_punch': {
+        'contrast': 24.0,
+        'highlights': 6.0,
+        'shadows': -14.0,
+        'blacks': -6.0,
+        'temperature': -4.0,
+        'saturation': 88.0,
+        'sharpen': 14.0,
+    },
+    'silver_gelatin_mono': {
+        'contrast': 22.0,
+        'highlights': -8.0,
+        'shadows': -12.0,
+        'faded_film': 8.0,
+        'saturation': 0.0,
+    },
 }
 
 
@@ -1241,8 +1276,8 @@ def build_project(
                     }})
                     subtitle_tracks[t_name] = created['track']
                     style_params = {'track': subtitle_tracks[t_name], 'font': cap.get('font') or 'Noto Sans SC',
-                                    'size': float(cap.get('size', 48)), 'color': cap.get('color', '#FFFFFF'),
-                                    'background': bool(cap.get('background', True)), 'outline': float(cap.get('stroke_width', 3.0))}
+                                    'size': float(cap.get('size', 44)), 'color': cap.get('color', '#F4F1EA'),
+                                    'background': bool(cap.get('background', True)), 'outline': float(cap.get('stroke_width', 2.0))}
                     client.call_tool('command_run', {'id': 'captions.setStyle', 'params': style_params})
                 client.call_tool('command_run', {'id': 'captions.add', 'params': {
                     'track': subtitle_tracks[t_name], 'text': cap['text'], 'seconds': float(cap['start']),
@@ -1270,11 +1305,11 @@ def build_project(
                     'clip': gfx_clip, 'start': float(cap['start']), 'duration': float(cap['duration']),
                 })
                 props = {
-                    'fill_color': cap.get('color', '#FFFFFF')[:7],
+                    'fill_color': cap.get('color', '#F4F1EA')[:7],
                     'align': cap.get('align', 'center'),
                     'stroke': bool(cap.get('border', cap.get('stroke', True))),
-                    'stroke_color': cap.get('stroke_color', '#0B1220')[:7],
-                    'stroke_width': float(cap.get('stroke_width', 4)),
+                    'stroke_color': cap.get('stroke_color', '#0A0A0C')[:7],
+                    'stroke_width': float(cap.get('stroke_width', 2.5)),
                     'background': bool(cap.get('background', False)),
                     'shadow': bool(cap.get('shadow', True)),
                 }

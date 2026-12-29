@@ -18,6 +18,56 @@ import transcribe
 import karaoke
 
 
+CAPTION_STYLES = {
+    'cinema_clean': {
+        'font': 'Noto Serif SC', 'size': 42, 'color': '#F4F1EA', 'bold': False,
+        'border': False, 'shadow': True, 'background': False,
+        'stroke_color': '#0A0A0C', 'stroke_width': 0.0, 'accent_color': '#E5A95C', 'y': -0.78,
+    },
+    'editorial_minimal': {
+        'font': 'Noto Sans SC', 'size': 44, 'color': '#F4F1EA', 'bold': False,
+        'border': False, 'shadow': True, 'background': True, 'background_color': '#0A0A0CA6',
+        'stroke_color': '#0A0A0C', 'stroke_width': 0.0, 'accent_color': '#E6392A', 'y': -0.76,
+    },
+    'creator_kinetic': {
+        'font': 'Noto Sans SC', 'size': 54, 'color': '#F5F5F0', 'bold': True,
+        'border': True, 'shadow': True, 'background': False,
+        'stroke_color': '#0A0A0C', 'stroke_width': 2.5, 'accent_color': '#D9FF00', 'y': -0.68,
+    },
+    'luxury_serif': {
+        'font': 'Noto Serif SC', 'size': 40, 'color': '#F8F7F4', 'bold': False,
+        'border': False, 'shadow': True, 'background': False,
+        'stroke_color': '#0C0C0E', 'stroke_width': 0.0, 'accent_color': '#C8B08A', 'y': -0.80,
+    },
+    'brutalist_impact': {
+        'font': 'Bahnschrift', 'size': 56, 'color': '#F5F5F0', 'bold': True,
+        'border': True, 'shadow': False, 'background': True, 'background_color': '#080808E6',
+        'stroke_color': '#080808', 'stroke_width': 2.0, 'accent_color': '#D9FF00', 'y': -0.66,
+    },
+    'doc_quiet': {
+        'font': 'Noto Sans SC', 'size': 42, 'color': '#EDE6D6', 'bold': False,
+        'border': False, 'shadow': True, 'background': False,
+        'stroke_color': '#09090B', 'stroke_width': 0.0, 'accent_color': '#D98A4E', 'y': -0.78,
+    },
+}
+
+
+def apply_caption_style(cues, style_name):
+    """Apply a curated contemporary caption style preset without clobbering existing highlights or overrides."""
+    if style_name not in CAPTION_STYLES:
+        raise ValueError(f'Unknown caption style {style_name!r}; choose from {tuple(CAPTION_STYLES)}')
+    preset = dict(CAPTION_STYLES[style_name])
+    style_keys = (
+        'font', 'size', 'color', 'bold', 'border', 'shadow', 'background',
+        'background_color', 'stroke_color', 'stroke_width', 'y',
+    )
+    for cue in cues:
+        for key in style_keys:
+            if key in preset and key not in cue:
+                cue[key] = preset[key]
+    return preset
+
+
 def read_srt(path):
     """Strict UTF-8 SubRip subset: numbered cues, comma milliseconds, plain text."""
     return parse_srt(Path(path).read_text(encoding='utf-8-sig'))
@@ -101,7 +151,7 @@ def map_segments(segments, clip, track, timebase, carry_group=False):
     return imported, (start_us, start_us + editor.us(selected_range['duration']))
 
 
-def classify_caption_stress(cues, wav_path, *, base_size=48.0, accent_color='#FACC15'):
+def classify_caption_stress(cues, wav_path, *, base_size=48.0, accent_color='#E5A95C'):
     """Measure per-cue RMS loudness from wav_path and map cues to 4 stress tiers (normal/underline/bold/accent)."""
     if not cues:
         return []
@@ -259,6 +309,21 @@ def execute(args):
                 raise ValueError('Word transcript source SHA256 is missing or changed')
             segments = transcribe.word_cues(segments, report['audio'].get('seconds'))
             identity = 'report path, byte size and source SHA256; model word estimates, not forced alignment'
+    requested_style = getattr(args, 'style', None)
+    resolved_style_name = None
+    resolved_style = None
+    if requested_style:
+        if requested_style == 'auto':
+            import style_profiles
+            prof_name = plan.get('style_profile')
+            if prof_name and prof_name in style_profiles.STYLE_PROFILES:
+                resolved_style_name = style_profiles.STYLE_PROFILES[prof_name].get('caption_style', 'cinema_clean')
+            else:
+                resolved_style_name = 'cinema_clean'
+        else:
+            resolved_style_name = requested_style
+        resolved_style = dict(CAPTION_STYLES[resolved_style_name])
+    default_accent = (resolved_style or {}).get('accent_color', '#E5A95C')
     imported, mappings, ranges = [], [], []
     for selected_index, selected_clip in zip(indices, clips):
         cues, target_range = map_segments(segments, selected_clip, args.track, timebase or 'source', carry_group=bool(karaoke_mode))
@@ -270,7 +335,7 @@ def execute(args):
             def option(key, default):
                 value = getattr(args, 'karaoke_' + key, None)
                 return default if value is None else value
-            states = karaoke.compile_cues(units, mode=karaoke_mode, color=option('color', '#FFD54F'),
+            states = karaoke.compile_cues(units, mode=karaoke_mode, color=option('color', default_accent),
                         max_chars=option('max_chars', 12), max_words=option('max_words', 6),
                         joiner=option('joiner', ' ' if srt_path else ''), max_gap=option('max_gap', 1.0))
             cues = []
@@ -293,13 +358,15 @@ def execute(args):
     pause_split = getattr(args, 'pause_split', None)
     if pause_split is not None and not karaoke_mode:
         imported = _group_cues_by_pause(imported, core.number(pause_split, 'pause_split', 0.02, 5.0))
+    if resolved_style_name:
+        apply_caption_style(imported, resolved_style_name)
     stress_summary = None
     stress_audio = getattr(args, 'stress_audio', None)
     if stress_audio:
-        base_sz = float(getattr(args, 'karaoke_size', None) or 48.0)
+        base_sz = float(getattr(args, 'karaoke_size', None) or (resolved_style or {}).get('size') or 48.0)
         stress_summary = classify_caption_stress(
             imported, stress_audio, base_size=base_sz,
-            accent_color=getattr(args, 'karaoke_color', None) or '#FACC15',
+            accent_color=getattr(args, 'karaoke_color', None) or default_accent,
         )
     text_modified = False
     if getattr(args, 'strip_trailing_periods', False):
@@ -343,6 +410,7 @@ def execute(args):
             'timing': ('model-word-level linear mapping; partial words refused; not forced alignment'
                        if level == 'word' else 'segment-level linear mapping; partial segments refused'),
             'stress_summary': stress_summary,
+            'caption_style': resolved_style_name,
             'ui_compatibility': 'unverified'}
 
 
@@ -361,7 +429,9 @@ def main(argv=None):
     parser.add_argument('--track', default='captions')
     parser.add_argument('--karaoke-mode', choices=('active', 'cumulative'),
                         help='Keep each display group visible while highlighting timed words; SRT cues must be word/syllable units')
-    parser.add_argument('--karaoke-color', help='Active #RRGGBB color; default #FFD54F')
+    parser.add_argument('--karaoke-color', help='Active #RRGGBB color; default #E5A95C (or --style accent_color)')
+    parser.add_argument('--style', choices=('auto',) + tuple(CAPTION_STYLES), default=None,
+                        help='Apply a curated contemporary caption style preset (or auto from plan.style_profile)')
     parser.add_argument('--karaoke-size', type=float, help='Editable text size using the normal caption size contract (default 8)')
     parser.add_argument('--karaoke-max-chars', type=int, help='Maximum display group characters (default 12); never guesses character timing')
     parser.add_argument('--karaoke-max-words', type=int, help='Maximum timing units per display group (default 6)')

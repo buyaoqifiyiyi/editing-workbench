@@ -465,6 +465,224 @@ class CatalogIntegrationTests(unittest.TestCase):
             render_args = next(c for c in calls if 'render' in c)
             self.assertIn('--no-best-effort', render_args)
 
+    def test_stage_project_omits_unreferenced_root_but_keeps_referenced_html(self):
+        with tempfile.TemporaryDirectory(prefix='oe-hf-stage-roots-') as tmp:
+            root = Path(tmp)
+            proj = root / 'multi'
+            proj.mkdir()
+            main_text = (
+                '<!doctype html><html><body>'
+                '<div data-composition-id="main"><iframe src="detail.html"></iframe></div>'
+                '</body></html>'
+            )
+            alt_text = '<!doctype html><html><body><div data-composition-id="alt">Alt</div></body></html>'
+            detail_text = '<!doctype html><html><body><div data-composition-id="detail">Detail</div></body></html>'
+            helper_text = '<!doctype html><html><body><div>Helper</div></body></html>'
+            motion_text = '{"duration":1.0,"assertions":[]}'
+
+            main_html = proj / 'main.html'
+            alt_html = proj / 'alt.html'
+            detail_html = proj / 'detail.html'
+            helper_html = proj / 'helper.html'
+            alt_motion = proj / 'alt.motion.json'
+            main_html.write_text(main_text, encoding='utf-8')
+            alt_html.write_text(alt_text, encoding='utf-8')
+            detail_html.write_text(detail_text, encoding='utf-8')
+            helper_html.write_text(helper_text, encoding='utf-8')
+            alt_motion.write_text(motion_text, encoding='utf-8')
+
+            gsap = root / 'gsap.min.js'
+            gsap.write_text('//gsap', encoding='utf-8')
+            font = root / 'cjk.ttf'
+            font.write_bytes(b'\x00\x01\x00\x00')
+
+            staged = root / 'staged'
+            entry, _ = hb._stage_project(
+                staged,
+                {'name': 'm', 'duration': 1.0, 'backend': 'hyperframes', 'html': str(main_html)},
+                width=640, height=360, fps=30, duration=1.0, gsap_file=gsap, font_file=font,
+            )
+            self.assertEqual(entry, staged / 'index.html')
+            self.assertEqual((staged / 'index.html').read_bytes(), main_html.read_bytes())
+            self.assertTrue((staged / 'detail.html').is_file())
+            self.assertEqual((staged / 'detail.html').read_bytes(), detail_html.read_bytes())
+            self.assertTrue((staged / 'helper.html').is_file())
+            self.assertTrue((staged / 'alt.motion.json').is_file())
+            self.assertFalse((staged / 'alt.html').exists())
+            # Source directory remains intact
+            self.assertTrue(alt_html.is_file())
+            self.assertEqual(alt_html.read_text(encoding='utf-8'), alt_text)
+
+            # Second sub-case: only main.html + unreferenced alt.html + alt.motion.json (no matched sidecar)
+            proj2 = root / 'multi_only_alt_motion'
+            proj2.mkdir()
+            main2 = proj2 / 'main.html'
+            alt2 = proj2 / 'alt.html'
+            main2.write_text('<!doctype html><html><body><div data-composition-id="main">M</div></body></html>', encoding='utf-8')
+            alt2.write_text(alt_text, encoding='utf-8')
+            (proj2 / 'alt.motion.json').write_text(motion_text, encoding='utf-8')
+
+            staged2 = root / 'staged2'
+            hb._stage_project(
+                staged2,
+                {'name': 'm2', 'duration': 1.0, 'backend': 'hyperframes', 'html': str(main2)},
+                width=640, height=360, fps=30, duration=1.0, gsap_file=gsap, font_file=font,
+            )
+            self.assertFalse((staged2 / 'alt.html').exists())
+            self.assertEqual(sorted(p.name for p in staged2.glob('*.html')), ['index.html'])
+            target2, temp2 = hb._resolve_check_target(staged2, {'html': str(main2)})
+            self.assertEqual(target2, staged2 / 'main.html')
+            self.assertEqual(temp2, target2)
+            self.assertTrue(target2.is_file())
+
+    def test_scoped_html_check_motion_sidecars_cache_key_and_browser_skipped(self):
+        with tempfile.TemporaryDirectory(prefix='oe-hf-scoped-') as tmp:
+            root = Path(tmp)
+            proj = root / 'multi'
+            proj.mkdir()
+            html_body = '<!doctype html><html><body><div id="headline">Hi</div></body></html>'
+            foo = proj / 'foo.html'
+            bar = proj / 'bar.html'
+            idx = proj / 'index.html'
+            foo.write_text(html_body, encoding='utf-8')
+            bar.write_text(html_body, encoding='utf-8')
+            idx.write_text(html_body, encoding='utf-8')
+            (proj / 'foo.motion.json').write_text(
+                json.dumps({'duration': 1.0, 'assertions': [{'kind': 'visibleDuring', 'selector': '#headline', 'fromSec': 0.1, 'toSec': 0.8}]}),
+                encoding='utf-8',
+            )
+            (proj / 'bar.motion.json').write_text(
+                json.dumps({'duration': 1.0, 'assertions': [{'kind': 'visibleDuring', 'selector': '#missing', 'fromSec': 0.1, 'toSec': 0.8}]}),
+                encoding='utf-8',
+            )
+            cli = root / 'cli.mjs'
+            cli.write_text('//cli', encoding='utf-8')
+
+            # Cache key must separate identical-content files with different entry names
+            kw = dict(width=320, height=180, fps=30.0, duration=1.0, render_video=False,
+                      preview_time=0.5, gpu=False, quality='looks', generated_files=None,
+                      font_file=None, gsap_file=None, check_effective=True)
+            k_foo = hb._overlay_cache_key(str(cli), {'name': 'a', 'duration': 1.0, 'backend': 'hyperframes', 'html': str(foo), 'check': True}, **kw)
+            k_bar = hb._overlay_cache_key(str(cli), {'name': 'a', 'duration': 1.0, 'backend': 'hyperframes', 'html': str(bar), 'check': True}, **kw)
+            self.assertNotEqual(k_foo, k_bar)
+
+            # Multi-page scoped check selects foo.html and removes temp foo.html copy before render/snapshot
+            seen_targets = []
+            temp_existed_during_check = []
+            temp_existed_during_snap = []
+
+            class FakeResult:
+                def __init__(self, returncode=0, stdout='{"ok":true}'):
+                    self.returncode = returncode
+                    self.stdout = stdout
+                    self.stderr = ''
+
+            def fake_run(args, *, env, timeout=180, check=True):
+                if 'check' in args:
+                    target = Path(args[-1])
+                    seen_targets.append(target)
+                    temp_existed_during_check.append(target.is_file())
+                    return FakeResult(0, json.dumps({
+                        'ok': True,
+                        'entryFile': target.name,
+                        'browserSkipped': False,
+                        'motion': {
+                            'ok': True, 'errorCount': 0, 'warningCount': 1, 'infoCount': 0,
+                            'findings': [{'code': 'motion_spec_ignored', 'severity': 'warning',
+                                          'sourceFile': 'bar.motion.json', 'message': 'Skipped bar.motion.json'}],
+                        },
+                    }))
+                if 'snapshot' in args:
+                    proj_arg = Path(args[args.index('snapshot') + 1])
+                    temp_existed_during_snap.append((proj_arg / 'foo.html').exists())
+                    snap_dir = Path(args[args.index('--output') + 1])
+                    snap_dir.mkdir(parents=True, exist_ok=True)
+                    Image.new('RGBA', (320, 180), (0, 0, 0, 255)).save(snap_dir / 'frame-0000.png')
+                    return FakeResult(0, '{}')
+                return FakeResult(0, '{"ok":true}')
+
+            with patch.object(hb, 'find_cli', return_value=str(cli)), \
+                 patch.object(hb, '_cli_command', return_value=['node', str(cli)]), \
+                 patch.object(hb, '_subprocess_env', return_value={}), \
+                 patch.object(hb, '_run_hf', side_effect=fake_run), \
+                 patch.object(hb.runtime_paths, 'discover_hyperframes_gsap', return_value=None), \
+                 patch.object(hb.runtime_paths, 'discover_cjk_font_file', return_value=None):
+                res_foo = hb.build_overlay(
+                    {'name': 'f', 'duration': 1.0, 'width': 320, 'height': 180, 'fps': 30,
+                     'backend': 'hyperframes', 'html': str(foo), 'check': True},
+                    str(root / 'out_foo'), draft=False, render_video=False, use_cache=False,
+                )
+                self.assertEqual(seen_targets[-1].name, 'foo.html')
+                self.assertTrue(temp_existed_during_check[-1])
+                self.assertFalse(temp_existed_during_snap[-1])
+                self.assertEqual(res_foo['check']['entry_file'], 'foo.html')
+                self.assertEqual(res_foo['check']['ignored_motion_specs'], ['bar.motion.json'])
+                self.assertFalse(res_foo['check']['browser_skipped'])
+
+                # Index entry with sibling sidecars also passes index.html directly
+                hb.build_overlay(
+                    {'name': 'i', 'duration': 1.0, 'width': 320, 'height': 180, 'fps': 30,
+                     'backend': 'hyperframes', 'html': str(idx), 'check': True},
+                    str(root / 'out_idx'), draft=False, render_video=False, use_cache=False,
+                )
+                self.assertEqual(seen_targets[-1].name, 'index.html')
+
+                # Draft still skips check completely
+                prev_cnt = len(seen_targets)
+                hb.build_overlay(
+                    {'name': 'd', 'duration': 1.0, 'width': 320, 'height': 180, 'fps': 30,
+                     'backend': 'hyperframes', 'html': str(foo), 'check': True},
+                    str(root / 'out_draft'), draft=True, render_video=False, use_cache=False,
+                )
+                self.assertEqual(len(seen_targets), prev_cnt)
+
+            # Legacy single-page project with one arbitrary-named sidecar keeps directory check
+            legacy = root / 'legacy'
+            legacy.mkdir()
+            l_html = legacy / 'main.html'
+            l_html.write_text(html_body, encoding='utf-8')
+            (legacy / 'custom.motion.json').write_text('{"duration":1,"assertions":[]}', encoding='utf-8')
+            staged_legacy = root / 'staged_legacy'
+            staged_legacy.mkdir()
+            (staged_legacy / 'index.html').write_text(html_body, encoding='utf-8')
+            (staged_legacy / 'custom.motion.json').write_text('{"duration":1,"assertions":[]}', encoding='utf-8')
+            target_leg, temp_leg = hb._resolve_check_target(staged_legacy, {'html': str(l_html)})
+            self.assertEqual(target_leg, staged_legacy)
+            self.assertIsNone(temp_leg)
+
+            # Non-matching sibling sidecar isolation: foo.html without foo.motion.json alongside bar.html + bar.motion.json
+            staged_iso = root / 'staged_iso'
+            staged_iso.mkdir()
+            (staged_iso / 'index.html').write_text(html_body, encoding='utf-8')
+            (staged_iso / 'bar.html').write_text(html_body, encoding='utf-8')
+            (staged_iso / 'bar.motion.json').write_text('{"duration":1,"assertions":[]}', encoding='utf-8')
+            target_iso, temp_iso = hb._resolve_check_target(staged_iso, {'html': str(foo)})
+            self.assertEqual(target_iso.name, 'foo.html')
+            self.assertEqual(temp_iso, target_iso)
+
+            # browserSkipped=True must never pass as ok
+            skipped_summary = hb._summarize_check({'ok': True, 'browserSkipped': True})
+            self.assertFalse(skipped_summary['ok'])
+            self.assertTrue(skipped_summary['browser_skipped'])
+
+            def fake_run_skipped(args, *, env, timeout=180, check=True):
+                if 'check' in args:
+                    return FakeResult(0, json.dumps({'ok': True, 'browserSkipped': True}))
+                return FakeResult(0, '{"ok":true}')
+
+            with patch.object(hb, 'find_cli', return_value=str(cli)), \
+                 patch.object(hb, '_cli_command', return_value=['node', str(cli)]), \
+                 patch.object(hb, '_subprocess_env', return_value={}), \
+                 patch.object(hb, '_run_hf', side_effect=fake_run_skipped), \
+                 patch.object(hb.runtime_paths, 'discover_hyperframes_gsap', return_value=None), \
+                 patch.object(hb.runtime_paths, 'discover_cjk_font_file', return_value=None):
+                with self.assertRaisesRegex(RuntimeError, 'browserSkipped=true'):
+                    hb.build_overlay(
+                        {'name': 's', 'duration': 1.0, 'width': 320, 'height': 180, 'fps': 30,
+                         'backend': 'hyperframes', 'html': html_body, 'check': True},
+                        str(root / 'out_skip'), draft=False, render_video=False, use_cache=False,
+                    )
+
 
 if __name__ == '__main__':
     unittest.main()

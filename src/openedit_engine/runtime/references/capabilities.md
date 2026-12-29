@@ -22,7 +22,7 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 - **开源后端**：ArtCraft **EffectCraft**（Rust 内核，MIT/Apache-2.0，明文 `.ecproj` JSON 工程）。
 - **已验证能力**：
   - 覆盖 308 种内置特效、9 种图层样式、形状层/纯色层/文字层（含 `highlights` 区间高亮与 `text_preset` 动画器预设）/外部素材层（支持 `time`/`in`/`out`/`duration` 与 `time_remap`/`timeRemap` 连续变速曲线）/真实 **3D 相机层（`type="camera"` -> `layer.newCamera` + `three_d` Z 轴景深视差 + `motion_blur` 合成运动模糊）**、67 种内置入退场与行为预设、表达式、蒙版、灯光及 AE 风格 JSX 脚本（`effectcraft-exec` 与 `overlays[]` 声明式规范）。
-  - **声明式可复用配方库（`overlays[].recipe`）**：内置 **24 个** 分辨率自适应配方（参考工程文字动画 `kinetic_text`（含 `flicker_in`/`flicker_out`）、画线生长 `line_draw`，`title_card`、`lower_third`、`keyword_callout`、`beat_flash`、`cinematic_bars`、`progress_banner`、`chapter_opener`、`pip_card`、`split_screen_frame`、`wipe_transition`、`editorial_card`、`frosted_glass_tag`、`zone_matte_motion`、`fancy_callout`，以及 8 个素材驱动 Hero 配方 `whip_transition`、`velocity_cut`、`impact_punch`、`parallax_3d_scene`、`hero_ring_cutout`、`portal_mirror_composite`、`ghost_clone_echo`、`match_cut_mask_wipe`），支持通过少量业务参数一键展开为标准 EffectCraft 多层工程，详见 [纯开源手法映射与配方库](recipes.md)。
+  - **声明式可复用配方库（`overlays[].recipe`）**：可通过 `openedit capabilities --query recipe` 或 `describe_operations` 动态查询实时清单；当前内置 **44 个** 分辨率自适应配方（含经典图文/包装/分屏/花字、口播双级与复合图层、当代无框排版、8 个素材驱动 Hero 配方 `whip_transition`、`velocity_cut`、`impact_punch`、`parallax_3d_scene`、`hero_ring_cutout`、`portal_mirror_composite`、`ghost_clone_echo`、`match_cut_mask_wipe`，以及 **12 套 AE 机制衍生特效配方**：7 套原生等价 + 5 套商业插件开源近似），支持通过少量业务参数一键展开为标准 EffectCraft 多层工程，详见 [纯开源手法映射与配方库](recipes.md) 与 [EC 视效技法目录](ec-ae-vfx-catalog.md)。
   - **透明通道中间件锁定与内容寻址缓存**：在 1080p 实机验证中，CLI 默认 WebM VP9 导出会丢失 Alpha 通道；**`ProRes 4444 RGBA (.mov, yuva444p12le)`** 已实测保留完整可用 Alpha，并与 RGBA PNG 首尾协同。`render-overlay` 与 `build` 中的 `overlays` 均固定渲染 ProRes 4444 `.mov` 并自动挂载到 FilmCraft 上层视频轨合成；声明式/配方叠层默认按图层内容、画布、素材 SHA-256 与 CLI 指纹缓存在 `%LOCALAPPDATA%\OpenEditEngine\overlay-cache`（支持 `--no-cache` / `--no-overlay-cache` 绕过）。
 
 <a id="hyperframes-data-motion"></a>
@@ -175,6 +175,11 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 ## 离线单目标跟踪
 
 - 通过 `tracking`（基于 OpenCV CSRT 与 PyAV 真实 PTS 解码）追踪选定视频区间内单目标 ROI 轨迹；通过 `tracking-apply` 将轨迹映射为目标层的 `position_x` / `position_y` 关键帧。
+
+<a id="mixed-media"></a>
+## 混合媒介多轨追踪、虚实合成与多样性审计（mixed-media）
+
+- 通过 `mixed-media --spec <spec.json> --out <新目录>`（OpenCV 前后向 Lucas-Kanade 与 RANSAC 平面单应，PyAV 真实微秒 PTS，不跨源切点）对点/线段/平面四角执行多轨标注与重锚跟踪，并显式区分实测帧与失跟/人工插值帧；配套提供 `build_ec_keyframes_from_track`（直转 **EffectCraft** `.ecproj` 原生位置/旋转关键帧）、前后景遮挡与接触阴影/局部受光合成原语，以及轨迹漂移、遮罩边缘抖动与相邻段落构图重复审计。详见 [混合媒介导演与虚实合成指南](mixed-media-direction.md)。
 
 <a id="project-audit"></a>
 ## 端到端项目质检与联系表（audit）

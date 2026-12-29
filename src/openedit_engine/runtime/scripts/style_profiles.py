@@ -17,14 +17,23 @@ STYLE_PROFILES = {
         'source_doc': 'styles/anime-mix.md',
         'canvas': {'width': 1920, 'height': 1080, 'fps': 30.0},
         'loudness_preset': 'streaming',
-        'theme': 'neon_cyber',
+        'theme': 'brutalist_kinetic',
+        'caption_style': 'brutalist_impact',
         'grading_preset': 'idol_stage_rosy',
         'preferred_transitions': ['whip', 'velocity_cut', 'diagonal_slice_shear', 'suction_shake', 'rotating_jaws'],
         'preferred_recipes': [
-            'beat_flash', 'impact_punch', 'kinetic_text', 'zone_matte_motion',
-            'subject_interleave_stage', 'progressive_split_reveal', 'text_video_knockout',
+            'beat_flash', 'impact_punch', 'kinetic_text', 'kinetic_slam_cut', 'kinetic_brutalist_type',
+            'zone_matte_motion', 'subject_interleave_stage', 'progressive_split_reveal', 'text_video_knockout',
         ],
         'forbidden_recipes': [],
+        'art_direction': {
+            'typography': '超粗压缩显示体（OpenEditDisplay）+ 高反差斜切反白色块，0px 直角',
+            'palette_mood': '暗黑底 #080808 + 荧光酸黄 #D9FF00 / 警戒红 #FF3B30 瞬时爆发',
+            'pacing_signature': '高密 0.3–1.2s 连击配 2–4s 动作起势蓄力，严禁均匀节拍平铺',
+            'visual_signature': '文字穿主体背后、反白闪切撞屏、速度坡道不断势',
+            'catalog_queries': ['kinetic typography', 'impact transition', 'glitch flash'],
+            'avoid_cliches': '禁圆角玻璃框、蓝黑仪表盘配色与软绵绵匀速淡入淡出',
+        },
         'audit_policy': {
             'max_hard_cut_ratio': 0.70,
             'allow_light_ui_blowout': False,
@@ -42,14 +51,23 @@ STYLE_PROFILES = {
         'source_doc': 'styles/anime-mix.md',
         'canvas': {'width': 1920, 'height': 1080, 'fps': 24.0},
         'loudness_preset': 'streaming',
-        'theme': 'cinema_clean',
+        'theme': 'film_noir_warm',
+        'caption_style': 'cinema_clean',
         'grading_preset': 'high_key_dreamy',
         'preferred_transitions': [
             'Cross Dissolve', 'luma_highlight', 'luma_shadow', 'wind',
             'ripple', 'crystal_prism_dissolve', 'burn', 'organic_diagonal_wipe',
         ],
-        'preferred_recipes': ['cinematic_bars'],
+        'preferred_recipes': ['cinematic_bars', 'editorial_title_bleed', 'spatial_lyrics_3d'],
         'forbidden_recipes': ['filmstrip_reel', 'title_card', 'kpi_bar_chart', 'beat_flash', 'fancy_callout'],
+        'art_direction': {
+            'typography': '思源宋体（OpenEditSerif）宽字距留白排印，无框透明直叠画面',
+            'palette_mood': '影院炭黑 #09090B + 暖钨琥珀 #D98A4E / 象牙米白 #EDE6D6',
+            'pacing_signature': '长镜情绪沉吟 3.5–8s 与情绪节点亮度溶入呼吸交错',
+            'visual_signature': '大羽化亮度/暗影蒙版、轻 Halation 光晕、克制微颗粒吃进底片',
+            'catalog_queries': ['lyric reveal', 'light leak', 'film grain'],
+            'avoid_cliches': '禁圆角字幕框、荧光蓝发光字与无因果抖动闪白',
+        },
         'audit_policy': {
             'min_climax_hold_s': 3.5,
             'allow_light_ui_blowout': False,
@@ -66,11 +84,20 @@ STYLE_PROFILES = {
         'source_doc': 'styles/vlog.md',
         'canvas': {'width': 1920, 'height': 1080, 'fps': 30.0},
         'loudness_preset': 'streaming',
-        'theme': 'cinema_clean',
-        'grading_preset': 'sunset_warm',
+        'theme': 'swiss_editorial',
+        'caption_style': 'editorial_minimal',
+        'grading_preset': 'editorial_portra_warm',
         'preferred_transitions': ['Cross Dissolve', 'wipe_transition'],
-        'preferred_recipes': ['title_card', 'lower_third', 'viewfinder_hud', 'polaroid_grid'],
+        'preferred_recipes': ['editorial_title', 'editorial_title_bleed', 'minimal_lower_third_editorial', 'viewfinder_hud', 'polaroid_grid'],
         'forbidden_recipes': ['neon_strobe', 'fancy_callout'],
+        'art_direction': {
+            'typography': '瑞士杂志衬线主标 + 等宽时间/地点小标（OpenEditMono），左对齐不对称留白',
+            'palette_mood': '暖纸米白 #F4F0E8 + 朱砂红点缀 #E6392A / 炭墨 #121212',
+            'pacing_signature': '环境空镜开篇 3–5s 留呼吸，快切蒙太奇段 0.8–1.5s 提神',
+            'visual_signature': '1px 细线章节分隔、胶片感暖调与真实环境音先入',
+            'catalog_queries': ['editorial title', 'lower third', 'polaroid collage'],
+            'avoid_cliches': '禁企业蓝白下三分之一条与满屏黑体大字贴片',
+        },
         'audit_policy': {
             'require_delayed_bgm_open': True,
             'max_info_clip_s': 2.5,
@@ -88,15 +115,25 @@ STYLE_PROFILES = {
         'source_doc': 'styles/explainer.md',
         'canvas': {'width': 1080, 'height': 1920, 'fps': 30.0},
         'loudness_preset': 'podcast',
-        'theme': 'editorial_scrapbook',
-        'grading_preset': None,
+        'theme': 'mixed_media_zine',
+        'caption_style': 'creator_kinetic',
+        'grading_preset': 'editorial_portra_warm',
         'caption_y': -0.78,
         'preferred_transitions': ['Cross Dissolve', 'wipe_transition'],
         'preferred_recipes': [
-            'two_tier_keyword_callout', 'vertical_chapter_rail', 'reaction_circle_pip',
-            'editorial_collage_card', 'chapter_opener', 'progress_banner',
+            'mixed_media_cutout_burst', 'kinetic_brutalist_type', 'two_tier_keyword_callout',
+            'vertical_chapter_rail', 'reaction_circle_pip', 'editorial_collage_card',
+            'minimal_lower_third_editorial',
         ],
         'forbidden_recipes': [],
+        'art_direction': {
+            'typography': '强对比粗黑大字 + 手写笔触批注（OpenEditBrush）+ 撕纸拼贴标签',
+            'palette_mood': '复古报刊米白 #F2E9D8 + 炭黑墨 #171614 + 印章红 #E53E30 / 荧光黄 #F7DF4C',
+            'pacing_signature': '前 2s 反差钩子快切，每 4–6s 插入 B-roll 或定格撕纸打断单调',
+            'visual_signature': '12fps 定格步进拼贴、手绘划重点笔触、全屏↔人像双向切换',
+            'catalog_queries': ['caption slam', 'collage cutout', 'kinetic type'],
+            'avoid_cliches': '禁整片静态 PPT 截图、Tailwind 蓝紫渐变卡片盒',
+        },
         'audit_policy': {
             'max_concurrent_text': 2,
             'max_heavy_opening_transitions': 2,
@@ -114,17 +151,27 @@ STYLE_PROFILES = {
         'source_doc': 'styles/commercial.md',
         'canvas': {'width': 1920, 'height': 1080, 'fps': 30.0},
         'loudness_preset': 'streaming_aac',
-        'theme': 'cinema_clean',
-        'grading_preset': None,
+        'theme': 'luxury_minimal',
+        'caption_style': 'luxury_serif',
+        'grading_preset': 'luxury_obsidian_clean',
         'preferred_transitions': [
             'luma_highlight', 'organic_diagonal_wipe', 'burn',
             'crystal_prism_dissolve', 'anamorphic_whip',
         ],
         'preferred_recipes': [
+            'editorial_title_bleed', 'minimal_lower_third_editorial', 'editorial_title',
             'frosted_glass_tag', 'portal_mirror_composite', 'ghost_clone_echo',
             'match_cut_mask_wipe', 'kpi_counter_banner', 'kinetic_ui_title',
         ],
         'forbidden_recipes': [],
+        'art_direction': {
+            'typography': '高奢细衬线主标 + 宽字距极简副标，出血/偏轴构图，无边框',
+            'palette_mood': '黑曜石 #0C0C0E + 香槟哑金 #C8B08A / 柔象牙 #F8F7F4',
+            'pacing_signature': '慢镜质感展示与 0.4–0.8s 材质微距急切强反差',
+            'visual_signature': '无框印刷排印、轻薄柔光渐变托底、真实光学高光与阴影呼吸',
+            'catalog_queries': ['luxury title', 'minimal reveal', 'editorial flash'],
+            'avoid_cliches': '禁重边框圆角框、荧光青外发光与居中死板企业 PPT 卡',
+        },
         'audit_policy': {
             'allow_light_ui_blowout': True,
             'strip_trailing_periods': True,
@@ -141,11 +188,20 @@ STYLE_PROFILES = {
         'source_doc': 'styles/documentary.md',
         'canvas': {'width': 1920, 'height': 1080, 'fps': 25.0},
         'loudness_preset': 'broadcast',
-        'theme': 'cinema_clean',
-        'grading_preset': None,
+        'theme': 'swiss_editorial',
+        'caption_style': 'doc_quiet',
+        'grading_preset': 'kodak_2383_cinema',
         'preferred_transitions': ['Cross Dissolve'],
-        'preferred_recipes': ['lower_third', 'chapter_opener', 'cinematic_bars', 'editorial_card', 'milestone_progress'],
+        'preferred_recipes': ['minimal_lower_third_editorial', 'editorial_title_bleed', 'editorial_title', 'cinematic_bars', 'editorial_card', 'milestone_progress'],
         'forbidden_recipes': ['beat_flash', 'impact_punch', 'velocity_cut', 'fancy_callout'],
+        'art_direction': {
+            'typography': '理性衬线标题 + 等宽档案编号（OpenEditMono），左对齐网格',
+            'palette_mood': '档案纸白 #F4F0E8 + 克制朱砂/灰金标注',
+            'pacing_signature': '克制凝视镜头 4–8s 承载信息，以声桥 J/L-cut 缝合时空',
+            'visual_signature': '无边框档案排版、1px 细线时间码与轻微胶片颗粒',
+            'catalog_queries': ['documentary lower third', 'editorial title', 'archive'],
+            'avoid_cliches': '禁综艺花字、蓝底电视台式色条下三分之一框',
+        },
         'audit_policy': {
             'max_heavy_opening_transitions': 1,
             'max_concurrent_text': 2,
@@ -162,12 +218,21 @@ STYLE_PROFILES = {
         'source_doc': 'short-drama.md',
         'canvas': {'width': 1080, 'height': 1920, 'fps': 30.0},
         'loudness_preset': 'streaming',
-        'theme': 'cinema_clean',
-        'grading_preset': None,
+        'theme': 'film_noir_warm',
+        'caption_style': 'cinema_clean',
+        'grading_preset': 'kodak_2383_cinema',
         'caption_y': -0.48,
         'preferred_transitions': ['Cross Dissolve', 'velocity_cut', 'whip'],
-        'preferred_recipes': ['progressive_split_reveal', 'keyword_callout', 'two_tier_keyword_callout'],
+        'preferred_recipes': ['progressive_split_reveal', 'editorial_title_bleed', 'kinetic_slam_cut', 'keyword_callout', 'two_tier_keyword_callout'],
         'forbidden_recipes': ['kpi_bar_chart', 'candlestick_chart', 'viewfinder_hud', 'filmstrip_reel'],
+        'art_direction': {
+            'typography': '冷冽粗黑/衬线高反差戏剧字，避开 9:16 底部UI遮挡区',
+            'palette_mood': '冷炭底 #09090B + 绯红危机 #B83227 / 暖钨焦糖 #D98A4E',
+            'pacing_signature': '首切 ≤3.5s 抛冲突，反转瞬间用 0.5–1s 急切与静默形成落差',
+            'visual_signature': '低机位压迫特写、暗部氛围与高表现力原声喘息',
+            'catalog_queries': ['dramatic title', 'slam cut', 'split screen'],
+            'avoid_cliches': '禁站桩正拍三脚架、廉价白边大粗字遮脸与均匀慢放',
+        },
         'audit_policy': {
             'require_aspect': 'vertical',
             'max_opening_cut_s': 3.5,
@@ -186,11 +251,20 @@ STYLE_PROFILES = {
         'source_doc': 'corporate-promo.md',
         'canvas': {'width': 1920, 'height': 1080, 'fps': 25.0},
         'loudness_preset': 'streaming_aac',
-        'theme': 'cinema_clean',
-        'grading_preset': None,
+        'theme': 'luxury_minimal',
+        'caption_style': 'editorial_minimal',
+        'grading_preset': 'editorial_portra_warm',
         'preferred_transitions': ['Cross Dissolve'],
-        'preferred_recipes': ['lower_third', 'chapter_opener', 'kinetic_text', 'line_draw'],
+        'preferred_recipes': ['minimal_lower_third_editorial', 'editorial_title_bleed', 'editorial_title', 'kinetic_text', 'line_draw'],
         'forbidden_recipes': ['beat_flash', 'neon_strobe', 'impact_punch', 'fancy_callout', 'velocity_cut'],
+        'art_direction': {
+            'typography': '现代无衬线/衬线大字级留白，配 1px 精密测绘细线与等宽数据',
+            'palette_mood': '深炭 #0C0C0E + 暖香槟金 #C8B08A / 雾白 #E8E4DC',
+            'pacing_signature': '稳健大气硬切 ≥85%，关键实力数据段适度停留 2.5–4s',
+            'visual_signature': '去 PPT 化的克制建筑感排版、柔和暗渐变托字、自然光影统一',
+            'catalog_queries': ['corporate minimal', 'clean lower third', 'line reveal'],
+            'avoid_cliches': '禁“科技蓝渐变”光效、旋转地球与满屏圆角白框数据卡',
+        },
         'audit_policy': {
             'require_aspect': 'horizontal',
             'min_hard_cut_ratio': 0.85,
@@ -208,11 +282,23 @@ STYLE_PROFILES = {
         'source_doc': 'product-promo.md',
         'canvas': {'width': 1920, 'height': 1080, 'fps': 30.0},
         'loudness_preset': 'streaming_aac',
-        'theme': 'cinema_clean',
-        'grading_preset': None,
+        'theme': 'luxury_minimal',
+        'caption_style': 'luxury_serif',
+        'grading_preset': 'luxury_obsidian_clean',
         'preferred_transitions': ['velocity_cut', 'luma_highlight', 'burn', 'organic_diagonal_wipe', 'crystal_prism_dissolve'],
-        'preferred_recipes': ['kinetic_ui_title', 'ui_flow_stage', 'magic_bento_beam', 'spotlight_reveal', 'comparison_table', 'frosted_glass_tag'],
+        'preferred_recipes': [
+            'editorial_title_bleed', 'minimal_lower_third_editorial', 'kinetic_ui_title',
+            'ui_flow_stage', 'magic_bento_beam', 'spotlight_reveal', 'comparison_table', 'frosted_glass_tag',
+        ],
         'forbidden_recipes': ['fancy_callout', 'neon_strobe'],
+        'art_direction': {
+            'typography': '极简高对比几何显示体 + 精密等宽规格数字，留白 ≥40%',
+            'palette_mood': '黑曜石 #0C0C0E + 钛金香槟 #C8B08A / 纯净象牙 #F8F7F4',
+            'pacing_signature': '慢镜工艺凝视（3s+）与重拍微距快切（0.3–0.6s）形成呼吸落差',
+            'visual_signature': '无框参数排印、SVG 精确引导线、棚拍 HDRI 统一高光质感',
+            'catalog_queries': ['product reveal', 'apple minimal', 'kinetic spec'],
+            'avoid_cliches': '禁廉价霓虹发光框、Tailwind 蓝紫卡片与平庸居中字幕条',
+        },
         'audit_policy': {
             'require_aspect': 'horizontal',
             'require_rhythm_contrast': True,
@@ -229,11 +315,24 @@ STYLE_PROFILES = {
         'source_doc': 'styles/explainer.md',
         'canvas': {'width': 1920, 'height': 1080, 'fps': 30.0},
         'loudness_preset': 'podcast',
-        'theme': 'editorial_scrapbook',
-        'grading_preset': None,
+        'theme': 'swiss_editorial',
+        'caption_style': 'editorial_minimal',
+        'grading_preset': 'editorial_portra_warm',
         'preferred_transitions': ['Cross Dissolve', 'wipe_transition'],
-        'preferred_recipes': ['kpi_bar_chart', 'comparison_table', 'magic_bento_beam', 'ui_flow_stage', 'kinetic_ui_title', 'editorial_collage_card', 'lower_third'],
+        'preferred_recipes': [
+            'mixed_media_cutout_burst', 'editorial_title_bleed', 'minimal_lower_third_editorial',
+            'kpi_bar_chart', 'comparison_table', 'magic_bento_beam', 'ui_flow_stage',
+            'kinetic_ui_title', 'editorial_collage_card',
+        ],
         'forbidden_recipes': ['neon_strobe', 'impact_punch'],
+        'art_direction': {
+            'typography': '杂志衬线大标题 + 清晰现代无衬线正文 + 等宽图表数字',
+            'palette_mood': '编辑部暖纸白 #F4F0E8 + 炭黑 #121212 + 醒目朱砂红 #E6392A',
+            'pacing_signature': '论点切换处 0.8–1.5s 拼贴/图表节奏提速，核心数据留足阅读窗',
+            'visual_signature': '纸感混合媒介拼贴、定格撕纸、动态活视频容器拒绝静图 PPT',
+            'catalog_queries': ['chart reveal', 'editorial collage', 'ui showcase'],
+            'avoid_cliches': '禁暗蓝仪表盘套娃、每页同一种居中弹字模板',
+        },
         'audit_policy': {
             'require_aspect': 'horizontal',
             'allow_light_ui_blowout': True,
@@ -250,11 +349,24 @@ STYLE_PROFILES = {
         'source_doc': 'genre-playbooks.md',
         'canvas': {'width': 1920, 'height': 1080, 'fps': 24.0},
         'loudness_preset': 'streaming',
-        'theme': 'cinema_clean',
-        'grading_preset': None,
+        'theme': 'film_noir_warm',
+        'caption_style': 'cinema_clean',
+        'grading_preset': 'brutalist_concrete_punch',
         'preferred_transitions': ['whip_pan', 'anamorphic_whip', 'velocity_cut', 'crystal_prism_dissolve', 'burn', 'flash_white'],
-        'preferred_recipes': ['cinematic_bars', 'subject_interleave_stage', 'text_video_knockout', 'progressive_split_reveal', 'velocity_cut', 'impact_punch'],
+        'preferred_recipes': [
+            'cinematic_bars', 'editorial_title_bleed', 'kinetic_slam_cut',
+            'subject_interleave_stage', 'text_video_knockout', 'progressive_split_reveal',
+            'velocity_cut', 'impact_punch',
+        ],
         'forbidden_recipes': ['kpi_bar_chart', 'candlestick_chart', 'kpi_counter_banner', 'milestone_progress', 'ui_flow_stage', 'reaction_circle_pip'],
+        'art_direction': {
+            'typography': '院线宽银幕大衬线/超粗无框字，字距随镜头缓慢拉展',
+            'palette_mood': '影院冷黑 #09090B + 烈日金琥珀 #D98A4E / 压迫暗红 #B83227',
+            'pacing_signature': '三段加速度：慢铺垫 → 真空断奏 → 0.25–0.8s 高压连击收尾',
+            'visual_signature': '前景穿字 3D 视差、大字镂空透视活视频、气口完整对白重构',
+            'catalog_queries': ['trailer title', 'cinematic zoom', 'dark reveal'],
+            'avoid_cliches': '禁任何网页 UI 盒/角标/数据条、禁从头炸到尾无静默落差',
+        },
         'audit_policy': {
             'require_aspect': 'horizontal',
             'forbid_web_ui_chrome': True,
@@ -271,20 +383,30 @@ STYLE_PROFILES = {
         'source_doc': 'camera-transitions-rhythm.md',
         'canvas': {'width': 1920, 'height': 1080, 'fps': 30.0},
         'loudness_preset': 'streaming',
-        'theme': 'cinema_clean',
-        'grading_preset': None,
+        'theme': 'brutalist_kinetic',
+        'caption_style': 'brutalist_impact',
+        'grading_preset': 'brutalist_concrete_punch',
         'preferred_transitions': [
             'velocity_cut', 'whip_transition', 'match_cut_mask_wipe',
             'wipe_transition', 'progressive_split_reveal', 'xfade:custom_chevron',
         ],
         'preferred_recipes': [
-            'velocity_cut', 'whip_transition', 'match_cut_mask_wipe', 'wipe_transition',
-            'progressive_split_reveal', 'ghost_clone_echo', 'impact_punch', 'beat_flash',
+            'kinetic_brutalist_type', 'kinetic_slam_cut', 'velocity_cut', 'whip_transition',
+            'match_cut_mask_wipe', 'wipe_transition', 'progressive_split_reveal',
+            'ghost_clone_echo', 'impact_punch', 'beat_flash',
         ],
         'forbidden_recipes': [
             'kpi_bar_chart', 'candlestick_chart', 'kpi_counter_banner',
             'milestone_progress', 'ui_flow_stage', 'reaction_circle_pip', 'lower_third',
         ],
+        'art_direction': {
+            'typography': '粗犷派满屏巨字 + 反色色块撞屏 + 混合模式吃进底片',
+            'palette_mood': '纯黑 #080808 + 酸黄 #D9FF00 / 信号红 #FF3B30',
+            'pacing_signature': '后半程加速度递增，硬切 ≤35%，动势跨切点无缝接力',
+            'visual_signature': '速度曲线动势桥接、残影分身拖尾、多栏错拍撕裂分屏',
+            'catalog_queries': ['brutalist type', 'showreel transition', 'velocity cut'],
+            'avoid_cliches': '禁重复源素材、禁呆板静图轮播与常规 Cross Dissolve 堆砌',
+        },
         'audit_policy': {
             'require_aspect': 'horizontal',
             'forbid_duplicate_sources': True,
@@ -302,18 +424,27 @@ STYLE_PROFILES = {
         'source_doc': 'styles/anime-mix.md',
         'canvas': {'width': 1920, 'height': 1080, 'fps': 24.0},
         'loudness_preset': 'streaming_aac',
-        'theme': 'cinema_clean',
+        'theme': 'film_noir_warm',
+        'caption_style': 'cinema_clean',
         'grading_preset': 'knk_motivated_noir',
         'preferred_transitions': [
             'Cross Dissolve', 'luma_shadow', 'luma_highlight',
             'velocity_cut', 'flash_white', 'burn',
         ],
-        'preferred_recipes': ['cinematic_bars', 'impact_punch', 'beat_flash'],
+        'preferred_recipes': ['cinematic_bars', 'editorial_title_bleed', 'kinetic_slam_cut', 'impact_punch', 'beat_flash'],
         'forbidden_recipes': [
             'kpi_bar_chart', 'candlestick_chart', 'kpi_counter_banner',
             'milestone_progress', 'ui_flow_stage', 'reaction_circle_pip',
             'filmstrip_reel', 'title_card', 'fancy_callout',
         ],
+        'art_direction': {
+            'typography': '书法笔触/宽字距衬线极简无框标题，绝无盒体包裹',
+            'palette_mood': '暗夜青黑 #09090B + 暖钨/绯红动机光源（knk_motivated_noir）',
+            'pacing_signature': '文戏 6–9s 深沉凝视与武戏 1.2–2.2s 打击停帧双极反差',
+            'visual_signature': '国风泼墨/水墨光学滤镜、打击停帧 3–5 帧、真空静音断奏',
+            'catalog_queries': ['anime impact', 'ink wipe', 'cinematic title'],
+            'avoid_cliches': '禁平均节奏、禁莫名子弹时间慢放与廉价发光字贴片',
+        },
         'track_benchmarks': {
             'quiet_drama': {
                 'asl_range_s': [6.0, 9.0],
@@ -357,6 +488,13 @@ STYLE_PROFILES = {
 }
 
 
+_SCAFFOLD_KINETIC_PROFILES = frozenset({'anime_mix', 'motion_showreel', 'cinema_trailer', 'short_drama', 'theatrical_anime'})
+_SCAFFOLD_RHYTHM_MULTIPLIERS = {
+    'kinetic': (0.74, 0.58, 1.38, 0.66, 1.48, 0.82),
+    'editorial': (1.12, 0.78, 1.42, 0.84, 1.26, 0.90),
+}
+
+
 def list_profiles():
     """Return summary metadata for all registered style profiles."""
     return {
@@ -379,11 +517,116 @@ def get_profile(name):
     return STYLE_PROFILES[name]
 
 
-def profile_action_card(profile_name):
+CREATIVE_MINDSET_PROTOCOL = {
+    'guide': 'reference/aesthetic-thinking',
+    'core_rule': '配方是死的，思维是活的：先立全片唯一母题与裸片结构，再决定留白减法或定制视觉，拒绝把素材填进预设菜单。',
+    'pre_cut_questions': [
+        '唯一的 1 秒刺点是什么（观众看完唯一忘不掉的画面或声音瞬间）？',
+        '贯穿全片的 1–2 个母题是什么（建立 → 重复 → 变奏 → 高潮打破）？',
+        '裸片成立测试：关掉所有字卡、花字、滤镜后，画面顺序与声音本身立得住吗？',
+        '哪 1–2 个关键高光镜拒绝现成配方，值得专门定制或极致留白？',
+    ],
+    'four_cuts_before_export': [
+        '砍安全开场：枪毙第一直觉的“全景慢推 + 居中片名 + 淡入 BGM”套路。',
+        '砍 30% 多余包装：删掉所有“去掉后情绪与信息不降反升”的字卡、滤镜与转场。',
+        '撕开最平的 10 秒：用速度反差、大跨度跳切、抽声静默或留白打破均匀催眠感。',
+        '检母题闭环：结尾是否呼应、递进或反转开头母题，而非居中贴一行结束语。',
+    ],
+}
+
+
+CASE_REFERENCE_GUIDANCE_BY_PROFILE = {
+    'short_drama': {
+        'level': 'reference',
+        'guide': 'reference/cases/creative-cases',
+        'query': 'SansanYe 玉佩匹配剪辑 低质场景图 多机位空景',
+        'planning': '用核心道具跨时空同位传信息；先做多机位无人物空景定空间与入画后果（一次性低一致性镜宁纯词不喂低质场景图）；正剧守单点高光，避高饱和滥光。',
+        'review': '逐切核对道具方位/手势与信息变化、切点前后空间逻辑与妆造是否漂移（仅人工参考，不替代视听判断）。',
+    },
+    'lyrical_mv': {
+        'level': 'reference',
+        'guide': 'reference/cases/creative-cases',
+        'query': 'SansanYe 霓虹肤色 色彩弧线 双时间线光学',
+        'planning': '高饱和夜景/MV 守「中性白光保肤色、彩色实景灯仅染环境」防脸发紫脏色；以情绪弧线或双时间线区分镜头光学语言与色域。',
+        'review': '逐切核对人物肤色与环境彩灯是否隔离干净、双时间线光学与情绪弧线是否一目了然。',
+    },
+    'cinema_trailer': {
+        'level': 'reference',
+        'guide': 'reference/cases/creative-cases',
+        'query': 'SansanYe 手绘分镜 白模站位 灰度深度视频',
+        'planning': '先立唯一视觉母题与宽幅纵深；复杂多人站位或极端运镜优先用白模（openedit whitebox）或灰度深度视频（openedit depth）并显式隔离外观光色。',
+        'review': '核对跨景别人物/建筑比例稳定度、标题主副层级与镜头内叠字在动态画面上的可读性。',
+    },
+    'vlog': {
+        'level': 'reference',
+        'guide': 'reference/cases/creative-cases',
+        'query': 'SansanYe 真人感 直闪定格 皮肤微瑕',
+        'planning': '优先实拍感空景并核查地面落脚空间防穿帮；保留皮肤微瑕/碎发拒过度磨皮；可用粗糙手持动态踩重拍切高清直闪定格拉反差。',
+        'review': '核对动态切直闪定格回接人物动作与手势是否顺滑、脚下支撑面与手持道具无悬浮穿帮。',
+    },
+    'commercial': {
+        'level': 'reference',
+        'guide': 'reference/cases/creative-cases',
+        'query': 'SansanYe 商业 TVC Logo 独立层 多图参考权限',
+        'planning': '实景门头/场地先洗无人物多角度空景；客户品牌 Logo 与日期净底独立图层处理（或 EffectCraft/HyperFrames 透明叠层）禁 AI 重绘文字；多图参考显式拆分身份/姿势/环境权限。',
+        'review': '1:1 复核品牌字形/日期、产品反光与接触影，确认多图参考未发生串脸、串服或背景串色。',
+    },
+}
+
+CASE_REFERENCE_GUIDANCE_BY_GENRE = {
+    'short_drama': CASE_REFERENCE_GUIDANCE_BY_PROFILE['short_drama'],
+    'explainer_mv_trailer': {
+        'level': 'reference',
+        'guide': 'reference/cases/creative-cases',
+        'query': 'SansanYe 霓虹肤色 手绘分镜 白模站位',
+        'planning': '仅适用于 MV 与预告片段落（口播/科普段按讲解规范执行）：高饱和夜景守中性肤光与环境彩灯分工，复杂运镜或站位用白模/灰度深度图约束并按情绪推进色域。',
+        'review': 'MV/预告段逐切查人物肤色是否被彩灯染脏、时间线与片名层级是否可辨。',
+    },
+    'ecommerce_ugc': CASE_REFERENCE_GUIDANCE_BY_PROFILE['vlog'],
+    'fashion_luxury': {
+        'level': 'reference',
+        'guide': 'reference/cases/creative-cases',
+        'query': 'SansanYe 多图参考权限 霓虹肤色 皮肤微瑕',
+        'planning': '多图参考显式拆分身份/姿势/环境权限（动作图明写只参考动作构图、不参考人脸服装场景）；夜景造型守中性白光保肤色、彩色灯仅染环境。',
+        'review': '逐镜核对多图参考是否串脸串服、脚下接触影与高光反光是否自然贴合实景。',
+    },
+    'beauty_cosmetics': {
+        'level': 'reference',
+        'guide': 'reference/cases/creative-cases',
+        'query': 'SansanYe 皮肤微瑕 多图参考权限 商业 TVC',
+        'planning': '特写坚持自然毛孔与克制柔焦（拒塑料磨皮），产品瓶身与文字标识独立资产层保护，多图生片拆分身份/姿势/环境权限。',
+        'review': '1:1 复核肤质肌理真实度、产品字形反光与手持接触区无畸变。',
+    },
+    'corporate_promo': {
+        'level': 'reference',
+        'guide': 'reference/cases/creative-cases',
+        'query': 'SansanYe 商业 TVC Logo 独立层 多机位空景',
+        'planning': '真实门头与场地先洗无人物多角度空景锁结构，客户品牌 Logo/日期净底独立图层或代码透明叠层单独演绎，严禁 AI 重绘商用字形。',
+        'review': '1:1 复核门头/Logo 字形与日期无误、实景透视与环境反光自然。',
+    },
+}
+
+
+def get_profile_case_guidance(profile_name):
+    """Return optional reference-tier case guidance for applicable style profiles."""
+    item = CASE_REFERENCE_GUIDANCE_BY_PROFILE.get(str(profile_name or '').strip())
+    return dict(item) if item else None
+
+
+def get_genre_case_guidance(genre_name):
+    """Return optional reference-tier case guidance for applicable prompt-craft genres."""
+    item = CASE_REFERENCE_GUIDANCE_BY_GENRE.get(str(genre_name or '').strip())
+    return dict(item) if item else None
+
+
+def profile_action_card(profile_name, *, include_knowledge=True):
     """Return a compact, ready-to-use开工 action card for a style profile."""
     cfg = get_profile(profile_name)
     policy = cfg['audit_policy']
-    key_rules = []
+    key_rules = [
+        f"思维先于配方：{CREATIVE_MINDSET_PROTOCOL['core_rule']}（详见 reference/aesthetic-thinking）",
+        '动刀前先定 1 秒刺点、1–2 个母题与裸片成立测试；1–2 个高光镜优先定制或极致留白，不套模板',
+    ]
     if policy.get('require_aspect'):
         key_rules.append(f"画幅锁定 {policy['require_aspect']}（{cfg['canvas']['width']}x{cfg['canvas']['height']}@{cfg['canvas']['fps']:g}fps）")
     if policy.get('require_bipolar_contrast'):
@@ -406,17 +649,47 @@ def profile_action_card(profile_name):
         key_rules.append('字幕清句末中文句号')
     if cfg.get('grading_preset'):
         key_rules.append(f"默认调色预设 {cfg['grading_preset']}，响度母带 {cfg['loudness_preset']}")
-    return {
+    caption_style_name = cfg.get('caption_style') or 'cinema_clean'
+    caption_style_spec = None
+    try:
+        import captions
+        if caption_style_name in captions.CAPTION_STYLES:
+            caption_style_spec = dict(captions.CAPTION_STYLES[caption_style_name])
+    except (ImportError, AttributeError):
+        caption_style_spec = None
+    art_dir = dict(cfg.get('art_direction') or {})
+    if art_dir.get('typography'):
+        key_rules.append(f"当代排印：{art_dir['typography']}")
+    if art_dir.get('avoid_cliches'):
+        key_rules.append(f"反老套：{art_dir['avoid_cliches']}")
+    if art_dir.get('catalog_queries'):
+        qs = ' / '.join(art_dir['catalog_queries'])
+        key_rules.append(f"先检索 452 组件库再手搓：openedit hyperframes-catalog --query <{qs}>")
+    out = {
         'profile': profile_name,
         'label': cfg['label'],
+        'theme': cfg['theme'],
+        'caption_style': caption_style_name,
+        'caption_style_preset': caption_style_spec,
         'canvas': dict(cfg['canvas']),
         'grading_preset': cfg['grading_preset'],
         'loudness_preset': cfg['loudness_preset'],
         'preferred_recipes': list(cfg['preferred_recipes']),
         'forbidden_recipes': list(cfg['forbidden_recipes']),
+        'art_direction': art_dir,
         'key_rules': key_rules,
+        'creative_mindset': CREATIVE_MINDSET_PROTOCOL,
         'source_doc': cfg['source_doc'],
     }
+    case_guidance = get_profile_case_guidance(profile_name)
+    if case_guidance is not None:
+        out['case_guidance'] = case_guidance
+    if include_knowledge:
+        import knowledge_router
+        out['knowledge_review'] = knowledge_router.route_knowledge(
+            style_profile=profile_name, stage='edit', include_per_shot=False,
+        )
+    return out
 
 
 def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual_qc=None, editorial_qc=None, duplicate_sources=None, connection_qc=None, plan_dir=None):
@@ -728,7 +1001,7 @@ def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual
 
     _evaluate_emotion_curve(plan, profile_name, policy, violations, warnings)
 
-    return {
+    out = {
         'profile': profile_name,
         'label': cfg['label'],
         'recommended_loudness_preset': cfg['loudness_preset'],
@@ -737,6 +1010,16 @@ def evaluate_plan_against_profile(plan, profile_name, *, caption_qc=None, visual
         'warnings': warnings,
         'pass_profile_qc': len(violations) == 0,
     }
+    case_guidance = get_profile_case_guidance(profile_name)
+    if case_guidance is not None:
+        out['manual_review'] = {
+            'level': case_guidance['level'],
+            'blocking': False,
+            'guide': case_guidance['guide'],
+            'query': case_guidance['query'],
+            'checklist': [case_guidance['review']],
+        }
+    return out
 
 
 def _evaluate_emotion_curve(plan, profile_name, policy, violations, warnings):
@@ -803,7 +1086,7 @@ def _evaluate_emotion_curve(plan, profile_name, policy, violations, warnings):
             )
 
 
-def scaffold_plan(profile_name, clips, out_path, *, audio=None, clip_duration=2.5, name=None):
+def scaffold_plan(profile_name, clips, out_path, *, audio=None, clip_duration=2.5, name=None, rhythm_contrast=True):
     """Build a starter edit-plan.json configured cleanly for a genre profile."""
     cfg = get_profile(profile_name)
     if not clips:
@@ -813,6 +1096,10 @@ def scaffold_plan(profile_name, clips, out_path, *, audio=None, clip_duration=2.
     if out_p.exists() or out_p.is_symlink():
         raise ValueError(f'Output plan already exists: {out_p}')
 
+    use_contrast = bool(rhythm_contrast and len(clips) >= 3)
+    pattern = _SCAFFOLD_RHYTHM_MULTIPLIERS['kinetic' if profile_name in _SCAFFOLD_KINETIC_PROFILES else 'editorial']
+    caption_style_name = cfg.get('caption_style') or 'cinema_clean'
+
     plan_clips = []
     cursor = 0.0
     for idx, raw_p in enumerate(clips):
@@ -820,7 +1107,12 @@ def scaffold_plan(profile_name, clips, out_path, *, audio=None, clip_duration=2.
         info = core.probe(cp)
         if info['kind'] not in ('video', 'image'):
             raise ValueError(f'Expected video or image clip at index {idx}: {cp}')
-        dur = target_dur if info['kind'] == 'image' else min(target_dur, max(0.1, float(info['duration']) - 0.02))
+        raw_target = target_dur * pattern[idx % len(pattern)] if use_contrast else target_dur
+        if info['kind'] == 'image':
+            dur = max(0.4, raw_target) if use_contrast else raw_target
+        else:
+            max_src = max(0.1, float(info['duration']) - 0.02)
+            dur = min(max(0.4, raw_target), max_src) if (use_contrast and max_src >= 0.4) else min(raw_target, max_src)
         entry = {
             'path': str(cp),
             'track': 'video',
@@ -829,7 +1121,7 @@ def scaffold_plan(profile_name, clips, out_path, *, audio=None, clip_duration=2.
             'source_in': 0.0,
             'volume': 1.0 if (info.get('has_audio') and profile_name in ('vlog', 'explainer_vertical', 'explainer_horizontal', 'documentary', 'short_drama')) else 0.0,
         }
-        if cfg['grading_preset'] and idx == 0:
+        if cfg['grading_preset']:
             entry['grading'] = {'preset': cfg['grading_preset']}
         plan_clips.append(entry)
         cursor = round(cursor + dur, 6)
@@ -853,9 +1145,14 @@ def scaffold_plan(profile_name, clips, out_path, *, audio=None, clip_duration=2.
         })
         layers.append('music')
 
+    palette_mood = (cfg.get('art_direction') or {}).get('palette_mood', '')
     notes = [
-        f'Scaffolded from style-profile {profile_name} ({cfg["label"]}); recommended loudness preset={cfg["loudness_preset"]}.'
+        f'Scaffolded from style-profile {profile_name} ({cfg["label"]}); theme={cfg["theme"]}, '
+        f'caption_style={caption_style_name}, grading_preset={cfg["grading_preset"]}, '
+        f'loudness preset={cfg["loudness_preset"]}.'
     ]
+    if palette_mood:
+        notes.append(f'Palette mood: {palette_mood}')
     if cfg['audit_policy'].get('require_emotion_curve'):
         notes.append('交付前填写 emotion_curve（谷底配 ≥0.8s 音乐静默）')
 
@@ -883,6 +1180,10 @@ def scaffold_plan(profile_name, clips, out_path, *, audio=None, clip_duration=2.
         'status': 'passed',
         'action': 'scaffold',
         'profile': profile_name,
+        'theme': cfg['theme'],
+        'caption_style': caption_style_name,
+        'grading_preset': cfg['grading_preset'],
+        'rhythm_contrast': use_contrast,
         'loudness_preset': cfg['loudness_preset'],
         'clip_count': len(norm_plan['clips']),
         'duration': round(cursor, 4),
@@ -910,6 +1211,7 @@ def main(argv=None):
     p_sc.add_argument('--out', required=True, help='New output edit-plan.json path')
     p_sc.add_argument('--audio', default=None, help='Optional music WAV/MP3 path')
     p_sc.add_argument('--clip-duration', type=float, default=2.5)
+    p_sc.add_argument('--uniform', action='store_true', help='Disable anti-metronome rhythm duration contrast')
     p_sc.add_argument('--name', default=None)
 
     args = parser.parse_args(argv)
@@ -922,6 +1224,7 @@ def main(argv=None):
             rep = scaffold_plan(
                 args.profile, args.clips, args.out,
                 audio=args.audio, clip_duration=args.clip_duration, name=args.name,
+                rhythm_contrast=not args.uniform,
             )
         else:
             raise ValueError(f'Unknown action: {args.action}')

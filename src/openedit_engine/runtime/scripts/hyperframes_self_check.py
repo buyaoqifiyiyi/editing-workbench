@@ -181,8 +181,48 @@ def check(root):
                 'items': [{'caption': '剪报 01'}, {'caption': '剪报 02'}],
             },
         },
+        'editorial_title_bleed': {
+            'name': 't_ed_bleed',
+            'duration': 0.8,
+            'width': 640,
+            'height': 360,
+            'fps': 30,
+            'backend': 'hyperframes',
+            'recipe': 'editorial_title_bleed',
+            'params': {'title': '留白与张力', 'kicker': 'EDITION', 'subtitle': '无框排印标题测试', 'layout': 'asymmetric'},
+        },
+        'kinetic_brutalist_type': {
+            'name': 't_bk_type',
+            'duration': 0.8,
+            'width': 640,
+            'height': 360,
+            'fps': 30,
+            'backend': 'hyperframes',
+            'recipe': 'kinetic_brutalist_type',
+            'params': {'lines': ['打破', '平庸模板', '重做节奏'], 'tag': 'MOTION'},
+        },
+        'mixed_media_cutout_burst': {
+            'name': 't_mm_burst',
+            'duration': 0.8,
+            'width': 640,
+            'height': 360,
+            'fps': 30,
+            'backend': 'hyperframes',
+            'recipe': 'mixed_media_cutout_burst',
+            'params': {'title': '混合媒介', 'callout': '定格撕纸', 'items': [{'label': '切片 1'}, {'label': '切片 2'}]},
+        },
+        'minimal_lower_third_editorial': {
+            'name': 't_mlt_ed',
+            'duration': 0.8,
+            'width': 640,
+            'height': 360,
+            'fps': 30,
+            'backend': 'hyperframes',
+            'recipe': 'minimal_lower_third_editorial',
+            'params': {'title': '视觉导演', 'subtitle': '无框极简下三分之一条'},
+        },
     }
-    assert len(hyperframes_backend.list_recipes()) == 16
+    assert len(hyperframes_backend.list_recipes()) == 20
     for name, sp in specs.items():
         validated = hyperframes_backend.validate_overlay_spec(dict(sp), label=name)
         files = hyperframes_backend._build_recipe_files(
@@ -221,7 +261,7 @@ def check(root):
         kui_res = hyperframes_backend.build_overlay(specs['kinetic_ui_title'], root / 'out_kui', draft=True)
         assert kui_res['overlay_video']['pix_fmt'] == 'yuva444p12le' and kui_res['overlay_video']['strict_decode'] == 'passed'
 
-        for key in ('magic_bento_beam', 'spotlight_reveal', 'candlestick_chart', 'editorial_collage_card'):
+        for key in ('magic_bento_beam', 'spotlight_reveal', 'candlestick_chart', 'editorial_collage_card', 'editorial_title_bleed', 'kinetic_brutalist_type'):
             rec_res = hyperframes_backend.build_overlay(specs[key], root / f'out_{key}', draft=True)
             assert rec_res['overlay_video']['pix_fmt'] == 'yuva444p12le', key
             assert rec_res['overlay_video']['strict_decode'] == 'passed', key
