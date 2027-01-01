@@ -85,6 +85,21 @@
       "pinned_version": "0.6.4-test.6",
       "auth_hint": "需要本机已安装 Node.js (>= 22.18)；点击一键安装会自动下载 OpenMotion 并配置 FFmpeg 与代理。",
       "docs_url": "https://github.com/buyaoqifiyiyi/editing-workbench"
+    },
+    {
+      "id": "modeling",
+      "plugin_dir": "modeling-workbench",
+      "display_name": "3D 角色制作",
+      "category": "modeling",
+      "version": "1.0.0",
+      "description": "3D 角色制作与跨工作台协作扩展（内置基础建模校验；检测到本机独立角色引擎时自动接入完整角色 MCP 与修图/剪辑/动效素材交接；Blender 交互装配经官方 Blender Lab MCP 隔离执行）。",
+      "platforms": ["win32", "darwin", "linux"],
+      "estimated_mb": 1,
+      "template_dir": "plugins/extensions/modeling-workbench",
+      "runtime_installer": "bundled",
+      "package": "openedit-modeling",
+      "auth_hint": "无需账号登录；已装本机独立角色引擎时自动挂载 character-engine MCP，未安装时仍可使用基础本地校验。涉及 .blend 交互装配时请开启 Blender 与官方 Blender Lab MCP。",
+      "docs_url": "https://github.com/buyaoqifiyiyi/editing-workbench"
     }
   ]
 }

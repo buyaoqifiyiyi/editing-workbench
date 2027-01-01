@@ -122,9 +122,9 @@ class KnowledgeInterfaceTests(unittest.TestCase):
             'ai-matting', 'auto-reframe', 'rough-cut', 'audio-master', 'music-structure',
             'sfx-design', 'sfx-search', 'motion-flow', 'interpolate', 'depth-parallax',
             'shot-search', 'shader-fx', 'ducking', 'offline-denoise', 'beat-editing',
-            'offline-tracking', 'mixed-media', 'project-audit', 'mesh-avatar', 'gflow-media', 'prompt-craft', 'whitebox-previs', 'colab-sr', 'colab-3d', 'blender-3d', 'manim-animation', 'sam2-segmentation', 'music-gen',
+            'offline-tracking', 'mixed-media', 'project-audit', 'mesh-avatar', 'gflow-media', 'prompt-craft', 'whitebox-previs', 'colab-sr', 'colab-3d', 'blender-3d', 'character-modeling', 'manim-animation', 'sam2-segmentation', 'music-gen',
         )
-        self.assertEqual(len(expected_anchors), 38)
+        self.assertEqual(len(expected_anchors), 39)
         for anchor_id in expected_anchors:
             self.assertIn(f'<a id="{anchor_id}"></a>', text)
         for q in (
@@ -205,6 +205,11 @@ class KnowledgeInterfaceTests(unittest.TestCase):
         bl_hits = api.search_knowledge('blender-skills 本机3D render-glb', 5)['results']
         self.assertTrue({'capabilities', 'reference/blender'}.intersection({r['guide'] for r in bl_hits}), bl_hits)
         self.assertIn('blender-3d', [h['anchor'] for r in bl_hits for h in r.get('capability_hints', [])])
+        cm_guide = api.read_guide('reference/character-modeling')
+        self.assertLess(len(cm_guide.encode('utf-8')), 20000)
+        cm_hits = api.search_knowledge('角色建模 AnyHair 四边面变形笼 布线绑骨', 5)['results']
+        self.assertIn('reference/character-modeling', {r['guide'] for r in cm_hits}, cm_hits)
+        self.assertIn('character-modeling', [h['anchor'] for r in cm_hits for h in r.get('capability_hints', [])])
         collage_hits = api.search_knowledge('报纸拼贴 三闸门 collage-broll', 5)['results']
         self.assertTrue({'reference/collage-broll', 'reference/recipes', 'reference/gflow'}.intersection({r['guide'] for r in collage_hits}), collage_hits)
         for q, expected_guide in (

@@ -750,6 +750,12 @@ def build_edit_review(
 
     build_plan_match = 'unverified'
     build_export_match = 'unverified'
+    build_is_draft = False
+    build_export_scale = None
+    build_dir_str = None
+    plan_file_sha = file_hash.sha256(resolved_plan) if (resolved_plan.is_file() and not resolved_plan.is_symlink()) else None
+    build_report_sha = None
+    verified_proj_sha = None
     fcproj_info: dict[str, Any] = {'fcproj_match': 'unverified', 'audio_keyframed_indices': []}
     verified_overlays_by_idx: dict[int, dict[str, Any]] = {}
 
@@ -758,8 +764,18 @@ def build_edit_review(
 
     if build_dir is not None:
         bdir = Path(build_dir).expanduser().resolve()
-        brep = _read_bounded_json(bdir / 'build-report.json', _MAX_AUDIT_JSON_BYTES, root_dir=bdir)
+        build_dir_str = str(bdir)
+        brep_path = bdir / 'build-report.json'
+        if brep_path.is_file() and not brep_path.is_symlink() and _safe_is_within(brep_path, bdir):
+            try:
+                build_report_sha = file_hash.sha256(brep_path)
+            except OSError:
+                build_report_sha = None
+        brep = _read_bounded_json(brep_path, _MAX_AUDIT_JSON_BYTES, root_dir=bdir)
         if brep is not None and brep.get('status') == 'passed':
+            build_is_draft = bool(brep.get('draft') or ((brep.get('export') or {}).get('draft') if isinstance(brep.get('export'), dict) else False))
+            if isinstance(brep.get('export'), dict) and brep['export'].get('scale') is not None:
+                build_export_scale = float(brep['export']['scale'])
             b_plan_sha = brep.get('plan_sha256')
             if isinstance(b_plan_sha, str) and len(b_plan_sha) == 64:
                 build_plan_match = 'matched' if b_plan_sha == p_sha else 'mismatch'
@@ -774,6 +790,8 @@ def build_edit_review(
 
             if build_plan_match == 'matched':
                 fcproj_info = _verify_fcproj_in_build_dir(bdir, brep, plan, plan_dir=resolved_plan.parent)
+                if fcproj_info.get('fcproj_match') == 'matched':
+                    verified_proj_sha = brep.get('project_sha256')
                 ov_reports = brep.get('overlays') or []
                 for idx, ov in enumerate(overlays):
                     if str(ov.get('backend', 'effectcraft')) != 'effectcraft':
@@ -1139,6 +1157,12 @@ def build_edit_review(
             'export_match': build_export_match,
             'fcproj_match': fcproj_info.get('fcproj_match', 'unverified'),
             'export_strict_decode': sd_map.get('export') or 'not_run',
+            'is_draft': build_is_draft,
+            'export_scale': build_export_scale,
+            'plan_file_sha256': plan_file_sha,
+            'build_dir': build_dir_str,
+            'build_report_sha256': build_report_sha,
+            'project_sha256': verified_proj_sha,
         },
         'evidence_boundaries': {
             'technical_verified_only': True,
@@ -1159,6 +1183,33 @@ def build_edit_review(
 # ---------------------------------------------------------------------------
 # Sanitized feedback recording (editorial-ops review-edit)
 # ---------------------------------------------------------------------------
+def _evidence_basis_rejection_reason(
+    source: str,
+    outcome: str,
+    basis_list: list[str],
+    observation: str | None = None,
+) -> str | None:
+    """Shared anti-fake-evidence guard used on both feedback write and project memory reload."""
+    if source == 'agent_visual_check' and outcome == 'accepted':
+        return 'agent_visual_check cannot record outcome="accepted"; only explicit user_review may mark accepted'
+    if source == 'agent_visual_check' and 'human_watch_listen' in basis_list:
+        return 'agent_visual_check cannot claim evidence_basis="human_watch_listen"'
+    if source == 'user_review' and outcome in ('accepted', 'rejected') and set(basis_list).issubset({'technical_qc', 'audio_waveform'}):
+        return 'Cannot record user_review accepted/rejected from technical_qc/audio_waveform alone without viewing/listening evidence'
+    if isinstance(observation, str) and observation.strip():
+        import revision_review
+        visual_bases = {'rendered_frames', 'contact_sheet', 'practice_compare'}
+        if source == 'agent_visual_check' and (set(basis_list) & visual_bases):
+            bin_err = revision_review.contradictory_evidence_reason(observation, binary_only_only=True)
+            if bin_err:
+                return bin_err
+        if outcome == 'accepted' or 'human_watch_listen' in basis_list:
+            contra_err = revision_review.contradictory_evidence_reason(observation, binary_only_only=False)
+            if contra_err:
+                return contra_err
+    return None
+
+
 def record_edit_feedback(
     audit_report_path: str | Path,
     feedback_input: dict[str, Any] | str | Path,
@@ -1214,11 +1265,6 @@ def record_edit_feedback(
     if outcome not in VALID_FEEDBACK_OUTCOMES:
         raise ValueError(f'feedback.outcome must be one of {sorted(VALID_FEEDBACK_OUTCOMES)}, got {outcome!r}')
 
-    if source == 'agent_visual_check' and outcome == 'accepted':
-        raise ValueError(
-            'agent_visual_check cannot record outcome="accepted"; only explicit user_review may mark accepted'
-        )
-
     raw_basis = fb.get('evidence_basis')
     if isinstance(raw_basis, str):
         basis_list = [raw_basis.strip()]
@@ -1230,8 +1276,9 @@ def record_edit_feedback(
         raise ValueError(f'feedback.evidence_basis must be non-empty subset of {sorted(VALID_EVIDENCE_BASES)}')
     basis_list = list(dict.fromkeys(basis_list))
 
-    if source == 'user_review' and outcome in ('accepted', 'rejected') and set(basis_list) == {'technical_qc'}:
-        raise ValueError('Cannot record user_review accepted/rejected from technical_qc alone without viewing/listening evidence')
+    basis_err = _evidence_basis_rejection_reason(source, outcome, basis_list)
+    if basis_err:
+        raise ValueError(basis_err)
 
     next_code = str(fb.get('next_action_code') or '').strip()
     if next_code not in VALID_NEXT_ACTION_CODES:
@@ -1241,6 +1288,9 @@ def record_edit_feedback(
     observation = _sanitize_text(fb.get('observation'), max_len=180)
     if not condition or not observation:
         raise ValueError('feedback.condition and feedback.observation must be non-empty text')
+    obs_err = _evidence_basis_rejection_reason(source, outcome, basis_list, observation=observation)
+    if obs_err:
+        raise ValueError(obs_err)
     next_note = _sanitize_text(fb.get('next_note') or '', max_len=140)
 
     raw_cond_tag = str(fb.get('condition_tag') or '').strip()
@@ -1556,12 +1606,10 @@ def load_project_memory(project_dir: str | Path) -> dict[str, Any]:
                 or not basis
             ):
                 continue
-            if src == 'agent_visual_check' and outc == 'accepted':
+            if _evidence_basis_rejection_reason(src, outc, basis, observation=str(ent.get('observation') or '')) is not None:
                 continue
             if src == 'user_review' and outc in ('accepted', 'rejected'):
                 if ref_item.get('implementation_status') != 'export_verified' or bv.get('plan_match') != 'matched' or bv.get('export_match') != 'matched':
-                    continue
-                if set(basis) == {'technical_qc'}:
                     continue
             fp = str(ent.get('fingerprint') or '')
             if not fp or fp in seen_fb_fps:

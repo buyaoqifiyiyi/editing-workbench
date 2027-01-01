@@ -2150,6 +2150,43 @@ def _probe_extension_runtime(
             'runtime_path': LIBTV_MCP_URL if configured else None,
             'runtime_detail': detail,
         }
+    if ext_id == 'modeling':
+        ext_dir = (plug_root / entry['plugin_dir']) if plug_root is not None else None
+        manifest_ok = bool(ext_dir is not None and (ext_dir / 'plugin.json').is_file())
+        skill_ok = bool(ext_dir is not None and (ext_dir / 'skills' / 'modeling-workbench' / 'SKILL.md').is_file())
+        scripts_ok = all(
+            (api.RUNTIME / 'scripts' / fn).is_file()
+            for fn in ('modeling.py', 'modeling_geometry.py', 'modeling_blender.py')
+        )
+        guide_ok = (api.RUNTIME / 'references' / 'character-modeling.md').is_file()
+        numpy_ok = importlib.util.find_spec('numpy') is not None
+        if not manifest_ok:
+            return {
+                'runtime_ready': False,
+                'configured': False,
+                'runtime_path': None,
+                'runtime_detail': '未安装（点「下载安装」启用本地建模流程；Blender 交互装配另经官方 Blender Lab MCP 核验连接）',
+            }
+        missing = []
+        if not skill_ok:
+            missing.append('modeling-workbench 技能模板')
+        if not scripts_ok:
+            missing.append('modeling 校验脚本')
+        if not guide_ok:
+            missing.append('character-modeling 指南')
+        if not numpy_ok:
+            missing.append('NumPy')
+        ready = not missing
+        detail = (
+            '本地建模校验与四边笼放样核心已就绪（Blender 场景装配需另核验官方 Blender Lab MCP 连接）'
+            if ready else '已安装但缺少组件: ' + ' / '.join(missing) + '（请点「下载/更新」修复）'
+        )
+        return {
+            'runtime_ready': ready,
+            'configured': True,
+            'runtime_path': str(api.RUNTIME / 'scripts' / 'modeling.py') if scripts_ok else None,
+            'runtime_detail': detail,
+        }
     return {'runtime_ready': False, 'runtime_path': None, 'runtime_detail': '未知运行态'}
 
 
@@ -2221,6 +2258,34 @@ def _run_uv_tool_install(package, env, tools_root=None, pinned_version=None):
     return {'status': 'installed', 'installed': True, 'detail': f'已按仓库锁定版本安装 {pkg_spec} -> {venv_dir}'}
 
 
+def _discover_character_workbench_mcp():
+    """Locate standalone Character Workbench venv python when installed locally (keep venv path un-resolved)."""
+    local_app = os.environ.get('LOCALAPPDATA', '').strip()
+    if os.name == 'nt' and local_app:
+        scripts_dir = Path(local_app) / 'CharacterWorkbench' / 'venv' / 'Scripts'
+        py_exe = scripts_dir / 'python.exe'
+        mcp_exe = scripts_dir / 'character-mcp.exe'
+    else:
+        bin_dir = Path.home() / '.character-workbench' / 'venv' / 'bin'
+        py_exe = bin_dir / 'python'
+        mcp_exe = bin_dir / 'character-mcp'
+    if py_exe.is_file() and mcp_exe.is_file():
+        return py_exe
+    return None
+
+
+def _write_modeling_mcp_config(stage_dir, python_path):
+    cfg = {
+        'mcpServers': {
+            'character-engine': {
+                'command': str(python_path),
+                'args': ['-X', 'utf8', '-I', '-B', '-m', 'character_workbench.mcp_server'],
+            }
+        }
+    }
+    runtime_common.write_json_atomic(stage_dir / 'mcp_config.json', cfg)
+
+
 def _write_motion_mcp_config(stage_dir, app_dir, engine_root):
     ffmpeg_status = bootstrap_tools._system_ffmpeg_status()
     settings = read_settings(engine_root)
@@ -2268,9 +2333,14 @@ def install_extension(
     src_template = (api.RUNTIME / entry['template_dir']).resolve()
     if not (src_template / 'plugin.json').is_file():
         raise FileNotFoundError(f'Missing extension template: {src_template}')
+    if ext_id == 'modeling' and target.exists():
+        existing_marker = _read_managed_marker(target)
+        if not existing_marker or existing_marker.get('managed_by') != 'openedit-workbench' or existing_marker.get('id') != ext_id:
+            raise ValueError(f'Refusing to overwrite unmanaged plugin directory: {target}')
 
     runtime_result = {'status': 'skipped' if skip_runtime else 'not_needed', 'installed': False}
     motion_dir = None
+    modeling_mcp_python = None
     if ext_id == 'motion' and not skip_runtime:
         motion_dir = _discover_openmotion_dir(motion_app_dir, tools_root=tools_root)
         if motion_dir is None:
@@ -2287,6 +2357,10 @@ def install_extension(
         if ext_id == 'motion' and motion_dir is not None:
             _write_motion_mcp_config(stage, motion_dir, engine_root)
             runtime_result = {'status': 'configured', 'installed': True, 'detail': f'OpenMotion 已安装并绑定 MCP: {motion_dir}'}
+        elif ext_id == 'modeling' and not skip_runtime:
+            modeling_mcp_python = _discover_character_workbench_mcp()
+            if modeling_mcp_python is not None:
+                _write_modeling_mcp_config(stage, modeling_mcp_python)
         elif ext_id == 'libtv':
             cfg_probe = _find_libtv_mcp_config(plug_root)
             if cfg_probe.get('global_configured') or cfg_probe.get('other_plugin_configured'):
@@ -2346,6 +2420,22 @@ def install_extension(
                 'installed': boot['status'] == 'passed',
                 'summary': boot['summary'],
             }
+        elif installer == 'bundled':
+            if ext_id == 'modeling' and modeling_mcp_python is not None:
+                runtime_result = {
+                    'status': 'configured',
+                    'installed': True,
+                    'character_mcp_configured': True,
+                    'character_mcp_python': str(modeling_mcp_python),
+                    'detail': '已安装 3D 角色制作扩展并绑定本机独立角色引擎 MCP（character-engine）。',
+                }
+            else:
+                runtime_result = {
+                    'status': 'configured',
+                    'installed': True,
+                    'character_mcp_configured': False,
+                    'detail': '已安装本地 3D 角色基础建模扩展（未检测到本机独立角色引擎，保留基础校验；Blender 交互装配另经官方 Blender Lab MCP 连接）。',
+                }
 
     return {
         'status': 'installed',
@@ -3278,7 +3368,7 @@ def list_state(
             motion_app_dir=motion_app_dir,
             cloud_status=cloud_status if entry['id'] == 'colab' else None,
             node_info=node_info,
-            plug_root=plug_root if entry['id'] == 'libtv' else None,
+            plug_root=plug_root if entry['id'] in ('libtv', 'modeling') else None,
             flow_account=accounts_bundle.get('flow') if entry['id'] == 'gflow' else None,
             libtv_account=accounts_bundle.get('libtv') if entry['id'] == 'libtv' else None,
         )
@@ -3301,7 +3391,7 @@ def list_state(
             'installed_version': installed_version,
             'update_available': bool(ext_installed and installed_version and installed_version != entry['version']),
             'supported_on_current_platform': sys.platform in entry['platforms'],
-            'ready': bool(ext_installed or probe['runtime_ready']),
+            'ready': bool(probe['runtime_ready']) if entry['id'] == 'modeling' else bool(ext_installed or probe['runtime_ready']),
             **probe,
         })
 

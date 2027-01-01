@@ -164,13 +164,18 @@ def _probe_timecode_seconds(media_path, fps):
         return tc_raw, None
 
 
-def _decode_mono_audio(media_path, duration_s, sr=16000):
-    """Decode bounded mono float32 PCM at sr Hz via FFmpeg."""
+def _decode_mono_audio(media_path, duration_s, sr=16000, *, start_s=0.0):
+    """Decode bounded mono float32 PCM at sr Hz via FFmpeg (local file protocol only)."""
     cmd = [
         core.tool('ffmpeg'), '-hide_banner', '-loglevel', 'error', '-nostdin',
+        '-protocol_whitelist', 'file',
+    ]
+    if float(start_s or 0.0) > 0.0:
+        cmd.extend(['-ss', f'{float(start_s):.6f}'])
+    cmd.extend([
         '-t', f'{float(duration_s):.3f}', '-i', str(media_path),
         '-vn', '-sn', '-dn', '-ac', '1', '-ar', str(sr), '-f', 'f32le', '-',
-    ]
+    ])
     proc = subprocess.run(
         cmd, capture_output=True, timeout=60, check=True,
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
@@ -1063,6 +1068,16 @@ def run_review_edit(args):
     )
 
 
+def run_finalize(args):
+    import creative_review
+    return creative_review.finalize_delivery(
+        args.audit,
+        args.export,
+        args.review,
+        args.out,
+    )
+
+
 def run_list_fc_recipes(args):
     from openedit_engine import fc_editorial
     return fc_editorial.catalog_payload(family=getattr(args, 'family', None))
@@ -1286,6 +1301,12 @@ def main(argv=None):
     p_re.add_argument('--feedback', required=True)
     p_re.add_argument('--export', default=None)
 
+    p_fin = sub.add_parser('finalize', help='Verify technical/creative integrity plus 6-role human review and emit a new delivery receipt')
+    p_fin.add_argument('--audit', required=True)
+    p_fin.add_argument('--export', required=True)
+    p_fin.add_argument('--review', required=True)
+    p_fin.add_argument('--out', required=True)
+
     p_lfc = sub.add_parser('list-fc-recipes', help='List the 36 executable FilmCraft editorial recipes by family with preconditions and input schemas')
     p_lfc.add_argument('--family', choices=('narrative', 'emotion', 'transition', 'rhythm', 'audiovisual', 'information'), default=None)
 
@@ -1317,6 +1338,8 @@ def main(argv=None):
             rep = run_try_edit(args)
         elif args.action == 'review-edit':
             rep = run_review_edit(args)
+        elif args.action == 'finalize':
+            rep = run_finalize(args)
         elif args.action == 'list-fc-recipes':
             rep = run_list_fc_recipes(args)
         else:

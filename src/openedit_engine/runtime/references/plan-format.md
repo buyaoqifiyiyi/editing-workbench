@@ -21,7 +21,10 @@
 ```
 
 - **必填字段**：`schema_version`（`1` 或 `2`）、`name`（1..200 字符）、`canvas`（`width` 整数 `64..7680`、`height` 整数 `64..4320`、`fps` 有限数值 `1..120`）、`clips`（非空数组）。
-- **可选顶层字段**：`mode`、`backend`、`audio`、`captions`、`overlays`（兼容别名 `motion_graphics`，两者自动归一化为 `overlays`）、`effects`、`filters`、`composites`、`layer_order`、`notes`、`missing_assets`、`export`、`allow_vip_effects`、`emotion_curve`。
+- **可选顶层字段**：`mode`、`backend`、`audio`、`captions`、`overlays`（兼容别名 `motion_graphics`，两者自动归一化为 `overlays`）、`effects`、`filters`、`composites`、`layer_order`、`main_track`、`notes`、`missing_assets`、`export`、`allow_vip_effects`、`emotion_curve`、`style_profile`、`impact_flash_windows`、`art_direction`。
+- **独立影视美术与排版规范 `art_direction`**（有字幕、动效叠层、多镜静态落版或指定抽查时码时，用于约束全片视觉母题与样张验收）：
+  - 字段：`motif` / `visual_signature`（视觉母题）、`palette`（`#RRGGBB`/`#RRGGBBAA` 字典含 `primary`/`secondary`/`accent`/`background`/`text` 或文字说明）/ `palette_mood`、`typography`（`title_font`/`body_font`/`subtitle_font`/`scale_hierarchy` 字典或文字说明）、`layout_margins`（版面安全区与留白）、`motion_logic`（入出动效与节奏原则）、`avoid_cliches`（禁用廉价模板说明）、`sample_times`（1..16 个严格小于时间线总时长的抽查秒数，须在实渲染样张中按半帧精度核验）。
+- **剪辑意图字段 `clips[].editorial`**（可选）：支持 `shot_id`、`scene_id`、`role`（`info|emotion|transit|prep|action|reaction|hook|finale`）、`shot_scale`（`ECU|CU|MCU|MS|FS|WS|EWS`）、`camera_id`、`state_group`、`info_weight`（`low|medium|high`）、`track_mode`（`quiet_drama|action_burst`）、`entry_bridge`（入点衔接设计）、`audio_bridge`（出点声桥承诺，首镜不丢；非否定/非普通底噪即计入核查）、`cut_motivation`（剪辑动机）、`bridge_track`（预期独立声桥轨名；全长总混/BGM 即使同名也不计作独立声桥）、`required_speech`（必说句字符串或 1..32 条数组）、`voice_source`（`live_recording|native_video_audio|high_expressive_vo|libtv_vo|silent_intentional`；`edge_tts|piper_tts|preview_tts|patched_with_preview_tts` 在正式放行期硬阻断）。
 - **情绪曲线 `emotion_curve[]`**：`[{"time": 秒, "intensity": 1..5, "beat": "可选节拍说明"}]`（3–200 个时间严格递增点）；`audit --profile short_drama` 会检查 4 项规则：`missing_emotion_curve`（缺失）、`flat_emotion_curve`（高低差 `< 2`）、`peak_without_preceding_low`（峰前无 `<= peak - 2` 的低谷）、`no_silence_near_trough`（有音乐时谷底前后 `±3s` 缺 `>= 0.8s` 音乐静默）。
 - **路径解析规则**：所有相对路径基于 `edit-plan.json` 所在目录解析，拒绝 `NUL` 字节与缺失文件。构建时同时校对同目录 `*.provenance.json` sidecar。
 
@@ -68,7 +71,7 @@
 
 - **必填**：`text`（1..4000 非空字符）、`start`、`duration`。
 - **双模式 `kind`**：
-  - `kind: "graphic"`（默认）：默认置于 `track: "captions"`，编译为 FilmCraft `graphics.newText` 矢量图形文字层，默认坐标 `(x=0.0, y=-0.7)`（或直接传像素 `position: [px, py]`），支持 `font` / `font_style` / `font_path`（静态 TTF/OTF）、`size`（`1..500`）、`color` / `stroke_color` / `background_color`（`#RRGGBB` 或 `#RRGGBBAA`）、`border`/`stroke`、`stroke_width`、`background`、`shadow`、`bold`、`italic`、`align`、`style.alpha` 与 `transform.alpha`；**同轨连续放置多条图形字幕时，起止时间须按 `canvas.fps` 对齐整帧并留 ≥1 帧空隙（如结束按 `end_frame - 1` 折算），避免帧四舍五入触发 `graphics.newText: V<N> is not free here` 槽位碰撞**。
+  - `kind: "graphic"`（默认）：默认置于 `track: "captions"`，编译为 FilmCraft `graphics.newText` 矢量图形文字层，默认坐标 `(x=0.0, y=-0.7)`（或直接传像素 `position: [px, py]`），支持 `font`（**实际生效的字体族名**，如 `"Microsoft YaHei"` / `"Noto Serif SC"`；仅写 `font_path` 而不写 `font=` 时 FilmCraft 会忽略该路径并回退默认字体，`validate` 将批量告警且 `audit` 会阻断正式放行）/ `font_style` / `font_path`（供外置字形检查使用，不替代 `font`）、`size`（`1..500`）、`color` / `stroke_color` / `background_color`（`#RRGGBB` 或 `#RRGGBBAA`）、`border`/`stroke`、`stroke_width`、`background`、`shadow`、`bold`、`italic`、`align`、`style.alpha` 与 `transform.alpha`；**同轨连续放置多条图形字幕时，起止时间须按 `canvas.fps` 对齐整帧并留 ≥1 帧空隙（如结束按 `end_frame - 1` 折算），避免帧四舍五入触发 `graphics.newText: V<N> is not free here` 槽位碰撞**。
   - **描边默认值**：`border` 默认 `true`，`stroke` 是它的同义字段（只写 `stroke: false` 即可关闭描边；两者同时出现且取值相反时报错）。未写 `stroke_width` 时按字号自动取 `size × 0.08`（限制在 `1..4` px），避免小字号被固定 4px 描边吃掉笔画；显式 `stroke_width` 超过 `size × 0.1` 时校验期给出警告。图形文字描边不支持透明度，`stroke_color` 带非 `FF` 的 Alpha 会被当作不透明渲染并给出警告。小字号片名建议 `border: false` + `shadow: true`。
   - `kind: "subtitle"`：默认置于 `track: "C1"`，创建独立 Subtitle 字幕轨并可在导出时烧录画面或随时间轴保留。
 - **同句多色重点词：`highlights[]`**：
@@ -126,3 +129,64 @@
 
 - **安全边界与受保护轨道**：主视频轨 `video`、已有多片段职责轨、`composites` 成员轨、`overlays` 透明叠层轨、`captions` 字幕轨、`audio` 音轨、`effects`/`filters` 屏障，以及含 `transition`、`matting_cache`、`mix_mode`、`blend_mode`、`chroma`、`speed_curve`、`motion_easing` 或 `camera_motion` 的片段轨均保持不合并、不越过重叠区。
 - **映射核查**：合并后的轨名为 `复用叠层N`，`.layout.json` 记录原轨、片段序号、起止时间与合并原因。无显式 `layer_order` 或无安全可合并轨道时返回 `unchanged`，沿用原计划；轨道整理不改变画面与声音内容，也不替代预览核帧与用户人工微调验证。
+
+## 创意审查与正式终验门禁（`editorial-ops finalize`）
+
+`validate`、`build` 与 `audit` 默认输出 `creative_review`（`openedit.creative_review.v1`），并将未终验产物标为 `delivery_ready: false`（`release_stage: "review_only"` 或 `"blocked"`）。核验规则：
+- **声画衔接**：切点表复用 `connection_qc` 仅认真实连接手段（`accent` 叠层不计入）；独立声桥须具非零音量且双侧跨切点 ≥2 帧，无条件排除全长总混/BGM；画面过渡承诺不被音轨代替，声桥承诺不被叠化代替。
+- **旁白完整与转写绑定**：仅当外部转写 JSON/SRT 携带与当前成片一致的真实 SHA-256（或由同目录匹配大小与分段的 `transcript-report.json` 佐证）时自动标为 `transcript_verified`，绝不回退字幕顶替；无绑定转写但确有音轨时保持待人工听证（`review.speech_reviews`）。
+- **图文样张**：仅认 `<build_dir>/previews` 或 `<audit_dir>/inspect_frames` 内经真实 SHA-256 与 PNG 像素校验的实渲帧；静态落版/图片层保持人工目视提醒，不冒充 OCR。
+
+完成完整连续视听与用户本人终审后，运行独立终验命令生成**全新**正式交付回执（绝不修改原 `audit-report.json` 或成片，目标 `--out` 已存在时拒绝覆盖）：
+
+```sh
+openedit editorial-ops finalize --audit <audit-report.json> --export <同一成片.mp4> --review <人工审片记录.json> --out <新交付回执.json>
+```
+
+`<人工审片记录.json>` 须由真实用户审片后如实填写（严禁预填通过、占位词或由 Agent 代签；程序会现场重验计划文件、构建报告、`build/edit-plan.json`、`.fcproj`、成片分辨率/严格解码与样张 PNG，但无法从密码学上认证操作者物理身份）：
+- `export_sha256`：与当前成片及 `audit-report.json` 完全一致的 64 位 SHA-256。
+- `reviewer_actor`：必须为 `"user"`。
+- `continuous_audiovisual_review`：`{"verdict": "approved", "watched_full_duration": true, "listened_full_audio": true, "notes": "<具体连续看片听音结论>"}`。
+- `user_final_acceptance`：`{"accepted": true, "statement": "<用户明确终审认可说明>"}`。
+- `role_reviews`：完整涵盖 `director`、`cinematographer`、`editor`、`art_director`、`sound_director`、`audience` 六个视角（各含 `verdict` 与具体 `notes`；仅无图文时 `art_director`、无音轨时 `sound_director` 可填 `not_applicable`）。
+- `visual_sample_reviews`（有图文/样张时必填）：每项须同时精确匹配 `category`、`time_s`（半帧内）与实渲 PNG 的 `sha256`，并附 `verdict: "approved"` 与具体 `notes`。
+- `speech_reviews`（存在无绑定转写的必说句时必填）：按 `shot`、`window`、`heard_phrases`、`verdict: "approved"` 与实听 `notes` 逐镜确认；若备注含预演补字说明，另须提供 `voice_source_verifications`（`verified_non_tts: true` 与音源证据）。
+- `major_cut_comparisons`（存在未解决重大硬切/预混声桥时必填；零音源明确声桥不可靠对比跳过）：须列 ≥2 种不同 `compared_options`、选定 `chosen`、`time_s`、具体 `evidence`、`verdict: "approved"`，并附 `<audit_dir>/comparisons/` 内真实异版视频的 `alternative_path` 与 `alternative_sha256`。
+- `resolved_attentions`（若 `audit-report.json` 含非硬阻断 `attention_reasons`）：逐条给出完整对应 `attention`（或 `attention_index`）、`verdict: "approved"` 与具体 `resolution`；确定性硬阻断与 `review_gate.pass_gate != true` 不可人工口头覆盖。
+- **反自相矛盾证据校验**：`finalize` 拒绝在 `continuous_audiovisual_review.notes`、`user_final_acceptance.statement` 或各角色/样张/语音评语中写入与批准矛盾的措辞（如“仅跑了 ASR/未实听/只拿到 binary/暂定”）；`editorial-ops review-edit` 与项目记忆重载同步禁止 `agent_visual_check` 填写 `human_watch_listen` 或仅凭 `technical_qc`/`audio_waveform` 冒充用户审美认可（保留真实人工静帧审美记录）。
+
+### 原速保护（`speech_retime`）与分层审片收据（`evidence_summary`）
+
+- `clips[]` 与 `audio[]` 均支持可选 `speech_retime` 对象：`{"baked_speed": 1.25, "original_duration": 10.0, "user_authorized": true, "reason": "用户明确同意加速 1.25 倍以压入 60 秒"}`（`user_authorized` 须为严格布尔值，为 `true` 时 `reason` 不可为空或占位词）。
+- 可听人声轨（`voice`/`dialogue`/`vocal`/`vo` 等）或带声明原声对白的 `clips[]` 一旦存在未经 `user_authorized: true` 授权的加速、减速、`speed_curve` 或声明预烘焙变速，`validate` 会发出警告，`audit` 的 `creative_review.speech_retime_qc` 会写入硬阻断并阻止 `finalize` 放行（非对白 BGM/拟音、无声画面与运镜 `speed` 不受影响；工程草稿与原生变速能力保持可用）。
+- `audit-report.json` 顶层输出 `evidence_summary`（分列技术检查、绑定母片 SHA-256 的 `speech_pace_qc` 转写/字幕密度风险、无时长上限分块覆盖率统计的 `editorial_qc.dialogue_boundary_qc`、机器审片图与未验证的人工目视/实听/连续播放/用户终验；`retime_verified` 始终为 `false`，密度检查不代表已实听验证），任何硬阻断、模块降级、已核失败的云端报告或有效 `attention_reasons` 均会使顶层 `status` 保持 `attention` 而非 `passed`。
+
+### 七轮返工复查字段与边界（`revision_checks` / `action_beat` / `on_screen_cue` / `voice_direction`）
+
+为防止局部修改后漏检旧问题或产生新错位，计划支持以下可选字段（旧计划省略时不写入默认值，不影响既有规范化哈希）：
+- 顶层 `revision_checks`（可选，`1..32` 条非空纯文本短句，每条 `<=200` 字，拒绝“通过/ok/无”占位）：用于显式承接用户对话指出的旧问题、受影响邻近段及跨独立目录（如新建 `cut-vXX`）的返工复查项；每条均写入 `creative_review.revision_review` 与 `audit` 的 `attention_reasons`（并在 `finalize` 的 `resolved_attentions` 逐项闭环）。同目录仅只读加载当前目录下 `audit*` 中经校验的 `rejected`/`needs_revision` 反馈（绝不跨父目录扫描）。
+- `clips[].editorial.action_beat`（可选，`<=240` 字）：声明该主轨镜头必须发生的真实主体动作；若对应素材为静态图片（即使带 `camera_motion` 推拉），`creative_review` 与 `finalize` 现场硬阻断。商业/宣传片（`commercial`/`product_promo`/`corporate_promo`）未声明的正文静图与超过 `6.0s` 的 `info`/`action`/`prep` 长停留也会逐镜标出待核（保留合法片尾名片、非主轨叠层与明确静态展示）。
+- `clips[].editorial.on_screen_cue`（可选，`<=200` 字）：声明必须在本镜转场彻底清晰后露脸说出的首句短语（区别于允许 J/L-cut 的 `required_speech`）。优先用绑定母片 SHA-256 的词级/首句转写校验，无绑定转写时仅作 `caption_proxy` 提示（明确非实听）；早于清晰窗或存在多处同名歧义时提示复核。同时 `av_alignment.dialogue_cue_scene_map` 会逐条列出转写或字幕时间代理的起声镜号与下一镜切点/清晰时刻供人工复查（严格区分绑定转写与字幕代理，不代表实听）。
+- `clips[].editorial.voice_direction`（可选，`<=200` 字）：写明人物身份、情境与语气意图，供配音选声与分轨/总混实听对照。
+
+```json
+{
+  "revision_checks": ["核对开场举杯首字落回彩色主桌后", "核查片尾四处切镜转场与环境声无循环"],
+  "clips": [
+    {
+      "path": "media/pour_motion.mp4",
+      "start": 4.833333,
+      "duration": 3.5,
+      "transition": {"name": "blur_dissolve", "frames": 12, "edge": "in", "align": "center"},
+      "editorial": {
+        "shot_id": "S05",
+        "action_beat": "工人起身端杯向镜头举杯",
+        "on_screen_cue": "来 让我们共同举杯",
+        "voice_direction": "现场聚餐工人真诚自然口吻，无播报腔"
+      }
+    }
+  ]
+}
+```
+
+- **成片跳变与环境声循环核验边界**：`audit` 复用 `media_qc.scan_ai_residue` 在 `connection_qc.export_observed_cuts` 区分时间线切点与源片内部跳变（角标叠层 `carried_element` 与同源切片不再遮蔽跳变）；`ambience_loop_qc` 仅对独立环境声轨做 4kHz 单声道波形周期自相关（0.7–10s、连续 ≥3 周期），只证明分轨波形周期重复，不代表识别出笑声语义，也不替代单轨与总混实听；音色情绪、口型与画面真实动作仍须人工连续视听确认。

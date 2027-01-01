@@ -31,6 +31,7 @@ CHECKS = {
     'gflow': ('gflow_self_check.py', 'out'),
     'prompt_craft': ('prompt_craft_self_check.py', 'out'),
     'whitebox': ('whitebox_self_check.py', 'out'),
+    'modeling': ('modeling_self_check.py', 'out'),
     'colab_sr': ('colab_sr_self_check.py', 'out'),
     'colab_3d': ('colab_3d_self_check.py', 'out'),
     'migration': ('migration_self_check.py', 'out'),

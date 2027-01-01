@@ -1,4 +1,4 @@
-# OpenEdit Engine（纯开源 Agent 剪辑引擎 v1.7.3）
+# OpenEdit Engine（纯开源 Agent 剪辑引擎 v1.7.4）
 
 **OpenEdit Engine** 是一个面向 AI Agent（Codex、Antigravity、DSH、OpenCode 等）与命令行的**纯开源视频剪辑、动效合成与媒体处理引擎**，由 **ArtCraft FilmCraft**、**ArtCraft EffectCraft**、**FFmpeg / FFprobe** 以及可插拔本地开源 AI 音频/视觉工具组成，支持 **Windows x64 与 macOS（Apple Silicon / Intel）双平台一键部署**。
 
@@ -8,7 +8,7 @@
 
 在 [Codex 侧栏](docs/mcp.md#codex-侧栏)打开「制片画布」，可查看素材关联、跟踪生成进度和费用，或在「API 渠道」管理密钥、模型与报价。图片和试看片直接发到当前对话，用户在对话里提意见，Agent 负责修改和交付。
 
-[制片操作指南](src/openedit_engine/runtime/references/production-canvas.md)包含可复制的分镜示例、跨集复用、预算、故障恢复和增量导出步骤。当前正式版本为 1.7.3。剪辑阶段支持按观众意图与素材证据自主选择 [FilmCraft 六类 36 套剪法](src/openedit_engine/runtime/references/fc-editorial.md) 做可回退试剪，动效阶段提供 [EffectCraft 0.27.0 视效技法目录](src/openedit_engine/runtime/references/ec-ae-vfx-catalog.md)（44 套可执行透明叠层配方）协同。
+[制片操作指南](src/openedit_engine/runtime/references/production-canvas.md)包含可复制的分镜示例、跨集复用、预算、故障恢复和增量导出步骤。当前正式版本为 1.7.4。剪辑阶段支持按观众意图与素材证据自主选择 [FilmCraft 六类 36 套剪法](src/openedit_engine/runtime/references/fc-editorial.md) 做可回退试剪，动效阶段提供 [EffectCraft 0.27.0 视效技法目录](src/openedit_engine/runtime/references/ec-ae-vfx-catalog.md)（44 套可执行透明叠层配方）协同，并内置 [制片 SOP](adapters/skills/editing-workbench/modules/production/SOP.md) 预检、资产变更反查、七轮返工审片与[计划终验门禁](src/openedit_engine/runtime/references/plan-format.md)。
 
 ## 新用户与 AI Agent 一键接入（傻瓜式 3 步）
 
@@ -149,6 +149,8 @@ $enginePython = Join-Path $engineVenv 'Scripts\python.exe'
 & $enginePython -m openedit_engine music-gen score --plan edit-plan.json --genre guofeng_comedy --out score-plan.json
 & $enginePython -m openedit_engine music-gen generate --preset guofeng_comedy --duration 35 --master streaming_aac --out bgm-out
 & $enginePython -m openedit_engine blender status
+& $enginePython -m openedit_engine extensions install --kind extension --id modeling
+& $enginePython -m openedit_engine modeling workflow
 & $enginePython -m openedit_engine validate --plan edit-plan.json
 & $enginePython -m openedit_engine build --plan edit-plan.json --out build-out --preview-times 0.5 2.0 --export final.mp4 --export-otio timeline.otio --export-fcpxml timeline.fcpxml
 & $enginePython -m openedit_engine audit --plan edit-plan.json --build-dir build-out --export final.mp4 --profile short_drama --contact-sheet --out audit-out
@@ -174,6 +176,7 @@ $enginePython = Join-Path $engineVenv 'Scripts\python.exe'
 已有工程的局部改稿用 `timeline`。先读取轨道、片段 ID 和工程版本，再成组提交剪切、换素材、音量调整或音轨插入；支持按版本回退与重做。手持素材可以先用 `stabilize` 两遍稳像。长片用 `resume-export` 保存视频分段检查点，中断后用原参数继续，并可选择 AV1 和 10-bit 输出。Agent 可通过 `start_job` 使用这些操作，参数由 `describe_operations` 提供。[用法和示例](src/openedit_engine/runtime/guides/editing.md)
 
 - **Agent 技能模板**：位于 [adapters/skills/editing-workbench](adapters/skills/editing-workbench)，提供统一的 `editing-workbench` Skill 入口（含 `openedit`、`planning`、`maintenance` 子模块）。
+- **可选能力扩展 · 3D 角色建模（`modeling-workbench`）**：可在工作台面板「可选能力扩展」一键安装或运行 `openedit extensions install --kind extension --id modeling`（纯本地、免额外下载）；提供 `openedit modeling workflow / inspect / groom / loft / rig-check / verify`（配合官方 Blender Lab MCP 隔离装配可编辑四边笼架 `.blend`，详见 [3D 角色建模指南](src/openedit_engine/runtime/references/character-modeling.md)）。
 - **本机 MCP Server**：通过 `openedit_engine.mcp_server` 提供 stdio 服务。用 `craft_session` 持续操作 FC/EC，用 `start_job` 调用 `craft-tools` 和 `craft-cli`，按需发现原生工具与参数。完整接口见 [MCP 工具表](docs/mcp.md)和[接入指南](docs/agents.md)。
 
 ## 许可证与回溯

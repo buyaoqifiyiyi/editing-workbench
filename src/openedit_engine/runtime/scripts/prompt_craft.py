@@ -8,6 +8,7 @@ import tempfile
 
 import editor
 import knowledge_router
+import production_preflight
 import prompt_guard
 import prompt_optimizer
 
@@ -1393,7 +1394,7 @@ def build_genre_action_card(
         'fallback_queries': list(libtv_recs.get('fallback_queries') or ()),
         'lighting_skill_query': '光影',
         'execution_status': 'recommended_only',
-        'mode': 'autoGenerate=false（0 积分纯文本，分两轮各选 1 模板 <=1250 字，与自研 6 维主稿双线融合并本地三步清洗）',
+        'mode': 'autoGenerate=false（纯文本两轮评审各选 1 模板 <=1250 字，与自研 6 维主稿双线融合并本地清洗；实际扣费以平台回执为准）',
     }
     presets = {
         'style_profile': entry['style_profile'],
@@ -1417,7 +1418,8 @@ def build_genre_action_card(
     rules.extend([
         f"工作流范式：{wf_mode}；核心资产先单视角高清出图再程序横拼（禁 AI 二次重融）",
         '草稿筛戏漏斗：先用 Draft/Flash 档试拍，仅过审高光镜切旗舰/超分',
-        '若已接 LibTV MCP：开工必走 0 积分双 Skill（1 影片/类型导演 Skill + 1 光影 Skill，autoGenerate=false 分两轮抽词融合清洗）',
+        '若已接 LibTV MCP：新片/重大重拍开工须先跑垂类导演 + 光影双 Skill 两轮独立纯文本评审（autoGenerate=false，保留回执与采纳取舍；实际扣费以回执为准）',
+        '剧本容量与原速预演：开拍前先按自然原速估算全部台词与片尾预留时长，冲突时提出延长/经同意精简/双版，禁止后期擅自加速强塞',
         '场记级提示词架构：长段/多镜必写【空间基准 + 道具账本 + 参考图权限 + SPEAKER LOCK / 反轮流摆姿势物理锁】（openedit prompt-craft list --category prompt_blueprints）',
         '穷拍出大片闭环：先过立意反差自检 → 俯视/多角度空景破站桩 → Draft 试拍 + 3–5s 微距补镜 + 局部外科重拍',
         '阶段 1 资产与预算双门禁：人物/多角度空景/道具拼 assets_signoff_grid.jpg 交用户确认并报备预估费用后再批量生片',
@@ -1443,6 +1445,13 @@ def build_genre_action_card(
         rules.insert(0, creative_mindset['core_rule'])
     if art_direction and art_direction.get('typography'):
         rules.append(f"当代美术指导（主题 {recommended_theme}）：{art_direction['typography']}；{art_direction.get('avoid_cliches', '')}")
+    rules.append(
+        '独立剪辑与美术前置：组装前先逐切点规划跨场转场、独立声桥与情绪节奏（重大硬切须短段对比），'
+        '叠字包装前先定 plan.art_direction（母题/色板/字体层级/留白/动效）并跑 --preview-times 实看样张，图形字幕必写显式 font=。'
+    )
+    ac_info = kr.get('asset_change') if isinstance(kr.get('asset_change'), dict) else None
+    if ac_info and ac_info.get('detected') and not ac_info.get('advice_only'):
+        rules.insert(0, f"资产变更回退门禁（回退第 {ac_info.get('rollback_stage')} 阶段）：先重做对应资产实图并反查所有同场关联镜头，获实图与预算确认后再重拍。")
     if catalog_queries:
         rules.append(f"动效/排版破保守：优先检索 452 组件库（openedit hyperframes-catalog --query \"{catalog_queries[0]}\"）而非复用老圆角蓝黑盒")
     if g in ('short_drama', 'theatrical_anime', 'cinema_trailer'):
@@ -1464,6 +1473,9 @@ def build_genre_action_card(
         if embed_compact_knowledge
         else kr
     )
+    preflight_card = production_preflight.public_summary(
+        production_preflight.check([], meta={}, brief=brief or '')
+    ) if brief else None
     card = {
         'genre': g,
         'name_zh': entry['name_zh'],
@@ -1483,15 +1495,18 @@ def build_genre_action_card(
         'libtv_recommendations': libtv_recs,
         'knowledge_review': embedded_kr,
         'edit_decisions': compact_decs,
+        'asset_change': ac_info,
         'prompt_blueprint': prompt_blueprint,
         'blocking_breakout': blocking_breakout,
         'low_budget_iteration': low_budget_iteration,
         'premise_contrast_gate': premise_contrast_gate,
-        'rules': rules[:15],
+        'rules': rules[:18],
         'must_read_guides': must_read,
         'next_command': f'openedit prompt-craft lint --shots shots.json --genre {g}',
         'audit_command': 'openedit audit --plan edit-plan.json --export out.mp4 --out audit --contact-sheet --visual-qc --motion-review',
     }
+    if preflight_card is not None:
+        card['production_preflight'] = preflight_card
     if case_guidance is not None:
         card['case_guidance'] = case_guidance
     return card
@@ -1635,6 +1650,9 @@ def recommend_workflow(
         if role_norm not in SHOT_ROLES:
             raise ValueError(f'Unknown shot_role {shot_role!r}; choose from {", ".join(SHOT_ROLES)}')
     resolved_project_dir = project_dir if project_dir is not None else Path.cwd()
+    route_preflight = production_preflight.public_summary(
+        production_preflight.check([], meta={}, brief=brief or '', duration=duration)
+    )
     if not has_genre:
         kr = knowledge_router.route_knowledge(
             shot_role=role_norm, medium=medium, brief=brief, stage=stage, duration=duration, refs=refs,
@@ -1655,13 +1673,18 @@ def recommend_workflow(
             knowledge_review=kr,
         )
         return {
-            'status': 'passed',
+            'status': 'attention' if route_preflight['needs_review'] else 'passed',
+            'needs_review': route_preflight['needs_review'],
+            'warnings': list(route_preflight['warnings']),
+            'production_preflight': route_preflight,
             'genre': None,
             'genre_status': 'undetermined',
             'workflow_mode': None,
             'shot_role': role_norm,
             'stage': kr['stage'],
             'edit_decisions': _compact_edit_decisions(kr.get('edit_decisions')),
+            'asset_change': kr.get('asset_change'),
+            **({'revision_review': kr['revision_review']} if kr.get('revision_review') else {}),
             'knowledge_review': kr,
             'director_brief': director,
             'libtv_recommendations': kr['libtv_recommendations'],
@@ -1706,7 +1729,10 @@ def recommend_workflow(
         knowledge_review=kr,
     )
     return {
-        'status': 'passed',
+        'status': 'attention' if route_preflight['needs_review'] else 'passed',
+        'needs_review': route_preflight['needs_review'],
+        'warnings': list(route_preflight['warnings']),
+        'production_preflight': route_preflight,
         'genre': g,
         'name_zh': entry['name_zh'],
         'workflow_mode': wf_mode,
@@ -1738,6 +1764,8 @@ def recommend_workflow(
             embed_compact_knowledge=False,
         ),
         'edit_decisions': _compact_edit_decisions(kr.get('edit_decisions')),
+        'asset_change': kr.get('asset_change'),
+        **({'revision_review': kr['revision_review']} if kr.get('revision_review') else {}),
         'knowledge_review': kr,
         'libtv_recommendations': kr['libtv_recommendations'],
         'shot_role': role_norm,
@@ -3087,14 +3115,20 @@ def compile_storyboard(
         strict_richness=not quick,
         viral_discipline=not quick,
     )
+    preflight_res = production_preflight.check(raw_merged_shots, board_meta, base_dir=project_dir)
+    preflight_pub = production_preflight.public_summary(preflight_res)
     triad_res = None
     if not quick:
         triad_res = prompt_guard.audit_triad_storyboard(
             board_shots, genre=guard_genre, workflow_mode=board_res.get('workflow_mode') or guard_wf,
-            board_meta=board_meta,
+            board_meta=board_meta, base_dir=project_dir,
         )
     mm_res = lint_mixed_media_storyboard(
         board_shots, genre=genre, workflow_mode=board_res.get('workflow_mode') or guard_wf,
+    )
+    import asset_change as _ac
+    redesign_res = _ac.check_storyboard_asset_redesign(
+        raw_merged_shots, board_meta=board_meta, cast_bible=cast_bible, base_dir=project_dir,
     )
     kr = knowledge_router.route_knowledge(
         genre=genre,
@@ -3107,9 +3141,12 @@ def compile_storyboard(
         all_warnings
         + list(board_res['warnings'])
         + (list(triad_res['warnings']) if triad_res is not None else [])
+        + list(preflight_pub['warnings'])
         + list(mm_res['warnings'])
+        + list(redesign_res['warnings'])
         + list(kr.get('warnings') or [])
     ))
+    merged_errors = list(dict.fromkeys(list(board_res['errors']) + list(redesign_res['errors'])))
     board_director = _build_storyboard_director_brief(
         board_shots,
         knowledge_review=kr,
@@ -3126,11 +3163,17 @@ def compile_storyboard(
                 c_item['director_brief'] = by_sid[c_item['id']]
     elif len(compiled_shots) == 1:
         compiled_shots[0]['director_brief'] = board_director
+    comp_status = 'failed' if merged_errors else (
+        'attention' if (board_res['status'] != 'passed' or preflight_pub['needs_review']) else 'passed'
+    )
     out = {
-        'status': board_res['status'],
+        'status': comp_status,
+        'needs_review': bool(preflight_pub['needs_review']),
         'workflow_mode': board_res.get('workflow_mode'),
         'shots': compiled_shots,
         'cast_blocking': board_res,
+        'production_preflight': preflight_pub,
+        'asset_redesign_audit': redesign_res,
         'knowledge_review': kr,
         'director_brief': board_director,
         'prompt_optimization': {
@@ -3139,7 +3182,7 @@ def compile_storyboard(
                 for item in compiled_shots
             ],
         },
-        'errors': list(board_res['errors']),
+        'errors': merged_errors,
         'warnings': merged_warnings,
     }
     if triad_res is not None:
@@ -3226,7 +3269,11 @@ def cmd_compile(args):
         shots_list = payload.get('shots', payload) if isinstance(payload, dict) else payload
         wf_mode = getattr(args, 'workflow_mode', None) or (payload.get('workflow_mode') if isinstance(payload, dict) else None)
         genre = getattr(args, 'genre', None) or (payload.get('genre') if isinstance(payload, dict) else None)
-        bible = editor.read_json(args.cast_bible) if getattr(args, 'cast_bible', None) else {}
+        bible = (
+            editor.read_json(args.cast_bible)
+            if getattr(args, 'cast_bible', None)
+            else (payload.get('cast_bible') if isinstance(payload, dict) and isinstance(payload.get('cast_bible'), dict) else {})
+        )
         result = compile_storyboard(
             shots_list, cast_bible=bible, defaults=defaults,
             workflow_mode=wf_mode, genre=genre, quick=bool(getattr(args, 'quick', False)),
@@ -3259,7 +3306,11 @@ def scaffold_paper_edit(
     shot_list = [s for s in (shots or []) if isinstance(s, dict)]
     guard_genre, guard_wf = _guard_genre_and_workflow(genre, workflow_mode)
     triad = prompt_guard.audit_triad_storyboard(
-        shot_list, genre=guard_genre, workflow_mode=guard_wf, viral_gate=viral_gate, board_meta=board_meta,
+        shot_list, genre=guard_genre, workflow_mode=guard_wf, viral_gate=viral_gate,
+        board_meta=board_meta, base_dir=project_dir,
+    )
+    preflight_pub = triad.get('production_preflight') or production_preflight.public_summary(
+        production_preflight.check(shot_list, board_meta, base_dir=project_dir)
     )
     timeline_beats = []
     recommended_micro_inserts = []
@@ -3291,7 +3342,7 @@ def scaffold_paper_edit(
                     'reason': 'Both adjacent shots are >=8.0s; insert a 3-5s causal hand/prop/eyes close-up bridge from extracted tail frame.',
                 })
         prev_entry = (sid, dur)
-        timeline_beats.append({
+        beat_item = {
             'id': sid,
             'start_sec': start_sec,
             'end_sec': end_sec,
@@ -3307,7 +3358,22 @@ def scaffold_paper_edit(
             'cut_motivation': s.get('cut_motivation'),
             'audio_bridge': s.get('audio_bridge'),
             'exit_residue_sec': s.get('exit_residue_sec', 0.5),
-        })
+        }
+        for carry_k in (
+            'scene_id', 'role', 'dialogue', 'vo', 'required_speech', 'speech_duration_sec', 'voice_source',
+            'action_beat', 'on_screen_cue', 'voice_direction',
+            'bridge_track', 'transition', 'asset_nodes', 'environment_id', 'cast',
+            'prop_ids', 'asset_change', 'replaces_assets',
+            'refs', 'generation_mode', 'reference_strategy',
+            'script', 'action', 'act', 'narrative_beat', 'subject', 'trigger', 'end_state', 'prompt',
+        ):
+            if s.get(carry_k) is not None:
+                val = s[carry_k]
+                if carry_k == 'refs' and project_dir is not None and isinstance(val, list):
+                    import asset_change as _ac_pe
+                    val, _ = _ac_pe.resolve_board_relative_paths(refs=val, base_dir=project_dir)
+                beat_item[carry_k] = val
+        timeline_beats.append(beat_item)
     micro_insert_slots = [b['id'] for b in timeline_beats if b['production_tier'] == 'micro_insert_3_5s']
     if (
         isinstance(knowledge_review, dict)
@@ -3322,7 +3388,7 @@ def scaffold_paper_edit(
     for idx, beat in enumerate(timeline_beats):
         sr_decs = shot_reviews[idx].get('edit_decisions') if idx < len(shot_reviews) else []
         beat['edit_decisions'] = _compact_edit_decisions(sr_decs, limit=2)
-    return {
+    pe_out = {
         'schema': 'openedit.paper_edit.v1',
         'title': title or '',
         'genre': genre,
@@ -3342,8 +3408,33 @@ def scaffold_paper_edit(
         },
         'timeline_beats': timeline_beats,
         'triad_audit': triad,
+        'production_preflight': preflight_pub,
+        'needs_review': bool(preflight_pub.get('needs_review')),
         'knowledge_review': kr,
     }
+    if isinstance(board_meta, dict):
+        if isinstance(board_meta.get('art_direction'), dict):
+            pe_out['art_direction'] = board_meta['art_direction']
+        if isinstance(board_meta.get('cast_bible'), dict):
+            if project_dir is not None:
+                import asset_change as _ac_pe
+                _, res_b = _ac_pe.resolve_board_relative_paths(cast_bible=board_meta['cast_bible'], base_dir=project_dir)
+                pe_out['cast_bible'] = res_b
+            else:
+                pe_out['cast_bible'] = board_meta['cast_bible']
+        for meta_k in ('episode', 'asset_change', 'redesign_scope', 'director_intent'):
+            if board_meta.get(meta_k) is not None:
+                pe_out[meta_k] = board_meta[meta_k]
+        if board_meta.get('revision_checks') is not None:
+            import revision_review as _rr_pe
+            pe_out['revision_checks'] = _rr_pe.validate_revision_checks(
+                board_meta['revision_checks'], 'board.revision_checks',
+            )
+        portable_meta = production_preflight.extract_portable_board_meta(board_meta, project_dir)
+        for p_k, p_v in portable_meta.items():
+            if p_k not in pe_out or p_k == 'libtv_reviews':
+                pe_out[p_k] = p_v
+    return pe_out
 
 
 def cmd_lint(args):
@@ -3384,14 +3475,19 @@ def cmd_lint(args):
     narr_res = None
     triad_res = None
     mm_res = None
+    redesign_res = None
     shots_list = []
     wf_mode = getattr(args, 'workflow_mode', None)
     genre = getattr(args, 'genre', None)
     shots_title = None
     shots_payload = None
     if getattr(args, 'cast_bible', None) or getattr(args, 'shots', None):
-        bible = editor.read_json(args.cast_bible) if getattr(args, 'cast_bible', None) else {}
         shots_payload = editor.read_json(args.shots) if getattr(args, 'shots', None) else []
+        bible = (
+            editor.read_json(args.cast_bible)
+            if getattr(args, 'cast_bible', None)
+            else (shots_payload.get('cast_bible') if isinstance(shots_payload, dict) and isinstance(shots_payload.get('cast_bible'), dict) else {})
+        )
         raw_shots_list = shots_payload.get('shots', shots_payload) if isinstance(shots_payload, dict) else shots_payload
         wf_mode = wf_mode or (shots_payload.get('workflow_mode') if isinstance(shots_payload, dict) else None)
         genre = genre or (shots_payload.get('genre') if isinstance(shots_payload, dict) else None)
@@ -3420,6 +3516,14 @@ def cmd_lint(args):
             strict_richness=strict_richness, viral_discipline=viral_discipline,
         )
         mm_res = lint_mixed_media_storyboard(shots_list, genre=genre, workflow_mode=guard_wf)
+        import asset_change as _ac
+        shots_base_dir = Path(args.shots).expanduser().resolve().parent if getattr(args, 'shots', None) else None
+        redesign_res = _ac.check_storyboard_asset_redesign(
+            shots_list,
+            board_meta=shots_payload if isinstance(shots_payload, dict) else None,
+            cast_bible=bible,
+            base_dir=shots_base_dir,
+        )
     if getattr(args, 'audit_narrative', False) or viral_gate:
         if not getattr(args, 'shots', None):
             flag_name = '--viral-gate' if viral_gate and not getattr(args, 'audit_narrative', False) else '--audit-narrative'
@@ -3434,10 +3538,24 @@ def cmd_lint(args):
         triad_res = prompt_guard.audit_triad_storyboard(
             shots_list, genre=guard_genre, workflow_mode=guard_wf, viral_gate=viral_gate,
             board_meta=shots_payload if isinstance(shots_payload, dict) else None,
+            base_dir=Path(args.shots).expanduser().resolve().parent if getattr(args, 'shots', None) else None,
         )
     if not prompt_text and board_res is None:
         raise ValueError('Provide --prompt or --shots/--cast-bible to lint')
     shots_project_dir = Path(args.shots).resolve().parent if getattr(args, 'shots', None) else None
+    preflight_pub = None
+    if shots_list:
+        preflight_res = production_preflight.check(
+            shots_list,
+            shots_payload if isinstance(shots_payload, dict) else {},
+            base_dir=shots_project_dir,
+            duration=getattr(args, 'duration', None),
+        )
+        preflight_pub = production_preflight.public_summary(preflight_res)
+    elif prompt_text and (is_video or (model_name in VIDEO_MODELS)):
+        pv_warns = production_preflight.lint_video_prompt_advisories(prompt_text)
+        if pv_warns:
+            prompt_warnings = list(dict.fromkeys(list(prompt_warnings) + pv_warns))
     kr = knowledge_router.route_knowledge(
         genre=genre,
         medium=medium_name,
@@ -3497,15 +3615,27 @@ def cmd_lint(args):
         opt_warnings = list(an.get('warnings') or [])
         if opt_warnings:
             prompt_warnings = list(dict.fromkeys(list(prompt_warnings) + opt_warnings))
-    status = board_res['status'] if board_res is not None else 'passed'
     errors = list(board_res['errors']) if board_res is not None else []
+    if redesign_res is not None and redesign_res['errors']:
+        errors = list(dict.fromkeys(errors + list(redesign_res['errors'])))
+    pf_needs_review = bool(preflight_pub and preflight_pub.get('needs_review'))
+    if errors:
+        status = 'failed'
+    elif (board_res is not None and board_res['status'] != 'passed') or pf_needs_review:
+        status = 'attention'
+    else:
+        status = 'passed'
     merged_tail = []
     if triad_res is not None:
         merged_tail.extend(triad_res['warnings'])
     elif narr_res is not None:
         merged_tail.extend(narr_res['warnings'])
+    if preflight_pub is not None:
+        merged_tail.extend(preflight_pub['warnings'])
     if mm_res is not None and mm_res['active']:
         merged_tail.extend(mm_res['warnings'])
+    if redesign_res is not None and redesign_res['warnings']:
+        merged_tail.extend(redesign_res['warnings'])
     merged_tail.extend(kr_warnings)
     merged_tail.extend(opt_warnings)
     warnings = list(dict.fromkeys(
@@ -3542,6 +3672,7 @@ def cmd_lint(args):
         )
     res = {
         'status': status,
+        'needs_review': pf_needs_review,
         'errors': errors,
         'warnings': warnings,
         'prompt_warnings': prompt_warnings,
@@ -3550,12 +3681,16 @@ def cmd_lint(args):
         'director_brief': director_embed,
         'prompt_optimization': opt_embed,
     }
+    if preflight_pub is not None:
+        res['production_preflight'] = preflight_pub
     if narr_res is not None:
         res['narrative_audit'] = narr_res
     if triad_res is not None:
         res['triad_audit'] = triad_res
     if mm_res is not None and mm_res['active']:
         res['mixed_media_audit'] = mm_res
+    if redesign_res is not None:
+        res['asset_redesign_audit'] = redesign_res
     if genre:
         card = build_genre_action_card(genre, knowledge_review=kr, embed_compact_knowledge=True)
         if card is not None:

@@ -6,15 +6,15 @@
 
 > **费用守卫**：调 `gflow` / `colab-3d` / `colab-sr` 前**先查余额、报方案并获授权**；云端渲染先出静帧，下载后**立刻停机并核实 `Active assignments: 0`**。
 
-> **按当前档位定制方案（无 Colab 也能跑）**：定分镜与后期前先读 `openedit doctor` 的 `production_profile`，围绕本机 `ready_techniques` 选路线；缺重模型或未接 Colab 时自动采用 `unavailable_and_alternatives` 本机方案（如直出高清片代 SeedVR2 超分、多抽/遮挡代 Wan-VACE、2.5D 视差或本机 Blender 代云端 3D、商用配乐库+Demucs 代 ACE-Step），绝不写执行到一半跑不动的方案。
+> **按当前档位定制方案（无 Colab 也能跑）**：开工先看 `openedit doctor` 的 `production_profile`，按 `ready_techniques` 与 `unavailable_and_alternatives` 选本机可跑路线，不写中途卡死的方案。
 
 ---
 
 ## 五阶段端到端标准流
 
-### 第 0 阶段：LibTV 免费策划、独立改编与定调
+### 第 0 阶段：LibTV 策划、独立改编与定调
 
-1. **自研主稿 × 0 积分双 Skill 融合**：先出《视听二次加工》，**二创以原著设定为第一约束**；`shots.json` 先过**立意反差自检**（`premise_contrast`）。`prompt-craft route --genre <片型>` 自动吐开工卡（含 [场记模板](../references/director-prompt-architecture.md) `prompt_blueprints`）；**`prompt-craft lint --shots` 默认全检三脑、丰富度、空间/道具/口型锁、动作物理与蓝图**（`--quick` 跳过）。已接 `LibTV` 时默认跑双 Skill（1 影片 + 1 光影，`autoGenerate: false` 各 `<=1250` 字）融合清洗后 [三步定稿](../references/prompt-compilation-craft.md)。
+1. **自研主稿 × 双 Skill 融合与容量预演**：先按原速预演全片台词容量、片尾预留、剧情因果、商业合规与口播取舍（冲突先给延长/经同意精简/双版，禁后期加速）；二创守原著，`shots.json` 写 `premise_contrast`。`prompt-craft route --brief` 吐开工卡（含 [场记模板](../references/director-prompt-architecture.md) `prompt_blueprints`）；新片/重大重拍先出 6 维主稿，已接 `LibTV` 分两轮跑垂类导演 + 光影纯文字 Skill（`autoGenerate: false` 各 `<=1250` 字，留回执与取舍，扣费以回执为准，不可照搬），融合后跑 **`prompt-craft lint --shots`** 全检，独立判断。
 2. **拉片定调**：`openedit reference --detector pyscenedetect` 读 `editing_rhythm`（`ASL`、`pacing_quarters_cpm`、`dominant_palette_hex`），结合 [产品宣传片](../references/product-promo.md) / [企业宣传片](../references/corporate-promo.md) / [短剧](../references/short-drama.md) / [剧本](../references/screenwriting-craft.md) / [分镜](../references/storyboard-blocking-camera.md)（案例见 [商业案例](../references/cases/commercial-cases.md)）定调。
 3. **先定音再定画**：优先 `openedit music-gen`（MIT `ACE-Step 1.5`）+ `music-gen score` 贴 `emotion_curve` 定 BPM 与留白，辅以 `stock` 拟音与 `music-structure`。
 
@@ -24,7 +24,7 @@
 #### 通用 `ego` 网页 AI 接管协议（MJ / 即梦 / 可灵 / 海螺 / Vidu / Runway / Flow）
 
 1. **入口顺序**：① 已打开页先用 `ego-browser nodejs`（`listTaskSpaces()`/`tabs()`）附着（MJ 网页见 [Midjourney 指南](../references/midjourney.md)）；② 否则读 `OPENEDIT_EGO_AI_SITE`；③ 默认 Flow / `LibTV`。
-2. **现场 `snapshot` + 清洗填表**：禁写死 DOM；先自研主稿，已接 `LibTV` 走 0 积分 Skill 融合清洗，`canvas generate` / `gflow video` 默认拦截断链、BGM 冲突与辅助板漏声明（`--force` 应急）；登录/付费 `handOff()`。
+2. **现场 `snapshot` + 清洗填表**：禁写死 DOM；先过 `prompt-craft lint --shots` 与双评审回执；`canvas generate` 默认拦断链、BGM、资产、容量与双评审（外站生片前先跑同一预检）；API 未下单失败可切已授权网页核价推进，`submission_unknown` 先核账禁重发；登录/付费 `handOff()`。
 3. **计费与回流入轨**：核清按条固定价（宜打包同场 12–15s，尾部留 1–2 个新特写）vs 按秒计费（宜短单镜）及保留时限；出片即下并用 `openedit normalize-media` 转 24/30fps CFR + `48kHz`（`ffprobe -count_frames` 核帧），抽帧后入轨。
 
 0. **先路由范式再出图**：调 [AIGC 工作流](../references/aigc-production-workflows.md) 与 `openedit prompt-craft route --genre <片型>`：
@@ -37,7 +37,7 @@
 
 | 资产线 | 核心工具与守卫 | 实战防踩坑要领 |
 |---|---|---|
-| **A. AI 实拍 / B-roll** | `openedit gflow video --normalize` | `colab-sr` 先把无字原片超分至 4K；LibTV 宽幅优选 `HappyWan`（避 `MAGI-2`）。**禁只看 4 帧拼图验收**：正片必抽 `1s/12帧` `review_sheets`，Colab 就绪时必跑 `blooper-qc` + `vlm-review`，局部穿帮先 `vace`/`sam2` 修；缓推用 `PIL AFFINE+BICUBIC`。见 [AI 视频手册](../references/ai-video-prompting-and-appeal.md) |
+| **A. AI 实拍 / B-roll** | `openedit gflow video --normalize` | `colab-sr` 先超分无字原片；LibTV 优选 `HappyWan`。**禁 4 帧验收**：正片抽 `1s/12帧` `review_sheets`，Colab 就绪跑 `blooper-qc`+`vlm-review`。**结构穿帮**（错人错物/肢体口型/群演僵直/因果硬伤）用 `canvas update-node --review-action reshoot` 撤销采用并定向重拍（保锁镜）；仅边缘微瑕走 `post_fix`。见 [AI 视频手册](../references/ai-video-prompting-and-appeal.md) |
 | **B. 五层声场与配音红线** | `stock` / `sfx-search` + `separate` + 真人/`LibTV` 配音 | **禁合成 DSP 怪音**，按底噪→物理拟音→低通冲击(`<=180/550Hz`)→`Demucs` 抽鼓→返场编排。**严禁本机机械 TTS（Edge TTS/Piper `openedit voiceover`）作旁白**；必用真人或 `LibTV` `synthesize_speech`（如 `speech-2.8-hd`，`1.0x` 原速+留**呼吸气口**），无渠道先告知不顶替。画外音（VO）禁盯镜张嘴且选口语声；出镜口播须真对口型 |
 | **C. 3D 与插帧** | `matting --backend birefnet` → `colab-3d shape` → 本机 `blender render-glb` / `colab-3d render` → `interpolate` | 见 [Colab 3D](../references/colab-3d.md) 与 [Blender](../references/blender.md)：本机有 Blender 5.2+ 优先直渲 `.glb`；共用 Poly Haven HDRI，合体留 `IntactShell`；云端**下载即停机** |
 

@@ -233,6 +233,12 @@ OpenEdit Engine 采用纯开源工具链（ArtCraft **FilmCraft** + ArtCraft **E
 - 通过 `openedit blender`（`status`/`skills`/`read-skill`/`exec`/`render`/`render-glb`，MCP `start_job(operation="blender", ...)`）或在 `edit-plan.json` 的 `overlays[]` 声明 `backend: "blender"`，按需调用独立存放在 `%LOCALAPPDATA%\OpenEditTools\blender-skills` 的 **28 个 `EL4CTEO/blender-skills` 专业工作流**（零全局上下文占用）与本机 Blender 5.2+（EEVEE / Cycles），直接输出 **`ProRes 4444 RGBA`（`yuva444p12le`）** 透明叠层或 8-bit CFR MP4。
 - **与 `colab-3d` 无缝协同**：云端生成 `.glb` 后可直接在本地跑 `render-glb` 棚拍布光/转盘/轨道渲染（复用 Poly Haven HDRI 或离线三点面光并自动写 `.provenance.json`）。详见 [本机 Blender 5.2+ 与 3D 技能指南](blender.md)。
 
+<a id="character-modeling"></a>
+## 3D 角色建模、发丝诊断与布线绑骨（modeling / modeling-workbench，可选）
+
+- 通过工作台可选扩展 `modeling-workbench` 与 `openedit modeling`（`workflow`/`inspect`/`groom`/`loft`/`rig-check`/`verify`，MCP `start_job(operation="modeling", ...)`）执行纯本地 3D 角色流程：`executable` 覆盖二进制 GLB/VRM 入库自包含预检、分区原生发丝控制线/求值线诊断（`>65°` 急折、引导自洽、跨区链接与根尖/弧长保护）、环形截面纯四边面变形笼放样与拓扑体检、骨架规格与 4 槽千分稀疏权重离线重算、交付工程/回执与演示 MP4 严格解码核验，以及经官方 Blender Lab MCP 隔离调用 `modeling_blender.py::build_cage_rig` 生成独立可编辑带权笼架 `.blend`。
+- **能力边界**：`approximation` 为保留原三角高模+分片四边笼传权与纯手动 FK 验绑演示；真人动捕重定向、全身 IK 锁地、重心自动转移、自动布料/长发物理、整模全四边面重拓扑与 VRM 导出均标为 `reference`（未跑通）。白模预演仍走 `whitebox`，2D 立绘动效仍走 `mesh-avatar`。详见 [3D 角色建模指南](character-modeling.md) 与 [A2 实跑案例](cases/character-modeling-a2.md)。
+
 <a id="manim-animation"></a>
 ## Manim 数学、公式与算法动画（manim，可选）
 

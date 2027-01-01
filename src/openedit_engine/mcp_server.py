@@ -740,6 +740,8 @@ def create_server(state_dir=None, *, check_releases=True, codex_panels=False):
                     approved=approved_val,
                     active_take=take_val,
                     locked=body.get('locked'),
+                    confirm_assets=(body.get('confirm_assets') is True),
+                    review_action=body.get('review_action'),
                     expected_revision=body.get('expected_revision'),
                     comment=body.get('comment'),
                     time_sec=body.get('time_sec'),

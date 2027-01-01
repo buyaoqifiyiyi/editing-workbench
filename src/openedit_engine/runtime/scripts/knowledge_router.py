@@ -204,6 +204,11 @@ _MIXED_MEDIA_CUE_RE = re.compile(
     r'海报[^\n，。]{0,6}(?:伸进|抓取|穿出)|涂鸦互动|\bmixed[\s-]?media\b|\bcollage\b)',
     re.IGNORECASE,
 )
+_CHARACTER_MODELING_CUE_RE = re.compile(
+    r'(角色建模|人物建模|3d\s*角色|布线绑骨|四边面(?:变形)?笼|传权笼|anyhair|vrm1?\s*人形骨|'
+    r'原生发丝(?:梳理|诊断)|发束梳理|3d\s*角色绑定|\bcharacter[\s_-]?modeling\b|\bmodeling[\s_-]?workbench\b|\brig[\s_-]?check\b)',
+    re.IGNORECASE,
+)
 _ANIME_CUE_RE = re.compile(
     r'(theatrical_anime|ai_comic_drama|anime_mix|2d_anime|日漫|剧场版动画|二维动画|国漫|漫剧|动漫|原画|作画|\banime\b)',
     re.IGNORECASE,
@@ -451,6 +456,26 @@ TOPIC_REGISTRY: dict[str, dict[str, Any]] = {
             '主道具或画风破界是否真正改变了人物下一步行动，而非纯特效装饰？',
             '跨画风/跨世界转场是否在预计与实际窗口连续抽帧核验了接触、进入/破裂、揭开新世界与人物动作材质接续？',
             '跨画风接触边缘、受光方向与前景遮挡在连续播放中是否无穿模与漂浮？',
+        ),
+    },
+    'character_modeling': {
+        'title_zh': '3D 角色建模、发丝梳理与布线绑骨',
+        'priority': 87,
+        'kind': 'craft',
+        'preferred_guides': (
+            ('reference/character-modeling', '角色建模流程与交付边界'),
+            ('reference/cases/character-modeling-a2', ''),
+        ),
+        'bm25_query': '3D 角色建模 原生发丝梳理 四边面变形笼 布线绑骨 VRM1',
+        'libtv_queries': ('角色', '分镜'),
+        'directives': (
+            '先跑 openedit modeling workflow/inspect/groom/loft/rig-check/verify 完成确定性预检与回执对账，再经官方 Blender Lab MCP 在隔离场景装配与实渲。',
+            '严格区分技术可运行、静帧/联系表实物成效与人工审美/真人动作自然度三层结论，FK 验绑通过不代表真人表演自然。',
+        ),
+        'review_questions': (
+            '源工程与只读基线是否零改动，全部贴图与嵌套妆容层是否确认打包且零外链？',
+            '发丝主束/飞丝分层、正侧露眼、帽饰求值碰撞与四边笼/稀疏权重是否均有实测回执？',
+            '是否如实区分了当前可执行 FK 能力与尚未跑通的动捕/IK/物理参考项？',
         ),
     },
     'dialogue_performance': {
@@ -1040,6 +1065,7 @@ def _detect_content_topics(
     detectors = (
         ('wuxia_martial', _WUXIA_CUE_RE, 'wuxia_cue'),
         ('mixed_media_interaction', _MIXED_MEDIA_CUE_RE, 'mixed_media_cue'),
+        ('character_modeling', _CHARACTER_MODELING_CUE_RE, 'modeling_cue'),
         ('suspense_thriller', _SUSPENSE_CUE_RE, 'suspense_cue'),
         ('romance_emotion', _ROMANCE_CUE_RE, 'romance_cue'),
         ('comedy_timing', _COMEDY_CUE_RE, 'comedy_cue'),
@@ -1587,7 +1613,7 @@ def _build_libtv_recommendations(
         'lighting_query': '光影',
         'rule': (
             '按当前主领域先跑 1 轮垂类导演 Skill（单次仅传 1 个无空格关键词，空结果按 fallback_queries 递补）'
-            '+ 1 轮光影 Skill（autoGenerate=false，0 积分纯文字）；复合场景可按 complementary_queries 补查专项，运镜与光影不可替代主领域咨询。'
+            '+ 1 轮光影 Skill（autoGenerate=false 纯文本评审，实际扣费以平台回执为准）；复合场景可按 complementary_queries 补查专项，运镜与光影不可替代主领域咨询。'
         ),
     }
 
@@ -1940,6 +1966,45 @@ def route_knowledge(
         per_shot_decs = {}
         fc_recipes_list = []
 
+    try:
+        import asset_change as _ac
+        asset_change_report = _ac.detect_asset_change(
+            brief=brief,
+            project_dir=project_dir,
+            shots=shots,
+            retrieval_degraded=(retrieval_status != 'ok'),
+        )
+    except Exception:
+        asset_change_report = {
+            'detected': False,
+            'change_types': [],
+            'rollback_stage': None,
+            'requires_asset_redesign': False,
+            'requires_user_asset_signoff': False,
+            'requires_budget_recheck': False,
+            'advice_only': False,
+            'confidence': 'none',
+            'matched_signals': [],
+            'canvas_lookup': {'status': 'not_checked', 'canvas_path': None, 'affected_shots': [], 'needs_manual_disambiguation': False, 'manual_check_hint': ''},
+            'next_actions': [],
+            'warnings': ['资产变更检测降级，请人工核对是否涉及场景/角色/道具重做及受影响镜头。'],
+            'read_only': True,
+        }
+
+    if asset_change_report.get('detected'):
+        for w_ac in (asset_change_report.get('warnings') or []):
+            if w_ac not in warnings:
+                warnings.append(w_ac)
+        if not asset_change_report.get('advice_only'):
+            stage_num = asset_change_report.get('rollback_stage')
+            c_types = '/'.join(asset_change_report.get('change_types') or [])
+            ac_dir = (
+                f'检测到核心资产/设定变更（{c_types}）：须回退至第 {stage_num} 阶段重做对应资产实图、'
+                '反查全片所有同场关联镜头，并经用户确认实图与预算后再重拍。'
+            )
+            if ac_dir not in directives:
+                directives.insert(0, ac_dir)
+
     out: dict[str, Any] = {
         'stage': norm_stage,
         'retrieval_status': retrieval_status,
@@ -1955,6 +2020,7 @@ def route_knowledge(
         'executable_recipes': executable_recipes,
         'fc_recipes': fc_recipes_list,
         'edit_decisions': decisions_list,
+        'asset_change': asset_change_report,
         'directives': directives[:6],
         'review_questions': review_questions[:6],
         'warnings': warnings,
@@ -1966,6 +2032,17 @@ def route_knowledge(
     }
     if retrieval_error:
         out['retrieval_error'] = retrieval_error
+    if norm_stage in ('edit', 'review'):
+        try:
+            import revision_review as _rr
+            out['revision_review'] = _rr.build_route_revision_review(
+                brief,
+                stage=norm_stage,
+                style_profile=norm_profile,
+                project_dir=project_dir,
+            )
+        except Exception:
+            pass
     if 'action_kinetics' in required_topics or 'wuxia_martial' in required_topics:
         out['action_kinetic_chain'] = select_action_kinetic_rings(
             _infer_action_subtypes(combined_non_dlg, required_topics)

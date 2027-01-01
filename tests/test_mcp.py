@@ -196,7 +196,28 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('core', panel_res)
                 self.assertEqual(Path(panel_res['core']['plugins_dir']), plugins_dir.resolve())
                 state_res = (await client.call_tool('wb_state', {})).structured_content
-                self.assertEqual({e['id'] for e in state_res['extensions']}, {'gflow', 'colab', 'libtv', 'hyperframes', 'motion'})
+                self.assertEqual({e['id'] for e in state_res['extensions']}, {'gflow', 'colab', 'libtv', 'hyperframes', 'motion', 'modeling'})
+                mod_ext = next(e for e in state_res['extensions'] if e['id'] == 'modeling')
+                self.assertFalse(mod_ext['installed'])
+                self.assertFalse(mod_ext['runtime_ready'])
+
+                mod_desc = (await client.call_tool('describe_operations', {'operation': 'modeling', 'include_backends': True})).structured_content
+                self.assertIn('workflow', mod_desc['schema']['subcommands'])
+                self.assertIn('backends', mod_desc)
+                mod_guide = (await client.call_tool('read_guide', {'name': 'reference/character-modeling'})).structured_content
+                self.assertIn('角色建模流程与交付边界', mod_guide['text'])
+                mod_search = (await client.call_tool('search_knowledge', {'query': '角色建模 AnyHair 四边面变形笼 布线绑骨'})).structured_content
+                self.assertIn('reference/character-modeling', {r['guide'] for r in mod_search['results']})
+                mod_job = (await client.call_tool('start_job', {
+                    'operation': 'modeling', 'params': {'subcommand': 'workflow'}, 'timeout_seconds': 30,
+                })).structured_content
+                self.assertTrue(mod_job.get('job_id'), mod_job)
+                for _ in range(150):
+                    mstat = (await client.call_tool('job_status', {'job_id': mod_job['job_id']})).structured_content
+                    if mstat['finished'] is not None:
+                        break
+                    await asyncio.sleep(.1)
+                self.assertEqual((mstat['state'], mstat['returncode']), ('succeeded', 0), mstat)
 
                 canvas_tool = tools['workbench_canvas']
                 self.assertEqual(canvas_tool.meta['ui']['resourceUri'], 'ui://openedit/canvas.html')

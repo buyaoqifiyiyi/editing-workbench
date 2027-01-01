@@ -31,7 +31,7 @@ class ExtensionsTests(unittest.TestCase):
     def test_registry_and_templates_follow_antigravity_schema(self):
         registry = extensions.load_registry()
         ids = [item['id'] for item in registry['extensions']]
-        self.assertEqual(ids, ['gflow', 'colab', 'libtv', 'hyperframes', 'motion'])
+        self.assertEqual(ids, ['gflow', 'colab', 'libtv', 'hyperframes', 'motion', 'modeling'])
         for entry in registry['extensions']:
             tpl = api.RUNTIME / entry['template_dir']
             manifest_path = tpl / 'plugin.json'
@@ -138,7 +138,7 @@ class ExtensionsTests(unittest.TestCase):
             tools_dir = root / 'tools'
             engine_dir = root / 'engine'
 
-            for ext_id in ('gflow', 'colab', 'libtv', 'hyperframes', 'motion'):
+            for ext_id in ('gflow', 'colab', 'libtv', 'hyperframes', 'motion', 'modeling'):
                 res = extensions.install_extension(
                     ext_id,
                     plugins_dir=plugins_dir,

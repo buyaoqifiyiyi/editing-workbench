@@ -53,7 +53,10 @@ class GenerationLedger:
     def _open(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # The checkpoint can contain signed download URLs for synchronous jobs.
-        self.path.touch(mode=0o600, exist_ok=True)
+        try:
+            self.path.touch(mode=0o600, exist_ok=False)
+        except FileExistsError:
+            pass
         with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
             db.execute("""
                 CREATE TABLE IF NOT EXISTS jobs (
@@ -65,6 +68,19 @@ class GenerationLedger:
             """)
             db.execute('CREATE INDEX IF NOT EXISTS jobs_project ON jobs(project_id)')
             yield db
+
+    @contextmanager
+    def _open_readonly(self):
+        """Open an existing ledger read-only without touching mtime or running DDL."""
+        uri = self.path.resolve().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=15)) as db:
+            db.execute('PRAGMA query_only=ON')
+            yield db
+
+    @staticmethod
+    def _has_jobs_table(db):
+        row = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone()
+        return row is not None
 
     def reserve(self, dedup_key, job):
         """Atomically claim the only right to send this job's POST."""
@@ -105,10 +121,11 @@ class GenerationLedger:
 
     def get(self, job_id):
         if self.path.is_file():
-            with self._open() as db:
-                row = db.execute('SELECT record FROM jobs WHERE id = ?', (job_id,)).fetchone()
-                if row:
-                    return json.loads(row[0])
+            with self._open_readonly() as db:
+                if self._has_jobs_table(db):
+                    row = db.execute('SELECT record FROM jobs WHERE id = ?', (job_id,)).fetchone()
+                    if row:
+                        return json.loads(row[0])
         raise ValueError('Unknown local generation job ID.')
 
     def update(self, job_id, **changes):
@@ -125,7 +142,9 @@ class GenerationLedger:
     def jobs(self, project_id=None):
         if not self.path.is_file():
             return []
-        with self._open() as db:
+        with self._open_readonly() as db:
+            if not self._has_jobs_table(db):
+                return []
             if project_id is None:
                 rows = db.execute('SELECT record FROM jobs ORDER BY rowid DESC')
             else:

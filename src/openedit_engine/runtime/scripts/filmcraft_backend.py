@@ -770,9 +770,9 @@ def _write_delivery_docs(out, plan, records):
     core.write_json(out / '素材来源.json', {'schema_version': 1, 'materials': records})
     (out / '素材来源.md').write_text(core.source_delivery(records), encoding='utf-8')
     lines = [
-        f'# {plan["name"]} 剪辑交付',
+        f'# {plan["name"]} 剪辑构建与审看说明（待终验）',
         '',
-        '本工程由纯开源引擎（FilmCraft + EffectCraft + FFmpeg）构建。',
+        '本工程由纯开源引擎（FilmCraft + EffectCraft + FFmpeg）构建。当前仅作技术构建与审看版，**尚未通过连续视听复核与正式终验（`delivery_ready: false`）**；正式交付须完成六视角审片后通过 `openedit editorial-ops finalize` 出具终验回执。',
         '',
         '- 工程文件：`' + plan['name'] + '.fcproj`（明文 JSON，可用 FilmCraft GUI 打开微调）',
         '- 剪辑计划：`edit-plan.json`',

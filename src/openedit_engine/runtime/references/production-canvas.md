@@ -58,6 +58,52 @@ openedit canvas upsert --project river --id E01-S02 --kind video --file rope.mp4
 
 中断后先查 `canvas progress`，有远端任务号或已保存下载结果时用 `openedit canvas resume --project river --job-id JOB_ID`，只继续原任务。遇到 `submission_unknown` 先核对供应商后台，禁止直接重发。不要分享凭据、签名链接或生成账本。
 
+## 资产变更反查与替换门禁
+
+收到换景、换造型或换核心产品/道具修改时，先带用户原话跑 `openedit prompt-craft route --brief "<用户原话>" [--stage edit] [--project-dir <项目目录>]` 查看 `asset_change`（核心视觉资产变更回退第 1 阶段，推翻故事回退第 0 阶段）；改图前先只读反查全片所有共用该资产的镜头（含非相邻及跨集镜头），再登记新版实图并交用户确认与重算预算：
+
+```sh
+openedit canvas progress --project river --impact-asset E02
+openedit canvas upsert --project river --id E02-v2 --kind image --file E02_v2.png --replaces E02 --approved
+openedit canvas update-node --project river --id E01-S02 --approved true --confirm-assets
+```
+
+- `--impact-asset <资产ID>` 可重复传入，按显式 `shot.asset_nodes`、结构化字段与画布边反查受影响镜头、已锁定镜头、跨集镜头与同场景候选，绝不波及无关场景。
+- 同一视觉资产采用新版本、撤销采用、本地文件被改，或新视觉资产经 `--replaces <旧ID>` 采用后，所有受影响已采用视频在 `canvas progress` 中持续记为 `pending: review_assets` 并移出 `ready`，正常 `export-plan` / `produce` 会拒绝放行过期素材（`--draft` 可跳过）。已锁定镜头保持锁定，绝不自动解锁。
+- 修复过期镜头仅两条路径：① 按新版已采用资产重拍并采用新 take（须同步更新 `shot.asset_nodes`）；② 经实看确认保留旧版后，在上游依赖全部可用时显式运行 `update-node --approved true --confirm-assets` 重新确认。切换回旧 take 不会洗掉过期状态。
+- 生片发前门禁在上传与扣费前自动拦截：禁止传入已过期/被取代资产、禁止新旧混传或借旧路径/拷贝图绕过、禁止仅写进提示词或 `connect_from` 而不实际传入已采用 `--ref-node` / `--ref-image`；`--force` 不可绕过资产门禁。每次提交的参考快照按独立 `job_id` 存入本地生成台账，`canvas resume` 恢复时沿用原任务快照；遇到 `submission_unknown` 仍先核对渠道账单，严禁直接重发。
+
+## 制片预检、结构性重拍与任务恢复
+
+分镜 JSON 支持下列结构化预检字段（`prompt-craft route/lint/compile`、`paper_edit` 与 `canvas import-shots` 共享离线校验，`canvas generate` 发前门禁自动生效；独立网页渠道无法由本地代码直接拦停，须先运行同一预检再下单）：
+
+```json
+{
+  "production_scope": "new_film",
+  "target_duration_sec": 60,
+  "reserved_sec": 4,
+  "active_shot_allowlist": ["E01-S01", "E01-S02"],
+  "libtv_reviews": {
+    "project_id": "proj-demo",
+    "director_run_id": "run-dir-1",
+    "lighting_run_id": "run-lit-1",
+    "director_receipt": "_work/director_r1.json",
+    "lighting_receipt": "_work/lighting_r1.json",
+    "adoption": "采纳导演四拍因果与光影三层光锁，拒绝全屏硬切"
+  }
+}
+```
+
+- **容量与双评审门禁**：单镜可填实测试读时长 `speech_duration_sec` 覆盖估算；新片/重大重拍（`production_scope: new_film|major_reshoot` 或多镜带交付目标/导演意图）须提供两轮独立纯文字回执（`autoGenerate: false`、`status: completed`、`isTerminal: true`、不同 `runId` 与 `skill.templateUuid`、仅限分镜本地目录相对路径或脱敏内联对象），或写明 `status: "unavailable"|"user_skipped"` 与具体 `reason`。剧本/镜头实质改写会使旧回执指纹自动失效，`--force` 不可绕过资产、双评审或明确容量冲突；非有效清单内的废弃历史镜会被排除在生成、统计与导出之外。
+- **结构性穿帮定向重拍（`--review-action`）**：普通 `--comment` 不会取消采用；发现错人错物、肢体/口型/因果硬伤或群演僵直时显式执行 `reshoot`，自动撤销该 take 采用资格并拦截重新采用或 `--confirm-assets` 绕过（保护其他已采用 take 与锁镜历史）；仅轻微可剪修瑕疵用 `post_fix`：
+
+```sh
+openedit canvas update-node --project river --id E01-S02 --review-action reshoot --time-sec 4.2 --comment "群演突然静止且道具换手穿帮，须回源重拍"
+openedit canvas update-node --project river --id E01-S01 --review-action post_fix --time-sec 0.1 --comment "首帧边缘 2 帧残影，后期裁切首部即可"
+```
+
+- **计费安全恢复（`canvas progress` → `job_recovery`）**：`submitted`/`downloading` 且带 `task_id` 优先 `canvas resume`；`submitting`/`submission_unknown` 标为 `verify_billing_hold`（先核账守预算，严禁重发）；确认提交前失败可核对已授权登录网页渠道报价后推进；同类连续失败 `>=2` 次触发 `escalate_to_lead`，停止自动重试并由主执行人接管。
+
 ## 审片、交接与还原
 
 Agent 负责比较候选版本和临时选用。修改前读取历史批注与对话意见，注意区分批注所属的版本。按用户意见局部重拍并重新导出，保留已锁定镜头，内部选用与用户验收分开记录。最终交付使用本地采用文件。
@@ -77,7 +123,7 @@ Agent 用 `canvas upsert --project river --id narrator --kind asset --file narra
 
 ## 剪辑与交付
 
-`canvas export-plan` 生成采用版硬切时间线，声桥和剪辑动机写入备注，具体混音和特效按[剪辑指南](../guides/editing.md)制作。`canvas produce --draft` 可跳过待审镜头，正式交付要求本集镜头全部采用并可读取。命令行指定新目录。
+`canvas export-plan` 透传分镜的 `clips[].editorial`（`shot_id`、`scene_id`、`entry_bridge`、`audio_bridge`、`cut_motivation`、`bridge_track`、`required_speech`、`voice_source`）、顶层 `art_direction` 与原生 `clips[].transition`；具体精剪、独立声桥与视觉版式按[剪辑指南](../guides/editing.md)与[计划格式](plan-format.md)执行。`canvas produce --draft` 输出 `draft.mp4` 并可跳过待审镜头；非草稿 `canvas produce` 默认输出待审版 **`review.mp4`**（`delivery_ready: false`、`release_stage: "review_only"` 或 `"blocked"`），且在计划含原生转场或 `shader_fx` 时自动从 `--incremental` 退回常规全分辨率构建。正式交付须经人工连续视听与 `openedit editorial-ops finalize` 独立验收。
 
 ```sh
 openedit canvas export-plan --project river --episode 01 --out edit-plan.json
@@ -85,6 +131,6 @@ openedit canvas produce --project river --episode 01 --out cut-v1 --incremental
 openedit canvas produce --project river --episode 01 --out cut-v2 --previous cut-v1
 ```
 
-增量模式限画布生成的全分辨率硬切工程。保留 ProRes 分段会增加磁盘占用。素材哈希、画幅、入点、帧区间或工具变化会使对应分段失效。每次重新编译可编辑工程、混音、编码和解码质检。若手工改过工程，继续在原工程剪辑，避免用画布重建覆盖手工改动。
+增量模式限画布生成的全分辨率硬切工程（含原生转场或 `shader_fx` 时自动退回常规全分辨率构建并在 `delivery.json` 记录 `incremental_fallback_reason`）。保留 ProRes 分段会增加磁盘占用。素材哈希、画幅、入点、帧区间或工具变化会使对应分段失效。每次重新编译可编辑工程、混音、编码和解码质检。若手工改过工程，继续在原工程剪辑，避免用画布重建覆盖手工改动。
 
-查看 `delivery.json` 中的 `segments`、`omitted`、`issues`、`review_actions`。按镜号和 `source_sec` 回看素材，全片响度问题按整片处理。交付要带工程、素材及审片报告。自动检查通过后仍需人工连续视听。
+查看 `delivery.json` 中的 `segments`、`omitted`、`issues`、`review_actions` 与 `creative_review`。按镜号和 `source_sec` 回看素材，全片响度问题按整片处理。交付要带工程、素材及审片报告；自动检查通过后仅代表待审版技术就绪，须经六视角审查、人工连续视听与用户终审确认后执行 `openedit editorial-ops finalize` 方可产出正式交付回执。

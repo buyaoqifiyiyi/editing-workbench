@@ -88,6 +88,7 @@ _SCRIPTS = {
     'gflow': ('gflow.py', 'Optional Google Flow (gflow-cli) AI B-roll generation, frame-bridge extraction, CFR normalization, and provenance recording.'),
     'prompt-craft': ('prompt_craft.py', 'Compile cinematic camera movements & shot specs into model-native AI video/image prompts and lint prompt/storyboard hygiene.'),
     'whitebox': ('whitebox.py', 'Live-action to 3D white-model / red-white mannequin pipeline (analyze, mannequin-prompt, assemble) and scene.json whitebox previs workbench (photo-grid, scaffold, probe, prompt, render).'),
+    'modeling': ('modeling.py', '3D character modeling workflow, local GLB/VRM structural inspect, hair curve diagnostics, pure-quad cage lofting, offline rig/weight recompute, and delivery receipt verification.'),
     'colab-sr': ('colab_sr.py', 'Optional Google Colab GPU (google-colab-cli) cloud super-resolution (Real-ESRGAN / SeedVR2) with clip-first upload guard, audio remux, auto VM teardown, and provenance recording.'),
     'colab-3d': ('colab_3d.py', 'Optional Google Colab GPU (google-colab-cli) image-to-3D (Hunyuan3D-2mini), Blender 5.2 LTS Studio HDRI/.blend cloud rendering, and EL4CTEO/blender-skills remote execution with auto VM teardown and provenance recording.'),
     'manim': ('manim_render.py', 'Optional Manim Community (MIT) math/science/algorithm animation renderer -> locked ProRes 4444 RGBA .mov or CFR MP4.'),
@@ -97,7 +98,7 @@ _SCRIPTS = {
     'style-profile': ('style_profiles.py', 'Inspect executable genre style profiles (13 presets including theatrical_anime) or scaffold a starter edit plan with style_profile and action_card.'),
     'bootstrap': ('bootstrap_tools.py', 'Tiered installer and readiness checker for external open-source tools and offline AI model weights.'),
     'cloud': ('cloud_runtime.py', 'Inspect 3-layer zero-compute Colab+Drive cloud readiness, manage cloud-manifest.json, stop active Colab sessions, and run rclone-backed high-VRAM cloud tasks.'),
-    'extensions': ('extensions.py', 'Inspect, install, or uninstall the Antigravity Video Workbench core plugin, on-demand sub-plugins (gflow/colab/libtv/hyperframes/motion), and optional offline AI packs.'),
+    'extensions': ('extensions.py', 'Inspect, install, or uninstall the Antigravity Video Workbench core plugin, on-demand sub-plugins (gflow/colab/libtv/hyperframes/motion/modeling), and optional offline AI packs.'),
     'retouch-bridge': ('retouch_bridge.py', 'Exchange frames, layered .pcraft compositions, RGBA overlays, and .cube LUTs with Retouch Workbench (PS).'),
     'media-api': ('media_providers.py', 'Lightweight pluggable BYOK media API CLI (Wuwu / Orbis / UpUp UP8 / OpenAI-compatible): manage providers, sync catalogs, estimate cost, test auth, and generate media with optional auto-CFR normalization.'),
     'canvas': ('canvas_store.py', 'Lightweight multi-project visual canvas store: manage isolated projects, upsert assets/prompts/shots, generate directly via BYOK media APIs onto canvas, and export starter edit-plan.json.'),
@@ -1200,6 +1201,34 @@ OPERATION_SCHEMAS = {
             },
         },
     },
+    'modeling': {
+        'params': {},
+        'subcommands': {
+            'workflow': {
+                'out': _str_param('--out', description='Optional new external directory to scaffold starter checklist and sample_rings.json'),
+            },
+            'inspect': {
+                'input': _str_param('--input', required=True, description='Local .glb or .vrm file path'),
+            },
+            'groom': {
+                'input': _str_param('--input', required=True, description='Partitioned hair curve .npz path'),
+                'baseline': _str_param('--baseline', description='Optional baseline hair curve .npz for root/tip/length diff'),
+            },
+            'loft': {
+                'input': _str_param('--input', required=True, description='Cross-section rings JSON ({name, rings_mm})'),
+                'out': _str_param('--out', required=True, description='New external output directory for cage.obj and cage_meshes.npz'),
+            },
+            'rig-check': {
+                'work': _str_param('--work', required=True, description='Rig work directory containing rig_spec.json, cage_meshes.npz, cage_weights.npz, and optional weights_packed.npz'),
+            },
+            'verify': {
+                'work': _str_param('--work', required=True, description='Rig work directory containing receipts'),
+                'blend': _str_param('--blend', required=True, description='Delivery .blend path'),
+                'source': _str_param('--source', description='Optional source .blend path'),
+                'video': _str_param('--video', description='Optional delivery .mp4 path for strict decode & receipt cross-check'),
+            },
+        },
+    },
     'whitebox': {
         'params': {},
         'subcommands': {
@@ -1687,6 +1716,12 @@ OPERATION_SCHEMAS = {
                 'feedback': _str_param('--feedback', required=True, description='Local JSON path or inline JSON object recording verified Agent inspection or explicit user feedback'),
                 'export': _str_param('--export', description='Optional exported media path to verify SHA-256 against audit-report.json before recording'),
             },
+            'finalize': {
+                'audit': _str_param('--audit', required=True, description='Path to an existing audit-report.json with build_verification and creative_review'),
+                'export': _str_param('--export', required=True, description='Exported full-resolution media path whose SHA-256 matches audit-report.json'),
+                'review': _str_param('--review', required=True, description='Local JSON path or inline JSON object containing 6-role review, visual sample & major cut checks, continuous audiovisual review, and user final acceptance'),
+                'out': _str_param('--out', required=True, description='New output path for openedit.delivery_receipt.v1 JSON (refuses overwrite; written only on pass)'),
+            },
             'list-fc-recipes': {
                 'family': _str_param('--family', choices=('narrative', 'emotion', 'transition', 'rhythm', 'audiovisual', 'information'), description='Optional editorial family filter (6 families x 6 = 36 FC recipes)'),
             },
@@ -1921,6 +1956,7 @@ OPERATION_SCHEMAS = {
                 'cfr': _bool_param('--cfr'),
                 'approved': _bool_param('--approved'),
                 'cost': _str_param('--cost'),
+                'replaces': _list_param('--replaces', repeat=True, description='Explicit old visual asset node ID(s) replaced by this visual asset node'),
                 'engine_dir': _str_param('--engine-dir'),
             },
             'update-node': {
@@ -1928,6 +1964,8 @@ OPERATION_SCHEMAS = {
                 'id': _str_param('--id', required=True),
                 'approved': _str_param('--approved', choices=('true', 'false')),
                 'locked': _str_param('--locked', choices=('true', 'false')),
+                'confirm_assets': _bool_param('--confirm-assets', 'Explicitly re-confirm keeping a video take after upstream visual assets changed'),
+                'review_action': _str_param('--review-action', choices=('reshoot', 'post_fix'), description='Explicit review disposition for target take: reshoot (revokes approval) or post_fix'),
                 'comment': _str_param('--comment'),
                 'time_sec': _num_param('--time-sec', 'number'),
                 'expected_revision': _num_param('--expected-revision', 'integer'),
@@ -2022,6 +2060,7 @@ OPERATION_SCHEMAS = {
                 'project': _str_param('--project', required=True),
                 'episode': _str_param('--episode'),
                 'since': _num_param('--since', 'integer'),
+                'impact_asset': _list_param('--impact-asset', repeat=True, description='Read-only impact query: list all shots affected by changing this visual asset ID'),
                 'engine_dir': _str_param('--engine-dir'),
             },
             'history': {
@@ -2440,6 +2479,8 @@ _KNOWLEDGE_SYNONYMS = (
       'corpus-build', 'corpus-search', 'corpus-status', 'compare', '相似案例', '导演转译', '资产适用性', '知识完整性')),
     (('白模', '白膜', '红白模', '素体', '球关节', '白盒', '预演', '照片反解', '渲染前体检', 'whitebox', 'mannequin', 'video-to-mannequin', 'scene.json', 'photo-grid'),
      ('whitebox', '白模', '红白模', '白盒', '预演', '照片反解', 'probe', 'scene.json', 'mannequin', 'whitebox-mannequin')),
+    (('角色建模', '人物建模', '布线绑骨', '四边面变形笼', '传权笼', 'anyhair', '原生发丝梳理', '发束梳理', 'vrm1人形骨', '3d角色绑定', 'character-modeling', 'modeling-workbench', 'rig-check'),
+     ('character-modeling', '角色建模', '布线绑骨', '四边面变形笼', 'anyhair', '发丝梳理', 'vrm1', 'rig-check', 'modeling', 'modeling-workbench')),
     (('aigc工作流', '动势优先', 'motion_first', '美妆', '化妆品', '护肤', '香氛', '死板', '不用关键帧', 'r2v', 't2v', 'i2v', 'v2v', 'ingredients', '多图参考', '全能参考', '动作迁移', '产品替换', '重打光'),
      ('aigc', '动势优先', 'motion_first', '美妆', '化妆品', 'r2v', 't2v', 'i2v', 'v2v', 'ingredients', '多图参考', '产品替换', 'aigc-production-workflows', 'product-promo')),
     (('vidu', 'luma', 'ray 3', 'pixverse', 'omnihuman', 'aleph', 'vace', 'ltx-2', 'hunyuanvideo', 'qwen image', 'qwen-image', 'flux.2', 'kling 3.0', 'kling 4.0', 'wan 2.6', 'wan 2.7', 'wan 3.0', 'seedance 2.5', 'sora停服', '漫剧', 'ugc带货'),
@@ -2655,6 +2696,7 @@ _CAPABILITY_TOPIC_ANCHORS = (
     ('colab-sr', ('colab', 'colab-sr', '超分', '画质增强', '清晰度', 'realesrgan', 'seedvr2', '模糊素材', '视频超分')),
     ('colab-3d', ('colab-3d', 'colab_3d', 'hunyuan3d', '图生3d', 'blender', 'hdri', '3d渲染', '3d拆解', 'poly haven', 'glb')),
     ('blender-3d', ('blender-3d', 'blender-skills', '本机blender', '本机3d', 'render-glb', '3d透明叠层', 'blender渲染', 'blender脚本')),
+    ('character-modeling', ('角色建模', '人物建模', '布线绑骨', '四边面变形笼', '传权笼', 'anyhair', '原生发丝梳理', '发束梳理', 'vrm1人形骨', '3d角色绑定', 'character-modeling', 'modeling-workbench', 'rig-check')),
     ('manim-animation', ('manim', '数学动画', '公式推导', '算法动画', '几何科普', '3b1b', 'manim-animation')),
     ('project-audit', ('audit', '质检', '联系表', 'source_overlaps', '去重审计', 'viral_pacing', '节奏方差', '黑场开场')),
     ('media-api', ('media-api', 'wuwu', 'orbis', 'up8', 'upup', 'upwow', 'openai-video', 'media_providers', 'byok', 'canvas', '制片画布', '多项目画布', 'extract-frame', 'extract-voice', '音色自回灌', '截帧补镜')),

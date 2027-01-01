@@ -1875,6 +1875,51 @@ def resume_generation(job_id, *, engine_dir=None) -> dict:
     return _resume_generation(ledger, job, provider, notify=lambda *_: None)
 
 
+def _sanitize_canvas_refs(canvas_refs: dict | None) -> dict | None:
+    """Keep only safe local visual node IDs and non-secret snapshot fields for ledger persistence."""
+    if not isinstance(canvas_refs, dict):
+        return None
+    raw_nodes = canvas_refs.get('used_ref_nodes')
+    nodes = list(dict.fromkeys(str(x).strip() for x in (raw_nodes or []) if str(x).strip()))
+    raw_snaps = canvas_refs.get('used_ref_snapshots')
+    snaps: dict = {}
+    if isinstance(raw_snaps, dict):
+        allowed_keys = {
+            'exists', 'kind', 'approved_take', 'sha256', 'local_path', 'disk_ok',
+            'approved_replaced_by', 'effective_replacements', 'replacement_snapshots',
+        }
+        for k, v in raw_snaps.items():
+            ks = str(k or '').strip()
+            if ks and isinstance(v, dict):
+                snaps[ks] = {sk: sv for sk, sv in v.items() if sk in allowed_keys}
+    if not nodes and not snaps:
+        return None
+    return {'used_ref_nodes': nodes, 'used_ref_snapshots': snaps}
+
+
+def _job_canvas_refs(
+    job_id: str | None,
+    *,
+    project_id: str | None = None,
+    node_id: str | None = None,
+    engine_dir=None,
+    default: dict | None = None,
+) -> dict | None:
+    """Read per-job canvas visual reference snapshots saved at submission time without mutating public job listings."""
+    if not job_id:
+        return default
+    try:
+        job = GenerationLedger(_engine_dir(engine_dir)).get(job_id)
+    except ValueError:
+        return default
+    if project_id is not None and job.get('project_id') != project_id:
+        return None
+    if node_id is not None and job.get('node_id') != node_id:
+        return None
+    refs = job.get('canvas_refs')
+    return dict(refs) if isinstance(refs, dict) else None
+
+
 def execute_generation(
     provider: dict,
     offering: dict,
@@ -1902,6 +1947,7 @@ def execute_generation(
     stage=None,
     genre: str | None = None,
     medium: str | None = None,
+    canvas_refs: dict | None = None,
 ) -> dict:
     """Submit one paid job or continue the previously claimed job.
 
@@ -1988,14 +2034,18 @@ def execute_generation(
     out_path.mkdir(parents=True, exist_ok=True)
     notify('submitting', 5, f'POST {endpoint}')
     ledger = GenerationLedger(_engine_dir(engine_dir))
-    job, claimed = ledger.reserve(dedup_key, {
+    safe_canvas_refs = _sanitize_canvas_refs(canvas_refs)
+    job_record = {
         'id': job_id, 'project_id': project_id, 'node_id': node_id, 'provider_id': provider_id,
         'kind': kind, 'out_dir': str(out_path), 'base_url_digest': base_url_digest,
         'route': route, 'offering_key': route['offering_key'], 'protocol': protocol, 'endpoint': endpoint,
         'fingerprint': fingerprint, 'idempotency_key': key,
         'cost': preflight['cost_estimate'], 'budget': preflight['budget'],
         'project_budget': limits,
-    })
+    }
+    if safe_canvas_refs is not None:
+        job_record['canvas_refs'] = safe_canvas_refs
+    job, claimed = ledger.reserve(dedup_key, job_record)
     if job['fingerprint'] != fingerprint:
         raise ValueError(f"Idempotency key is already bound to a different request. Local job ID: {job['id']}")
     key = job['idempotency_key']

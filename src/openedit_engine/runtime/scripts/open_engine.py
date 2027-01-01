@@ -535,6 +535,24 @@ def _safe_plan_decisions(plan, probes, plan_path):
         return []
 
 
+def _safe_creative_review(plan, probes, plan_path, *, build_dir=None, build_previews=None, is_draft=False, export_scale=None):
+    try:
+        import creative_review
+        return creative_review.build_creative_review(
+            plan, probes, plan_path=plan_path, build_dir=build_dir, build_previews=build_previews,
+            profile_name=plan.get('style_profile'), is_draft=is_draft, export_scale=export_scale,
+        )
+    except Exception as exc:
+        return {
+            'schema': 'openedit.creative_review.v1',
+            'status': 'degraded',
+            'delivery_ready': False,
+            'release_stage': 'blocked',
+            'error': type(exc).__name__,
+            'hard_blockers': [f'creative_review 降级失败：{type(exc).__name__}'],
+        }
+
+
 def build(
     plan_path,
     out_dir,
@@ -566,6 +584,15 @@ def build(
     )
     report['plan_sha256'] = plan_sha256
     report['edit_decisions'] = plan_decisions
+    exp_scale = (report.get('export') or {}).get('scale') if isinstance(report.get('export'), dict) else export_scale
+    cr = _safe_creative_review(
+        plan, probes, plan_path, build_dir=Path(out_dir).resolve(), build_previews=report.get('previews'),
+        is_draft=bool(draft), export_scale=exp_scale,
+    )
+    if cr is not None:
+        report['creative_review'] = cr
+        report['delivery_ready'] = False
+        report['release_stage'] = cr['release_stage']
     if warnings:
         report['warnings'] = warnings
     core.write_json(Path(out_dir).resolve() / 'build-report.json', report)
@@ -740,11 +767,15 @@ def main(argv=None):
             )
         elif args.action == 'validate':
             plan, probes, warnings = core.validate_plan(args.plan)
+            cr = _safe_creative_review(plan, probes, args.plan)
             result = {'status': 'valid', 'name': plan['name'], 'canvas': plan['canvas'],
                       'clips': len(plan['clips']), 'audio': len(plan['audio']),
                       'captions': len(plan['captions']), 'overlays': len(plan['overlays']),
                       'probes': probes, 'warnings': warnings,
-                      'edit_decisions': _safe_plan_decisions(plan, probes, args.plan)}
+                      'edit_decisions': _safe_plan_decisions(plan, probes, args.plan),
+                      'delivery_ready': False,
+                      'release_stage': cr['release_stage'] if cr else 'review_only',
+                      **({'creative_review': cr} if cr else {})}
         elif args.action == 'build':
             result = build(args.plan, args.out, export_path=args.export_path, preview_times=args.preview_times,
                            hardware_encoding=args.hardware_encoding, export_scale=args.export_scale, draft=args.draft,

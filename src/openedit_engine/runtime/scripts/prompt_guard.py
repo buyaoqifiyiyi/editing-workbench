@@ -939,17 +939,23 @@ def _is_valid_pos_num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool) and float(v) > 0
 
 
-def audit_triad_storyboard(shots, *, genre=None, workflow_mode=None, viral_gate=False, board_meta=None):
+def audit_triad_storyboard(shots, *, genre=None, workflow_mode=None, viral_gate=False, board_meta=None, base_dir=None):
     """Run pre-shoot Screenwriter + Director + Editor (paper-edit) triad audit on storyboard shots."""
-    shot_list = [s for s in (shots or []) if isinstance(s, dict)]
+    import production_preflight
+    raw_shot_list = [s for s in (shots or []) if isinstance(s, dict)]
+    shot_list, _ = production_preflight.active_rows(raw_shot_list, board_meta)
+    preflight_res = production_preflight.check(raw_shot_list, board_meta, base_dir=base_dir)
     if not shot_list:
         empty_sec = {'status': 'passed', 'warnings': []}
+        pf_pub = production_preflight.public_summary(preflight_res)
+        pf_warns = list(pf_pub['warnings'])
         return {
-            'status': 'passed',
-            'warnings': [],
+            'status': 'attention' if pf_warns else 'passed',
+            'warnings': pf_warns,
             'screenwriter': empty_sec,
             'director': empty_sec,
             'editor_paper_edit': empty_sec,
+            'production_preflight': pf_pub,
             'metrics': {
                 'total_shots': 0,
                 'total_planned_sec': 0.0,
@@ -991,16 +997,8 @@ def audit_triad_storyboard(shots, *, genre=None, workflow_mode=None, viral_gate=
         if isinstance(ev, (int, float)) and not isinstance(ev, bool):
             emotion_vals.append(float(ev))
 
-        dur = float(s['duration']) if _is_valid_pos_num(s.get('duration')) else 0.0
-        if dlg and 0.0 < dur <= 30.0:
-            cjk = len(re.findall(r'[\u4e00-\u9fff]', dlg))
-            en_words = len(re.findall(r'[A-Za-z]+', dlg))
-            est_sec = cjk / 4.2 + en_words / 2.6
-            if est_sec > dur * 1.15 and est_sec >= 2.0:
-                sw_warnings.append(
-                    f'[Screenwriter] Dialogue-budget overflow warning ({sid}): estimated speech {est_sec:.1f}s '
-                    f'exceeds shot duration {dur:g}s (>115%); trim lines or extend duration.'
-                )
+    sw_warnings.extend(preflight_res['speech_budget']['warnings'])
+    sw_warnings = list(dict.fromkeys(sw_warnings))
 
     state_change_ratio = round(change_count / len(shot_list), 3)
     if len(shot_list) >= 4 and state_change_ratio < 0.50:
@@ -1235,13 +1233,16 @@ def audit_triad_storyboard(shots, *, genre=None, workflow_mode=None, viral_gate=
             'of betting everything on monolithic long takes.'
         )
 
-    all_warnings = sw_warnings + dir_warnings + ed_warnings
+    dir_warnings.extend(preflight_res['director_warnings'])
+    dir_warnings = list(dict.fromkeys(dir_warnings))
+    all_warnings = list(dict.fromkeys(sw_warnings + dir_warnings + ed_warnings + preflight_res['warnings']))
     return {
         'status': 'attention' if all_warnings else 'passed',
         'warnings': all_warnings,
         'screenwriter': {'status': 'attention' if sw_warnings else 'passed', 'warnings': sw_warnings},
         'director': {'status': 'attention' if dir_warnings else 'passed', 'warnings': dir_warnings},
         'editor_paper_edit': {'status': 'attention' if ed_warnings else 'passed', 'warnings': ed_warnings},
+        'production_preflight': production_preflight.public_summary(preflight_res),
         'metrics': {
             'total_shots': len(shot_list),
             'total_planned_sec': total_planned_sec,
@@ -2089,7 +2090,10 @@ def lint_generation_blockers(
     opt_summary = None
     if str(prompt or '').strip():
         import knowledge_router
+        import production_preflight
         import prompt_optimizer
+        if is_video:
+            all_warns = list(all_warns) + production_preflight.lint_video_prompt_advisories(prompt)
         kr = knowledge_router.route_knowledge(
             genre=genre,
             medium=medium,

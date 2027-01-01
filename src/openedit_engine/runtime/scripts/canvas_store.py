@@ -514,10 +514,15 @@ def upsert_node(
     cost: str | None = None,
     job_id: str | None = None,
     error: str | None = None,
+    replaces: list[str] | None = None,
+    used_ref_nodes: list[str] | None = None,
+    used_ref_snapshots: dict[str, Any] | None = None,
     expected_revision: int | None = None,
     project_title: str | None = None,
     engine_dir=None,
 ) -> dict[str, Any]:
+    import asset_change
+
     pid = _validate_project_id(project_id)
     nid = _validate_node_id(node_id)
     if kind not in _VALID_KINDS:
@@ -534,6 +539,11 @@ def upsert_node(
     record = index['projects'][pid]
     doc = _read_raw_canvas(record)
     _check_revision(doc, expected_revision)
+    validated_replaces = asset_change.validate_replaces(
+        doc, nid, kind, file_path, replaces, validate_id_fn=_validate_node_id,
+    )
+    if kind in ('image', 'asset') and (approved is not None or validated_replaces):
+        asset_change.backfill_legacy_asset_snapshots(doc)
     nodes: list[dict[str, Any]] = list(doc.get('nodes') or [])
     edges: list[dict[str, Any]] = list(doc.get('edges') or [])
 
@@ -603,6 +613,10 @@ def upsert_node(
             'job_id': job_id,
             'created_at': now,
         }
+        if used_ref_nodes is not None:
+            take_data['used_ref_nodes'] = list(dict.fromkeys(str(x).strip() for x in used_ref_nodes if str(x).strip()))
+        if used_ref_snapshots is not None:
+            take_data['used_ref_snapshots'] = dict(used_ref_snapshots)
         if existing_idx is not None:
             merged = {**takes[existing_idx]}
             for k, v in take_data.items():
@@ -615,8 +629,9 @@ def upsert_node(
             node['active_take'] = len(takes) - 1
         node['takes'] = takes
 
-    if approved is not None:
-        _approve(node, approved)
+    if validated_replaces:
+        existing_rep = list(node.get('replaces') or [])
+        node['replaces'] = list(dict.fromkeys(existing_rep + validated_replaces))
 
     if connect_from:
         existing_keys = {(e.get('source'), e.get('target')) for e in edges}
@@ -635,14 +650,222 @@ def upsert_node(
 
     doc['nodes'] = nodes
     doc['edges'] = edges
+
+    if approved is not None:
+        _approve(node, approved, doc=doc)
+
     _save_canvas(record, doc, index, engine_dir)
     return {'project': _summarize_project(record, doc), 'revision': doc['revision'],
             'node': _annotate_canvas(doc)['nodes'][nodes.index(node)]}
 
 
-def _approve(node, approved):
+def _take_rejected_reshoot_reason(node: dict[str, Any], take: dict[str, Any], *, check_disk: bool = True) -> str | None:
+    """Return reshoot rejection reason if this take or its underlying media file was explicitly rejected for reshoot."""
+    disp = take.get('review_disposition')
+    if isinstance(disp, dict) and disp.get('action') == 'reshoot':
+        return str(disp.get('reason') or '已判定结构性穿帮需回源重拍')
+    rejected = node.get('rejected_reshoot_files')
+    if not isinstance(rejected, list) or not rejected:
+        return None
+    lp = str(take.get('local_path') or '').strip()
+    norm_lp = str(Path(lp).expanduser().resolve()).casefold() if lp else ''
+    take_sha = str(take.get('sha256') or '').strip().lower()
+    if not take_sha and check_disk and lp and Path(lp).is_file():
+        import file_hash
+        take_sha = file_hash.sha256(lp).lower()
+    for entry in rejected:
+        if not isinstance(entry, dict):
+            continue
+        r_sha = str(entry.get('file_sha256') or '').strip().lower()
+        r_path = str(entry.get('file_path_norm') or '').strip().casefold()
+        if (r_sha and take_sha and r_sha == take_sha) or (r_path and norm_lp and r_path == norm_lp):
+            return str(entry.get('reason') or '该素材文件已被判定结构性穿帮需回源重拍')
+    return None
+
+
+def _episode_allowlist(doc: dict[str, Any], episode: str) -> set[str] | None:
+    pf_map = doc.get('production_preflights')
+    if not isinstance(pf_map, dict):
+        return None
+    rec = pf_map.get(episode)
+    if not isinstance(rec, dict):
+        return None
+    bmeta = rec.get('board_meta') if isinstance(rec.get('board_meta'), dict) else {}
+    allow = bmeta.get('active_shot_allowlist')
+    if isinstance(allow, list) and allow and all(isinstance(x, str) and x.strip() for x in allow):
+        return {x.strip() for x in allow}
+    return None
+
+
+def _episode_shot_rows(doc: dict[str, Any], episode: str) -> list[dict[str, Any]]:
+    rows = []
+    for n in (doc.get('nodes') or []):
+        if n.get('kind') != 'video':
+            continue
+        shot = n.get('shot')
+        if not isinstance(shot, dict) or not shot:
+            continue
+        if (shot.get('episode') or '') != episode:
+            continue
+        row = {**shot, 'id': n['id']}
+        if not row.get('prompt') and n.get('prompt'):
+            row['prompt'] = n['prompt']
+        rows.append(row)
+    rows.sort(key=lambda s: (s.get('order', math.inf), str(s.get('id') or '')))
+    return rows
+
+
+def _evaluate_canvas_episode_preflight(doc: dict[str, Any], episode: str) -> dict[str, Any] | None:
+    """Re-evaluate production preflight live for a canvas episode using stored board metadata & shots."""
+    import production_preflight
+
+    ep = episode or ''
+    pf_map = doc.get('production_preflights') if isinstance(doc.get('production_preflights'), dict) else {}
+    prev_rec = pf_map.get(ep) if isinstance(pf_map.get(ep), dict) else None
+    ep_rows = _episode_shot_rows(doc, ep)
+    if not ep_rows and not prev_rec:
+        return None
+    stored_meta = dict((prev_rec or {}).get('board_meta') or {})
+    # Never bleed project-wide director_intent into another episode that has its own preflight record.
+    if (
+        prev_rec is None
+        and not pf_map
+        and 'director_intent' not in stored_meta
+        and isinstance(doc.get('director_intent'), str)
+        and doc['director_intent'].strip()
+    ):
+        stored_meta['director_intent'] = doc['director_intent']
+    # Never re-read relative paths from a deleted import directory; inline portable receipts verify directly.
+    res = production_preflight.check(ep_rows, stored_meta, base_dir=None, previous_record=prev_rec)
+    return production_preflight.public_summary(res)
+
+
+def _sanitize_job_error(raw: Any) -> str:
+    text = str(raw or '').splitlines()[0].strip() if raw else ''
+    if not text:
+        return ''
+    text = re.sub(r'https?://\S+', '[url]', text)
+    text = re.sub(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', '[email]', text)
+    text = re.sub(r'(?i)(?:bearer|token|api[_-]?key|secret|authorization|cookie|password)\s*[:=]?\s*\S+', '[redacted]', text)
+    text = re.sub(r'\b\d{7,}\b', '[number]', text)
+    return text[:120]
+
+
+def _build_job_recovery_guidance(project_id: str, jobs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Produce sanitized, billing-safe recovery actions for non-completed generation jobs."""
+    actions: list[dict[str, Any]] = []
+    # generation_ledger.jobs is newest-first; count only the latest consecutive failed streak per (provider, node).
+    fail_streak: dict[tuple[str, str], int] = {}
+    streak_broken: set[tuple[str, str]] = set()
+    for job in jobs:
+        st = str(job.get('status') or '').strip().lower()
+        prov = str(job.get('provider_id') or '')
+        nid = str(job.get('node_id') or '')
+        key = (prov, nid)
+        if st == 'completed':
+            streak_broken.add(key)
+            continue
+        jid = str(job.get('id') or '')
+        model = str(job.get('model_id') or '')
+        has_task = bool(str(job.get('task_id') or '').strip())
+        err = _sanitize_job_error(job.get('error'))
+        if st in ('submitted', 'downloading') and has_task:
+            rec_act = 'resume'
+            cmd = f'openedit canvas resume --project {project_id} --job-id {jid}'
+            guidance = '已存在远端 task_id，优先执行 canvas resume 恢复拉取，严禁重新发单避免重复扣费。'
+            streak_broken.add(key)
+        elif st == 'failed':
+            rec_act = 'retry_or_switch_authorized_web'
+            cmd = None
+            if key not in streak_broken:
+                fail_streak[key] = fail_streak.get(key, 0) + 1
+            guidance = '确认提交前失败且未产生远端计费单后，可核对同服务已授权登录网页渠道余额与报价后再推进。'
+        else:
+            rec_act = 'verify_billing_hold'
+            cmd = None
+            streak_broken.add(key)
+            guidance = '提交状态未知或存在待核作业，先核对平台原单与账户账单并守住预算，严禁盲目重投或换渠道重发。'
+        actions.append({
+            'job_id': jid,
+            'node_id': nid,
+            'provider_id': prov,
+            'model_id': model,
+            'status': st,
+            'has_task_id': has_task,
+            'created_at': job.get('created_at'),
+            'error': err,
+            'recovery_action': rec_act,
+            'command': cmd,
+            'guidance': guidance,
+        })
+    repeated = [
+        {'provider_id': prov, 'node_id': nid, 'failure_count': cnt}
+        for (prov, nid), cnt in sorted(fail_streak.items())
+        if cnt >= 2
+    ]
+    escalate = bool(repeated)
+    advisories = []
+    if escalate:
+        advisories.append('检测到同一渠道/镜头连续多次失败，请立即停止自动重试或无效子代理委派，由主执行人接管核查。')
+    if any(a['recovery_action'] == 'verify_billing_hold' for a in actions):
+        advisories.append('存在提交状态未知（submitting/submission_unknown）作业，核账确认前禁止重复发单。')
+    return {
+        'pending_or_failed_jobs': actions,
+        'repeated_failures': repeated,
+        'escalate_to_lead': escalate,
+        'advisories': advisories,
+    }
+
+
+def _approve(node, approved, *, doc=None, confirm_assets=False):
     if approved and node['kind'] == 'video' and not node.get('takes'):
         raise ValueError('Cannot approve a video without a take')
+    if approved and node.get('takes'):
+        target_idx = node['active_take']
+        take = node['takes'][target_idx]
+        reshoot_reason = _take_rejected_reshoot_reason(node, take, check_disk=True)
+        if reshoot_reason is not None:
+            raise ValueError(
+                f"{node['id']}: V{target_idx + 1} 已被判定结构性穿帮需回源重拍（{reshoot_reason}），"
+                '禁止直接重新采用或通过 --confirm-assets 绕过；请重拍新版本实审后再采用。'
+            )
+    if approved and node['kind'] == 'video' and doc is not None and node.get('takes'):
+        import asset_change
+        target_idx = node['active_take']
+        take = node['takes'][target_idx]
+        fresh = asset_change.evaluate_shot_asset_freshness(doc, node, take_index=target_idx, check_disk=True)
+        if fresh['missing_or_unapproved']:
+            raise ValueError(
+                f"{node['id']}: 批准前所有依赖视觉资产必须存在、已采用且文件完整（待处理："
+                f"{', '.join(fresh['missing_or_unapproved'])}）"
+            )
+        if not fresh['fresh']:
+            if not confirm_assets:
+                raise ValueError(
+                    f"{node['id']}: 当前 take 关联的视觉资产已变更或已被新版取代"
+                    f"（{'；'.join(fresh['stale_reasons'])}）；请按新版资产重拍并采用新 take，"
+                    '或经实看确认保留后显式传入 --confirm-assets 重新确认。'
+                )
+            # Explicit re-confirmation after visual review: bind snapshot to live assets + declared targets
+            graph = asset_change.compute_replaces_graph(doc)
+            eff_ids, _ = asset_change.effective_shot_visual_deps(doc, node, take_index=target_idx)
+            decl_ids, _ = asset_change._resolve_shot_declared_visual_deps(doc, node, include_edges=False)
+            all_ids = sorted(set(eff_ids) | set(decl_ids))
+            review_snap = {}
+            for aid in all_ids:
+                snap = asset_change.snapshot_visual_asset(doc, aid, check_disk=True, replaces_graph=graph)
+                if not snap['exists'] or (snap['approved_take'] is not None and not snap['disk_ok']):
+                    raise ValueError(f"{node['id']}: 依赖资产 {aid} 不存在或本地文件损坏，无法确认保留")
+                for rep_id in snap.get('effective_replacements') or []:
+                    rep_snap = (snap.get('replacement_snapshots') or {}).get(rep_id) or {}
+                    if not rep_snap.get('exists') or rep_snap.get('approved_take') is None or not rep_snap.get('disk_ok'):
+                        raise ValueError(f"{node['id']}: 新版资产 {rep_id} 不可用或本地文件损坏，无法确认保留")
+                review_snap[aid] = snap
+            take['asset_review_confirmed_at'] = _now_iso()
+            take['asset_review_snapshot'] = review_snap
+        else:
+            snap = asset_change.build_take_asset_snapshot(doc, node, take, check_disk=True)
+            take['asset_snapshot'] = snap
     node['approved'] = approved
     node['approved_take'] = node['active_take'] if approved and node.get('takes') else None
     if node['approved_take'] is not None:
@@ -661,6 +884,8 @@ def update_node(
     approved: bool | None = None,
     active_take: int | None = None,
     locked: bool | None = None,
+    confirm_assets: bool = False,
+    review_action: str | None = None,
     expected_revision: int | None = None,
     comment: str | None = None,
     time_sec: float | None = None,
@@ -668,6 +893,8 @@ def update_node(
     y: float | None = None,
     engine_dir=None,
 ) -> dict[str, Any]:
+    import asset_change
+
     index, record = _get_project_record(project_id, engine_dir)
     nid = _validate_node_id(node_id)
     doc = _read_raw_canvas(record)
@@ -676,15 +903,86 @@ def update_node(
     node = next((n for n in nodes if n.get('id') == nid), None)
     if node is None:
         raise KeyError(f'Unknown node {nid!r} in project {project_id!r}')
+    if review_action is not None:
+        if review_action not in ('reshoot', 'post_fix'):
+            raise ValueError(f'review_action must be reshoot or post_fix, got {review_action!r}')
+        if approved is True and review_action == 'reshoot':
+            raise ValueError(f'{nid}: cannot approve and mark reshoot in the same update')
+        if node.get('locked') and review_action == 'reshoot':
+            raise ValueError(f'Unlock {nid} before marking a take for reshoot')
+        if not comment or not str(comment).strip():
+            raise ValueError(f'{nid}: --review-action {review_action} requires a non-empty --comment reason')
     if node.get('locked') and approved is not None:
         raise ValueError(f'Unlock {nid} before changing approval')
+    if approved is not None and asset_change.is_visual_asset_node(node):
+        asset_change.backfill_legacy_asset_snapshots(doc)
     if active_take is not None:
         takes = node.get('takes') or []
         if type(active_take) is not int or not 0 <= active_take < len(takes):
             raise ValueError('Unknown take')
         node['active_take'] = active_take
+    if review_action is not None:
+        takes = node.get('takes') or []
+        if not takes:
+            raise ValueError(f'{nid}: cannot set review_action without a take')
+        seconds = float(time_sec or 0)
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ValueError('A nonnegative time_sec is required')
+        target_idx = node.get('active_take', len(takes) - 1)
+        if type(target_idx) is not int or not 0 <= target_idx < len(takes):
+            target_idx = len(takes) - 1
+            node['active_take'] = target_idx
+        target_take = takes[target_idx]
+        existing_disp = target_take.get('review_disposition')
+        if (
+            review_action == 'post_fix'
+            and (
+                (isinstance(existing_disp, dict) and existing_disp.get('action') == 'reshoot')
+                or _take_rejected_reshoot_reason(node, target_take, check_disk=False) is not None
+            )
+        ):
+            raise ValueError(
+                f'{nid}: V{target_idx + 1} 已被判定结构性穿帮需回源重拍，禁止以 post_fix 覆盖或洗掉重拍记录。'
+            )
+        lp = str(target_take.get('local_path') or '').strip()
+        file_sha = str(target_take.get('sha256') or '').strip()
+        if not file_sha and lp and Path(lp).is_file():
+            import file_hash
+            file_sha = file_hash.sha256(lp)
+            target_take['sha256'] = file_sha
+        disp = {
+            'action': review_action,
+            'take_index': target_idx,
+            'take_version': f'V{target_idx + 1}',
+            'time_sec': seconds,
+            'reason': str(comment).strip(),
+            'file_path': lp,
+            'file_sha256': file_sha,
+            'at': _now_iso(),
+        }
+        target_take['review_disposition'] = disp
+        if review_action == 'reshoot':
+            if node.get('approved_take') == target_idx:
+                node['approved'] = False
+                node['approved_take'] = None
+            rej_list = node.setdefault('rejected_reshoot_files', [])
+            norm_lp = str(Path(lp).expanduser().resolve()).casefold() if lp else ''
+            rej_entry = {
+                'take_index': target_idx,
+                'file_path': lp,
+                'file_path_norm': norm_lp,
+                'file_sha256': file_sha.lower(),
+                'reason': str(comment).strip(),
+                'at': disp['at'],
+            }
+            if not any(
+                (r.get('file_sha256') and r['file_sha256'] == rej_entry['file_sha256'])
+                or (r.get('file_path_norm') and r['file_path_norm'] == rej_entry['file_path_norm'])
+                for r in rej_list if isinstance(r, dict)
+            ):
+                rej_list.append(rej_entry)
     if approved is not None:
-        _approve(node, approved)
+        _approve(node, approved, doc=doc, confirm_assets=confirm_assets)
     if locked is not None:
         if type(locked) is not bool:
             raise ValueError('locked must be a boolean')
@@ -693,8 +991,11 @@ def update_node(
         seconds = float(time_sec or 0)
         if not comment.strip() or not math.isfinite(seconds) or seconds < 0:
             raise ValueError('A comment and nonnegative time are required')
-        node.setdefault('comments', []).append({'text': comment.strip(), 'time_sec': seconds,
-                                                'take': node.get('active_take'), 'at': _now_iso()})
+        c_entry = {'text': comment.strip(), 'time_sec': seconds,
+                   'take': node.get('active_take'), 'at': _now_iso()}
+        if review_action is not None:
+            c_entry['review_action'] = review_action
+        node.setdefault('comments', []).append(c_entry)
     if x is not None or y is not None:
         pos = dict(node.get('position') or {'x': 60.0, 'y': 60.0})
         if x is not None:
@@ -814,6 +1115,11 @@ def generate_to_canvas(
         params['aspect_ratio'] = aspect_ratio
 
     is_up8 = prov_cfg.get('kind') == 'up8' or offering.get('protocol') == 'up8-generations'
+    import asset_change
+    asset_blockers = asset_change.check_canvas_generation_asset_blockers(
+        current, node_id, kind=kind, prompt=prompt,
+        ref_nodes=ref_nodes, ref_images=ref_images, connect_from=connect_from,
+    )
     preflight = media_providers.generation_preflight(
         offering, kind=kind, prompt=prompt, params=params, ref_images=ref_images,
         style_images=style_images, first_frame=first_frame, last_frame=last_frame,
@@ -822,10 +1128,65 @@ def generate_to_canvas(
         genre=current.get('genre'),
     )
     guard_report = preflight['prompt_guard']
+    ep_preflight = None
+    preflight_blockers: list[str] = []
+    if current and kind == 'video':
+        ep_key = ((node.get('shot') or {}).get('episode') or '') if isinstance(node, dict) else ''
+        if (isinstance(node, dict) and node.get('shot')) or (
+            isinstance(current.get('production_preflights'), dict) and ep_key in current['production_preflights']
+        ):
+            ep_preflight = _evaluate_canvas_episode_preflight(current, ep_key)
+            if ep_preflight:
+                preflight_blockers.extend(ep_preflight.get('blockers') or [])
+                allow_set = _episode_allowlist(current, ep_key)
+                if allow_set is not None and node_id not in allow_set:
+                    preflight_blockers.append(
+                        f'{node_id}: 不在当前有效镜头清单 active_shot_allowlist 中（已废弃/历史镜头），禁止继续生片。'
+                    )
+                pf_warns = list(ep_preflight.get('warnings') or [])
+                if pf_warns:
+                    guard_report['warnings'] = list(dict.fromkeys(list(guard_report.get('warnings') or []) + pf_warns))
+                preflight['production_preflight'] = ep_preflight
+    if asset_blockers or preflight_blockers:
+        merged_b = list(dict.fromkeys(list(guard_report.get('blockers') or []) + asset_blockers + preflight_blockers))
+        guard_report['blockers'] = merged_b
+        guard_report['status'] = 'blocked'
+        if asset_blockers:
+            guard_report['asset_blockers'] = asset_blockers
+            preflight['asset_blockers'] = asset_blockers
+        if preflight_blockers:
+            guard_report['production_preflight_blockers'] = preflight_blockers
+            preflight['production_preflight_blockers'] = preflight_blockers
     if dry_run:
         return {'dry_run': True, 'project': pid, 'node_id': node_id, 'provider': provider_id,
                 'model': model_entry['id'], 'offering_key': offering['offering_key'],
                 'project_budget': current.get('budget'), **preflight}
+    if asset_blockers:
+        raise ValueError('Blocked generation due to asset gate error(s): ' + ' | '.join(asset_blockers))
+    if preflight_blockers:
+        raise ValueError('Blocked generation due to production preflight gate(s): ' + ' | '.join(preflight_blockers))
+
+    # Capture exact submission-time visual reference snapshots strictly from CURRENT approved takes
+    flight_ref_nodes = list(dict.fromkeys(ref_nodes or []))
+    if current and ref_images:
+        for aid in asset_change.match_approved_visual_nodes_for_images(current, ref_images):
+            if aid not in flight_ref_nodes:
+                flight_ref_nodes.append(aid)
+    flight_ref_snapshots = (
+        asset_change.build_take_asset_snapshot(
+            current,
+            node or {'id': node_id, 'kind': kind, 'shot': {}},
+            explicit_ref_nodes=flight_ref_nodes,
+            check_disk=True,
+        )
+        if flight_ref_nodes and current
+        else {}
+    )
+    flight_refs_payload = (
+        {'used_ref_nodes': flight_ref_nodes, 'used_ref_snapshots': flight_ref_snapshots}
+        if flight_ref_nodes
+        else None
+    )
 
     if pid not in index['projects']:
         create_project(project_title or pid, project_id=pid, engine_dir=engine_dir)
@@ -899,11 +1260,19 @@ def generate_to_canvas(
             stage=stage_fn, idempotency_key=idempotency_key, project_id=pid, node_id=node_id,
             engine_dir=engine_dir, budget=budget, force=force, project_budget=current.get('budget'),
             genre=current.get('genre'),
+            canvas_refs=flight_refs_payload,
+        )
+        saved_refs = media_providers._job_canvas_refs(
+            gen_res.get('job_id'), project_id=pid, node_id=node_id,
+            engine_dir=engine_dir, default=flight_refs_payload,
         )
         updated = _attach_result(pid, node_id, gen_res, kind=kind, title=title, source=source_label,
                                  prompt=prompt, model=model_entry['id'], connect_from=connect_from,
                                  edge_label=edge_label, duration=duration, resolution=resolution,
-                                 aspect_ratio=aspect_ratio, auto_cfr=auto_cfr, fps=fps, engine_dir=engine_dir)
+                                 aspect_ratio=aspect_ratio, auto_cfr=auto_cfr, fps=fps,
+                                 used_ref_nodes=(saved_refs or {}).get('used_ref_nodes'),
+                                 used_ref_snapshots=(saved_refs or {}).get('used_ref_snapshots'),
+                                 engine_dir=engine_dir)
         return {
             **updated,
             'prompt_guard': guard_report,
@@ -938,8 +1307,15 @@ def resume_to_canvas(project_id, job_id, *, fps=None, auto_cfr=True, engine_dir=
     if not node or node.get('locked') or node['kind'] != job['kind']:
         raise ValueError('Target shot unavailable or locked')
     gen = media_providers.resume_generation(job_id, engine_dir=engine_dir)
+    job_refs = media_providers._job_canvas_refs(
+        job_id, project_id=record['id'], node_id=job['node_id'],
+        engine_dir=engine_dir, default=None,
+    )
     return _attach_result(record['id'], job['node_id'], gen, kind=job['kind'], source=job['provider_id'],
-                          auto_cfr=auto_cfr, fps=fps, engine_dir=engine_dir)
+                          auto_cfr=auto_cfr, fps=fps,
+                          used_ref_nodes=(job_refs or {}).get('used_ref_nodes'),
+                          used_ref_snapshots=(job_refs or {}).get('used_ref_snapshots'),
+                          engine_dir=engine_dir)
 
 
 def _attach_result(pid, node_id, gen_res, *, kind, auto_cfr, fps, engine_dir, **attributes):
@@ -1092,6 +1468,14 @@ def export_edit_plan(project_id, out_path, *, engine_dir=None, episode=None, exp
     _check_revision(doc, expected_revision)
     chosen = [n for n in doc['nodes'] if n['kind'] == 'video' and n.get('approved_take') is not None
               and (episode is None or n.get('shot', {}).get('episode') == episode)]
+    filtered_chosen = []
+    for node in chosen:
+        ep_k = (node.get('shot') or {}).get('episode') or ''
+        allow_set = _episode_allowlist(doc, ep_k)
+        if allow_set is not None and node['id'] not in allow_set:
+            continue
+        filtered_chosen.append(node)
+    chosen = filtered_chosen
     if ready_ids is not None:
         chosen = [node for node in chosen if node['id'] in ready_ids]
     if not chosen:
@@ -1106,10 +1490,20 @@ def export_edit_plan(project_id, out_path, *, engine_dir=None, episode=None, exp
     clips, audio, captions, cursor = [], [], [], 0
     assets = {n['id']: n for n in doc['nodes']}
     fps = canvas['fps']
+    import asset_change
     for node in chosen:
         sid = node['id']
         take = node['takes'][node['approved_take']]
+        reshoot_reason = _take_rejected_reshoot_reason(node, take, check_disk=True)
+        if reshoot_reason is not None:
+            raise ValueError(f'{sid}: 已采用的 take 被标记为结构性穿帮待重拍（{reshoot_reason}），禁止导出。')
         shot = node.get('shot', {})
+        fresh = asset_change.evaluate_shot_asset_freshness(doc, node, check_disk=True)
+        if not fresh['fresh']:
+            raise ValueError(
+                f"{sid}: 依赖视觉资产已变更或失效（{'；'.join(fresh['stale_reasons'])}），"
+                f"{fresh['next_step'] or '请先复核或重拍后再导出。'}"
+            )
         path = take.get('local_path')
         if not path or not Path(path).is_file():
             raise ValueError(f'{sid}: approved take must be downloaded before export')
@@ -1131,6 +1525,35 @@ def export_edit_plan(project_id, out_path, *, engine_dir=None, episode=None, exp
         for field in ('entry_bridge', 'audio_bridge', 'beat_change', 'cut_motivation'):
             if shot.get(field):
                 clip['notes'].append(f'{field} = {shot[field]}')
+        ed_payload: dict[str, Any] = {'shot_id': sid}
+        for ed_key in (
+            'scene_id', 'entry_bridge', 'audio_bridge', 'cut_motivation', 'bridge_track',
+            'voice_source', 'action_beat', 'on_screen_cue', 'voice_direction',
+        ):
+            val = shot.get(ed_key)
+            if isinstance(val, str) and val.strip():
+                ed_payload[ed_key] = val.strip()
+        if shot.get('role') in ('info', 'emotion', 'transit', 'prep', 'action', 'reaction', 'hook', 'finale'):
+            ed_payload['role'] = shot['role']
+        scale_val = shot.get('shot_scale') or shot.get('scale')
+        if scale_val in ('ECU', 'CU', 'MCU', 'MS', 'FS', 'WS', 'EWS'):
+            ed_payload['shot_scale'] = scale_val
+        req_speech = shot.get('required_speech')
+        if isinstance(req_speech, list) and any(str(x).strip() for x in req_speech):
+            ed_payload['required_speech'] = [str(x).strip() for x in req_speech if str(x).strip()]
+        elif isinstance(req_speech, str) and req_speech.strip():
+            ed_payload['required_speech'] = [req_speech.strip()]
+        else:
+            inferred_speech: list[str] = []
+            for sp_key in ('vo', 'dialogue'):
+                sp_val = shot.get(sp_key)
+                if isinstance(sp_val, str) and sp_val.strip() and sp_val.strip() not in inferred_speech:
+                    inferred_speech.append(sp_val.strip())
+            if inferred_speech:
+                ed_payload['required_speech'] = inferred_speech
+        clip['editorial'] = ed_payload
+        if shot.get('transition'):
+            clip['transition'] = shot['transition']
         import knowledge_router
         shot_for_topics = {**shot, 'prompt': node.get('prompt') or shot.get('prompt') or ''}
         s_non_dlg, s_dlg = knowledge_router._extract_shot_texts(shot_for_topics)
@@ -1177,6 +1600,24 @@ def export_edit_plan(project_id, out_path, *, engine_dir=None, episode=None, exp
             'notes': [f"OpenEdit {record['id']} revision {doc['revision']}"]}
     if profile:
         plan['style_profile'] = profile
+    if isinstance(doc.get('art_direction'), dict) and doc['art_direction']:
+        plan['art_direction'] = doc['art_direction']
+    ep_rc_map = doc.get('episode_revision_checks') if isinstance(doc.get('episode_revision_checks'), dict) else {}
+    if ep_rc_map:
+        ep_keys = [episode] if episode is not None else list(dict.fromkeys(
+            (n.get('shot') or {}).get('episode') or '' for n in chosen
+        ))
+        merged_rc: list[str] = []
+        seen_rc: set[str] = set()
+        for ep_k in ep_keys:
+            for rc_item in (ep_rc_map.get(ep_k) or []):
+                if isinstance(rc_item, str) and rc_item.strip():
+                    k = rc_item.strip().casefold()
+                    if k not in seen_rc and len(merged_rc) < 32:
+                        seen_rc.add(k)
+                        merged_rc.append(rc_item.strip())
+        if merged_rc:
+            plan['revision_checks'] = merged_rc
     out = Path(out_path).expanduser().resolve()
     if out.suffix.lower() != '.json' or out.name in (CANVAS_FILE, INDEX_FILE):
         raise ValueError('Choose a separate edit-plan JSON file')
@@ -1197,12 +1638,14 @@ def export_edit_plan(project_id, out_path, *, engine_dir=None, episode=None, exp
 @_transaction
 def import_storyboard(project_id, path, *, episode=None, expected_revision=None, engine_dir=None):
     """Merge shots by stable ID without discarding takes, reviews or other episodes."""
+    import asset_change
     import prompt_craft
     import runtime_core as core
 
     index, record = _get_project_record(project_id, engine_dir)
     doc = _read_raw_canvas(record)
     _check_revision(doc, expected_revision)
+    board_base_dir = Path(path).expanduser().resolve().parent
     payload = core.read_json(path, unique_keys=True)
     board = {'shots': payload} if isinstance(payload, list) else payload
     if not isinstance(board, dict):
@@ -1214,7 +1657,9 @@ def import_storyboard(project_id, path, *, episode=None, expected_revision=None,
     if not isinstance(episode, str):
         raise ValueError('episode must be text')
     if 'shots' in board:
-        paper = prompt_craft.scaffold_paper_edit(rows, genre=doc.get('genre'), board_meta=board)
+        paper = prompt_craft.scaffold_paper_edit(
+            rows, genre=doc.get('genre'), board_meta=board, project_dir=board_base_dir,
+        )
     else:
         paper = board
     existing = {n['id']: n for n in doc['nodes']}
@@ -1245,6 +1690,21 @@ def import_storyboard(project_id, path, *, episode=None, expected_revision=None,
                 'duration' in raw and k in ('duration_sec', 'recommended_gen_duration_sec', 'production_tier'))}
         shot = {**old, **beat, **raw, 'id': sid, 'episode': episode,
                 'order': raw.get('order', old.get('order', next_order))}
+        if old and 'speech_duration_sec' not in raw and any(
+            old.get(k) != shot.get(k) for k in ('dialogue', 'vo', 'required_speech')
+        ):
+            shot.pop('speech_duration_sec', None)
+        if 'refs' in shot and isinstance(shot.get('refs'), list):
+            resolved_refs, _ = asset_change.resolve_board_relative_paths(refs=shot['refs'], base_dir=board_base_dir)
+            shot['refs'] = resolved_refs
+        board_has_redesign = any(board.get(k) for k in ('asset_change', 'redesign_assets', 'redesign_scope', 'replaces_assets')) or (
+            isinstance(board.get('director_intent'), str)
+            and bool(asset_change._shot_declared_redesign_types({'id': sid, 'episode': episode, 'scene_id': shot.get('scene_id')}, board))
+        )
+        if board_has_redesign:
+            scoped_types = asset_change._shot_declared_redesign_types(shot, board)
+            if scoped_types:
+                shot['asset_change'] = scoped_types
         if type(shot['order']) is not int or shot['order'] < 0:
             raise ValueError(f'{sid}: invalid order')
         for field in ('voice_node', 'music_node', 'sfx_node'):
@@ -1254,6 +1714,11 @@ def import_storyboard(project_id, path, *, episode=None, expected_revision=None,
                     raise ValueError(f'{sid}: invalid {field}')
         if shot.get('subtitle') and not isinstance(shot['subtitle'], str):
             raise ValueError(f'{sid}: invalid subtitle')
+        if 'asset_nodes' in shot and shot['asset_nodes'] is not None:
+            anodes = shot['asset_nodes']
+            if not isinstance(anodes, list) or not anodes or not all(isinstance(x, str) and x.strip() for x in anodes):
+                raise ValueError(f'{sid}: asset_nodes must be a non-empty list of node IDs')
+            shot['asset_nodes'] = [_validate_node_id(x) for x in anodes]
         for field in ('duration_sec', 'source_in', 'voice_in', 'music_in', 'sfx_in', 'original_volume',
                       'voice_volume', 'music_volume', 'sfx_volume'):
             value = shot.get(field)
@@ -1265,6 +1730,9 @@ def import_storyboard(project_id, path, *, episode=None, expected_revision=None,
             continue
         if node.get('locked'):
             raise ValueError(f'Locked shot: {sid}')
+        if any(old.get(k) != shot.get(k) for k in ('asset_nodes', 'refs', 'environment_id', 'cast', 'prop_ids')):
+            import asset_change
+            asset_change.backfill_legacy_asset_snapshots(doc)
         node.update(shot=shot, title=raw.get('title') or node['title'],
                     prompt=raw.get('prompt', node['prompt']), updated_at=_now_iso())
         changed.append(sid)
@@ -1285,14 +1753,57 @@ def import_storyboard(project_id, path, *, episode=None, expected_revision=None,
         if len(normalized) != len(limits) or 'UNKNOWN' in normalized:
             raise ValueError('Project budget requires unique known currencies')
         doc['budget'] = normalized
-    for key in ('series', 'cast_bible', 'director_intent'):
+    for key in ('series', 'cast_bible', 'director_intent', 'art_direction'):
         if key in board:
-            doc[key] = board[key]
+            if key == 'cast_bible' and isinstance(board[key], dict):
+                _, resolved_bible = asset_change.resolve_board_relative_paths(
+                    cast_bible=board[key], base_dir=board_base_dir,
+                )
+                doc[key] = resolved_bible
+            else:
+                doc[key] = board[key]
     if paper.get('iteration_protocol'):
         doc.setdefault('iteration_protocols', {})[episode] = paper['iteration_protocol']
+    raw_rev_checks = board.get('revision_checks') if 'revision_checks' in board else paper.get('revision_checks')
+    if raw_rev_checks is not None:
+        import revision_review
+        doc.setdefault('episode_revision_checks', {})[episode] = revision_review.validate_revision_checks(
+            raw_rev_checks, 'board.revision_checks',
+        )
+
+    import production_preflight
+    prev_pf_map = doc.get('production_preflights') if isinstance(doc.get('production_preflights'), dict) else {}
+    prev_ep_rec = prev_pf_map.get(episode) if isinstance(prev_pf_map.get(episode), dict) else None
+    merged_meta = dict((prev_ep_rec or {}).get('board_meta') or {})
+    merged_meta.pop('libtv_reviews', None)
+    for mkey in production_preflight.BOARD_META_FIELDS:
+        if mkey in board and board[mkey] is not None:
+            merged_meta[mkey] = board[mkey]
+    if 'libtv_reviews' in board and board['libtv_reviews'] is not None:
+        merged_meta['libtv_reviews'] = board['libtv_reviews']
+    ep_rows = _episode_shot_rows(doc, episode)
+    pf_res = production_preflight.check(
+        ep_rows, merged_meta, base_dir=board_base_dir, previous_record=prev_ep_rec,
+    )
+    pf_pub = production_preflight.public_summary(pf_res)
+    stored_meta = {
+        k: merged_meta[k] for k in production_preflight.BOARD_META_FIELDS
+        if merged_meta.get(k) is not None
+    }
+    if pf_res.get('portable_libtv_reviews') is not None:
+        stored_meta['libtv_reviews'] = pf_res['portable_libtv_reviews']
+    doc.setdefault('production_preflights', {})[episode] = {
+        'episode': episode,
+        'board_meta': stored_meta,
+        'libtv': pf_res['libtv_review'],
+        'story_fingerprint': pf_res['story_fingerprint'],
+        'updated_at': _now_iso(),
+    }
+
     _save_canvas(record, doc, index, engine_dir)
     return {'project': record['id'], 'episode': episode, 'revision': doc['revision'],
             'changed': changed, 'triad_audit': paper.get('triad_audit'),
+            'production_preflight': pf_pub,
             'knowledge_review': paper.get('knowledge_review')}
 
 
@@ -1332,8 +1843,10 @@ def restore(project_id, revision, *, expected_revision, engine_dir=None):
             'damaged_backup': str(backup) if backup else None}
 
 
-def production_progress(project_id, *, engine_dir=None, episode=None, since=None):
-    """Current handoff, including changes to the approved cut since a stored revision."""
+def production_progress(project_id, *, engine_dir=None, episode=None, since=None, impact_assets=None):
+    """Current handoff, including changes to the approved cut and visual asset dependencies since a stored revision."""
+    import asset_change
+
     _, record = _get_project_record(project_id, engine_dir)
     doc = _read_raw_canvas(record)
     def shots(version):
@@ -1353,8 +1866,7 @@ def production_progress(project_id, *, engine_dir=None, episode=None, since=None
 
     current_assets, old_assets = assets(doc), assets(older)
 
-    def cut(node, media):
-
+    def cut(node, media, version_doc):
         if not node or node.get('approved_take') is None:
             return None
         take = node['takes'][node['approved_take']]
@@ -1366,9 +1878,22 @@ def production_progress(project_id, *, engine_dir=None, episode=None, since=None
             if ref:
                 sounds.append((key, ref, shot.get(key + '_in'), shot.get(key + '_volume'),
                                source.get('local_path'), source.get('sha256')))
+        visual_deps = []
+        if version_doc:
+            graph = asset_change.compute_replaces_graph(version_doc)
+            dep_ids, _ = asset_change.effective_shot_visual_deps(version_doc, node)
+            for aid in dep_ids:
+                snap = asset_change.snapshot_visual_asset(version_doc, aid, check_disk=False, replaces_graph=graph)
+                rep_digests = tuple(
+                    (rid, (snap.get('replacement_snapshots') or {}).get(rid, {}).get('approved_take'),
+                     (snap.get('replacement_snapshots') or {}).get(rid, {}).get('sha256'))
+                    for rid in (snap.get('effective_replacements') or ())
+                )
+                visual_deps.append((aid, snap.get('approved_take'), snap.get('sha256'),
+                                    tuple(snap.get('effective_replacements') or ()), rep_digests))
         return (take.get('local_path'), take.get('sha256'), shot.get('order', node.get('position')),
                 shot.get('source_in'), shot.get('duration_sec'), shot.get('subtitle'), shot.get('original_volume'),
-                sounds)
+                sounds, tuple(visual_deps))
 
     jobs = media_providers.generation_jobs(record['id'], engine_dir=engine_dir)
     estimates = {}
@@ -1383,31 +1908,107 @@ def production_progress(project_id, *, engine_dir=None, episode=None, since=None
     import file_hash
     pending = []
     ready = []
+    stale_assets = []
+    inactive_shots = []
     for sid, node in current.items():
-        selected = cut(node, current_assets)
+        ep_k = (node.get('shot') or {}).get('episode') or ''
+        allow_set = _episode_allowlist(doc, ep_k)
+        if allow_set is not None and sid not in allow_set:
+            inactive_shots.append(sid)
+            continue
+        selected = cut(node, current_assets, doc)
         if selected and selected[0] and Path(selected[0]).is_file():
-            if selected[1] and not file_hash.matches(selected[0], selected[1]):
+            approved_take_obj = node['takes'][node['approved_take']]
+            reshoot_reason = _take_rejected_reshoot_reason(node, approved_take_obj, check_disk=True)
+            if reshoot_reason is not None:
+                disp = approved_take_obj.get('review_disposition') or {}
+                pending.append({
+                    'id': sid, 'action': 'reshoot', 'locked': bool(node.get('locked')),
+                    'take': node['approved_take'], 'time_sec': disp.get('time_sec', 0.0),
+                    'reason': reshoot_reason,
+                })
+            elif selected[1] and not file_hash.matches(selected[0], selected[1]):
                 pending.append({'id': sid, 'action': 'changed_on_disk', 'locked': bool(node.get('locked'))})
             else:
-                for _, ref, _, _, path, digest in selected[-1]:
+                audio_issue = False
+                for _, ref, _, _, path, digest in selected[-2]:
                     if not path or not Path(path).is_file() or (digest and not file_hash.matches(path, digest)):
                         pending.append({'id': sid, 'action': 'review_audio', 'asset': ref, 'locked': bool(node.get('locked'))})
+                        audio_issue = True
                         break
-                else:
-                    ready.append(sid)
+                if not audio_issue:
+                    fresh = asset_change.evaluate_shot_asset_freshness(doc, node, check_disk=True)
+                    if not fresh['fresh']:
+                        pending.append({
+                            'id': sid,
+                            'action': 'review_assets',
+                            'locked': bool(node.get('locked')),
+                            'assets': fresh['changed_assets'],
+                            'reasons': fresh['stale_reasons'],
+                            'next_step': fresh['next_step'],
+                        })
+                        stale_assets.append({
+                            'shot': sid,
+                            'episode': (node.get('shot') or {}).get('episode') or '',
+                            'locked': bool(node.get('locked')),
+                            'changed_assets': fresh['changed_assets'],
+                            'replaced_assets': fresh['replaced_assets'],
+                            'reasons': fresh['stale_reasons'],
+                            'next_step': fresh['next_step'],
+                        })
+                    else:
+                        ready.append(sid)
         else:
-            reason = 'download' if selected else ('review' if node.get('takes') else 'generate')
-            pending.append({'id': sid, 'action': reason, 'locked': bool(node.get('locked'))})
-    return {
+            takes = node.get('takes') or []
+            active_t = _active_take(node)
+            reshoot_reason = _take_rejected_reshoot_reason(node, active_t, check_disk=False) if active_t else None
+            if selected:
+                pending.append({'id': sid, 'action': 'download', 'locked': bool(node.get('locked'))})
+            elif reshoot_reason is not None:
+                disp = (active_t or {}).get('review_disposition') or {}
+                pending.append({
+                    'id': sid, 'action': 'reshoot', 'locked': bool(node.get('locked')),
+                    'take': disp.get('take_index', node.get('active_take')),
+                    'time_sec': disp.get('time_sec', 0.0),
+                    'reason': reshoot_reason,
+                })
+            else:
+                reason = 'review' if takes else 'generate'
+                pending.append({'id': sid, 'action': reason, 'locked': bool(node.get('locked'))})
+    impact_info = asset_change.inspect_canvas_asset_impact(
+        doc, impact_assets=impact_assets, episode=episode,
+    )
+    scoped_episodes = (
+        [episode] if episode is not None else sorted(
+            {(n.get('shot') or {}).get('episode') or '' for n in current.values()}
+            | set((doc.get('production_preflights') or {}).keys())
+        )
+    )
+    ep_preflights = {}
+    for ep_k in scoped_episodes:
+        ev = _evaluate_canvas_episode_preflight(doc, ep_k)
+        if ev is not None:
+            ep_preflights[ep_k] = ev
+    scoped_jobs = [j for j in jobs if episode is None or j.get('node_id') in current]
+    job_recovery = _build_job_recovery_guidance(record['id'], scoped_jobs)
+    out = {
         'project': record['id'], 'title': doc['title'], 'revision': doc['revision'], 'episode': episode,
         'ready': ready, 'pending': pending,
+        'inactive_shots': sorted(inactive_shots),
         'changed': sorted(sid for sid in current.keys() | previous.keys()
-                          if cut(current.get(sid), current_assets) != cut(previous.get(sid), old_assets)
+                          if cut(current.get(sid), current_assets, doc) != cut(previous.get(sid), old_assets, older)
                           or (since is not None and doc.get('format') != older.get('format'))),
+        'stale_assets': stale_assets,
+        'asset_dependencies': impact_info['asset_dependencies'],
+        'production_preflights': ep_preflights,
+        'job_recovery': job_recovery,
         'comments': {sid: n['comments'] for sid, n in current.items() if n.get('comments')},
         'budget': doc.get('budget'), 'estimated_project_cost': estimates, 'unquoted_jobs': unknown,
-        'jobs': [j for j in jobs if episode is None or j.get('node_id') in current],
+        'jobs': scoped_jobs,
     }
+    if 'asset_impact' in impact_info:
+        out['asset_impact'] = impact_info['asset_impact']
+    return out
 
 
 def _cut_ranges(plan, selection, sources):
@@ -1494,10 +2095,38 @@ def produce(project_id, out_dir, *, engine_dir=None, episode=None, expected_revi
     plan = core.read_json(plan_path)
     paths = {clip['path'] for clip in plan['clips'] + plan['audio']}
     sources = {path: file_hash.sha256(path) for path in paths}
-    movie = out / ('draft.mp4' if draft else 'final.mp4')
-    previews = [clip['start'] + clip['duration'] / 2 for clip in plan['clips']]
-    if len(previews) > 12:
-        previews = [previews[round(i * (len(previews) - 1) / 11)] for i in range(12)]
+    movie = out / ('draft.mp4' if draft else 'review.mp4')
+    incremental_fallback_reason = None
+    if incremental and any(c.get('transition') or c.get('shader_fx') for c in (plan.get('clips') or [])):
+        incremental = False
+        incremental_fallback_reason = '计划包含原生转场或 shader_fx，增量分段仅支持硬切，已退回常规全分辨率构建。'
+    fps_p = float(plan['canvas']['fps'])
+    total_dur = max((float(c['start']) + float(c['duration']) for c in plan['clips']), default=0.0)
+    required_times: list[float] = []
+    ad_obj = plan.get('art_direction') if isinstance(plan.get('art_direction'), dict) else {}
+    for st in (ad_obj.get('sample_times') or []):
+        if isinstance(st, (int, float)) and not isinstance(st, bool) and 0.0 <= float(st) < total_dur:
+            required_times.append(float(st))
+    caps_list = [c for c in (plan.get('captions') or []) if isinstance(c, dict)]
+    if caps_list:
+        rc = caps_list[len(caps_list) // 2]
+        required_times.append(float(rc['start']) + float(rc['duration']) * 0.5)
+    ovs_list = [o for o in (plan.get('overlays') or []) if isinstance(o, dict)]
+    if ovs_list:
+        required_times.append(float(ovs_list[0]['start']) + float(ovs_list[0]['duration']) * 0.5)
+    clip_mids = [clip['start'] + clip['duration'] / 2 for clip in plan['clips']]
+    if len(clip_mids) > 12:
+        clip_mids = [clip_mids[round(i * (len(clip_mids) - 1) / 11)] for i in range(12)]
+    previews: list[float] = []
+    seen_frames: set[int] = set()
+    for t_cand in required_times + clip_mids:
+        if len(previews) >= 64:
+            break
+        f_idx = round(float(t_cand) * fps_p)
+        if f_idx not in seen_frames:
+            seen_frames.add(f_idx)
+            previews.append(round(float(t_cand), 4))
+    previews.sort()
     ranges = _cut_ranges(plan, selection, sources)
     build = open_engine.build(plan_path, out / 'build', export_path=None if incremental else movie,
                               preview_times=previews, draft=draft)
@@ -1518,13 +2147,26 @@ def produce(project_id, out_dir, *, engine_dir=None, episode=None, expected_revi
         issues.append('Project revision changed during the build')
     if audit['export_probe'].get('sha256') != build['export']['sha256']:
         issues.append('Export changed before audit')
+    cr = audit.get('creative_review') if isinstance(audit.get('creative_review'), dict) else {}
+    hard_blockers = list(cr.get('hard_blockers') or [])
+    for hb in hard_blockers:
+        if hb not in issues:
+            issues.append(hb)
+    if cr.get('status') == 'degraded' and 'creative_review degraded' not in issues:
+        issues.append('creative_review degraded')
+    release_stage = 'blocked' if (issues or audit['status'] != 'passed' or hard_blockers or cr.get('status') == 'degraded') else 'review_only'
     report = {
-        'status': 'attention' if issues or audit['status'] != 'passed' else 'passed',
+        'status': 'attention' if (issues or audit['status'] != 'passed' or hard_blockers or cr.get('status') == 'degraded') else 'passed',
+        'delivery_ready': False,
+        'release_stage': release_stage,
         'draft': draft, 'project': state['project'], 'episode': episode, 'revision': state['revision'],
         'incremental': incremental, 'segments': segments, 'ranges': ranges,
+        **({'incremental_fallback_reason': incremental_fallback_reason} if incremental_fallback_reason else {}),
         'review_actions': _review_actions(audit, ranges, plan['canvas']['fps']),
         'plan': selection, 'project_file': build['project'], 'export': build['export'],
         'sources': sources, 'audit': str(qc_dir / 'audit-report.json'), 'issues': issues,
+        'creative_review': cr,
+        'evidence_summary': audit.get('evidence_summary'),
         'estimates': state['estimated_project_cost'], 'unquoted_jobs': state['unquoted_jobs'],
         'omitted': state['pending'], 'human_audiovisual_review': 'unverified',
     }
@@ -1642,7 +2284,9 @@ def panel_action(body, *, engine_dir=None):
         ticket = media_providers._fingerprint([pid, rev, sid, refs, preview])
         if action == 'quote':
             return dict(ticket=ticket, quote=quote, blockers=blockers,
+                        prompt_guard_status=preview['prompt_guard'].get('status'),
                         warnings=preview['prompt_guard'].get('warnings', []),
+                        production_preflight=preview.get('production_preflight'),
                         knowledge_review=preview['prompt_guard'].get('knowledge_review'),
                         prompt_optimization=preview['prompt_guard'].get('prompt_optimization'),
                         prompt=preview['payload_preview'].get('prompt', ''))
@@ -1659,8 +2303,10 @@ def panel_action(body, *, engine_dir=None):
                                     episode=episode, engine_dir=engine_dir)
         report = produce(pid, out, expected_revision=rev, draft=action == 'draft',
                          episode=episode, engine_dir=engine_dir)
-        return dict(status=report['status'], out=report['export']['path'], issues=report['issues'],
-                    review_actions=report['review_actions'], omitted=report['omitted'])
+        return dict(status=report['status'], delivery_ready=False, release_stage=report.get('release_stage', 'review_only'),
+                    out=report['export']['path'], issues=report['issues'],
+                    review_actions=report['review_actions'], omitted=report['omitted'],
+                    creative_review=report.get('creative_review'))
     raise ValueError('Unsupported production action')
 
 
@@ -1712,6 +2358,7 @@ def main(argv=None):
     p_up.add_argument('--cfr', action='store_true', default=None)
     p_up.add_argument('--approved', action='store_true', default=None)
     p_up.add_argument('--cost')
+    p_up.add_argument('--replaces', action='append', default=[], help='Declare old visual asset node ID(s) replaced by this node')
     p_up.add_argument('--expected-revision', type=int)
     p_up.add_argument('--engine-dir')
 
@@ -1721,6 +2368,8 @@ def main(argv=None):
     p_upd.add_argument('--approved', choices=('true', 'false'))
     p_upd.add_argument('--active-take', type=int)
     p_upd.add_argument('--locked', choices=('true', 'false'))
+    p_upd.add_argument('--confirm-assets', action='store_true', help='Explicitly re-confirm keeping a video take after upstream visual assets changed')
+    p_upd.add_argument('--review-action', choices=('reshoot', 'post_fix'), help='Mark current take for structural reshoot (revokes approval) or editable post_fix')
     p_upd.add_argument('--comment')
     p_upd.add_argument('--time-sec', type=float)
     p_upd.add_argument('--expected-revision', type=int)
@@ -1796,6 +2445,7 @@ def main(argv=None):
     p_progress = sub.add_parser('progress', help='Check handoff, changes, pending shots and estimated spend')
     p_progress.add_argument('--since', type=int)
     p_progress.add_argument('--episode')
+    p_progress.add_argument('--impact-asset', action='append', default=[], help='Read-only impact query: list all shots affected by changing this visual asset ID')
     p_produce = sub.add_parser('produce', help='Build a new cut and run local audiovisual checks')
     p_produce.add_argument('--out', required=True)
     p_produce.add_argument('--episode')
@@ -1854,7 +2504,7 @@ def main(argv=None):
             aspect_ratio=args.aspect_ratio,
             cfr=args.cfr,
             approved=args.approved,
-            cost=args.cost, expected_revision=args.expected_revision,
+            cost=args.cost, replaces=args.replaces, expected_revision=args.expected_revision,
             project_title=args.project_title,
             engine_dir=args.engine_dir,
         )
@@ -1866,6 +2516,8 @@ def main(argv=None):
             approved=approved_val,
             active_take=args.active_take,
             locked=None if args.locked is None else args.locked == 'true',
+            confirm_assets=bool(args.confirm_assets),
+            review_action=args.review_action,
             expected_revision=args.expected_revision,
             comment=args.comment, time_sec=args.time_sec,
             x=args.x,
@@ -1922,7 +2574,10 @@ def main(argv=None):
         res = import_storyboard(args.project, args.shots, episode=args.episode,
                                 expected_revision=args.expected_revision, engine_dir=args.engine_dir)
     elif cmd == 'progress':
-        res = production_progress(args.project, engine_dir=args.engine_dir, episode=args.episode, since=args.since)
+        res = production_progress(
+            args.project, engine_dir=args.engine_dir, episode=args.episode,
+            since=args.since, impact_assets=args.impact_asset or None,
+        )
     elif cmd == 'produce':
         res = produce(args.project, args.out, expected_revision=args.expected_revision,
                       engine_dir=args.engine_dir, episode=args.episode, draft=args.draft,

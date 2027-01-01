@@ -20,6 +20,7 @@ from PIL import Image, ImageDraw, ImageFont
 import audio_master
 import file_hash
 import media_qc
+import revision_review
 import runtime_core as core
 import runtime_paths
 
@@ -266,7 +267,7 @@ def _analyze_pacing_qc(v1_clips, plan=None):
     var_d = sum((d - mean_d) ** 2 for d in durs) / len(durs)
     cv = (var_d ** 0.5) / mean_d if mean_d > 1e-6 else 0.0
     micro = sum(1 for d in durs if d < 0.25)
-    holds = sum(1 for d in durs if d > 6.0)
+    holds = sum(1 for d in durs if d > revision_review.LONG_HOLD_WARNING_S)
     has_accents = any(
         c.get(k) for c in v1_clips for k in ('camera_motion', 'shader_fx', 'transition')
     ) or any(abs(float(c.get('speed', 1.0)) - 1.0) > 1e-3 for c in v1_clips)
@@ -299,7 +300,7 @@ def _analyze_pacing_qc(v1_clips, plan=None):
     }
 
 
-def _load_speech_cues(transcript_path, plan):
+def _load_speech_cues(transcript_path, plan, *, include_words=False):
     """Load speech cues from transcript JSON/SRT, or fall back to plan['captions']."""
     cues = []
     source = 'none'
@@ -320,7 +321,10 @@ def _load_speech_cues(transcript_path, plan):
                         continue
                     s0 = float(seg.get('start') or 0.0)
                     e0 = float(seg.get('end') or s0)
-                    cues.append({'start': max(0.0, s0), 'end': max(s0, e0), 'text': txt})
+                    cue = {'start': max(0.0, s0), 'end': max(s0, e0), 'text': txt}
+                    if include_words and isinstance(seg.get('words'), list):
+                        cue['words'] = [dict(w) for w in seg['words'] if isinstance(w, dict)]
+                    cues.append(cue)
             source = f'json:{tp.name}'
         else:
             def _ts(val):
@@ -607,7 +611,7 @@ def _shader_transition_preset(clip):
     return str(data.get('preset') or 'shader_transition')
 
 
-def _analyze_connection_qc(plan, v1_clips, cut_continuity=None):
+def _analyze_connection_qc(plan, v1_clips, cut_continuity=None, ai_residue_qc=None):
     """How each main-track cut is connected, as far as the plan shows: transitions, shader-fx bridges,
     camera_motion hand-offs, transition overlays, and elements (other-track clips / overlays) that carry across the cut.
     Counts the means; does not judge whether a connection looks good."""
@@ -727,6 +731,10 @@ def _analyze_connection_qc(plan, v1_clips, cut_continuity=None):
             f'{len(motion_direction_clashes)} opposing camera_motion hand-off(s) detected at {clashes}; '
             'match exit and entry momentum direction across cuts.'
         )
+    export_observed_cuts = revision_review.analyze_export_observed_cuts(
+        plan, v1_clips, per_cut, ai_residue_qc,
+    )
+    warnings.extend(export_observed_cuts.get('warnings') or [])
     return {
         'cuts': len(cuts),
         'hard_cuts': len(hard),
@@ -740,6 +748,7 @@ def _analyze_connection_qc(plan, v1_clips, cut_continuity=None):
         'matting_clips': sum(1 for c in plan.get('clips', []) if c.get('matting_cache')),
         'jarring_hard_cuts': jarring,
         'jarring_cut_jump_threshold': JARRING_CUT_JUMP,
+        'export_observed_cuts': export_observed_cuts,
         'per_cut': per_cut,
         'warnings': warnings,
         'note': ('Counts connection means readable from the plan (transition, shader-fx transition bridges, camera_motion hand-off, '
@@ -1544,6 +1553,7 @@ def _export_inspect_frames(export_path, out_dir, times_with_reasons, max_frames,
         exported.append({
             'time_s': ts,
             'path': str(out_png),
+            'sha256': file_hash.sha256(out_png),
             'width': w,
             'height': h,
             'reasons': reasons,
@@ -1557,6 +1567,7 @@ def _analyze_caption_qc(plan):
     captions = plan.get('captions') or []
     by_track = defaultdict(list)
     trailing_period_indices = []
+    excess_punctuation_indices = []
     ignored_font_path_indices = []
     stroke_swallow_risks = []
     pace_items = []
@@ -1565,8 +1576,12 @@ def _analyze_caption_qc(plan):
         if not isinstance(cap, dict):
             continue
         text = str(cap.get('text') or '')
-        if text.rstrip().endswith('。'):
+        stripped_t = text.rstrip()
+        if stripped_t.endswith('。'):
             trailing_period_indices.append(idx)
+        punct_hits = re.findall(r'[，。！？、；：,.!?;:]', stripped_t)
+        if len(punct_hits) >= 3 or stripped_t.endswith(('，', '、', ',')):
+            excess_punctuation_indices.append(idx)
         start = float(cap.get('start') or 0.0)
         duration = float(cap.get('duration') or 0.0)
         if cap.get('kind') != 'subtitle':
@@ -1634,6 +1649,11 @@ def _analyze_caption_qc(plan):
             f'{len(trailing_period_indices)} caption(s) end with Chinese full-stop period (。); '
             'use captions --strip-trailing-periods for clean commercial subtitles.'
         )
+    if excess_punctuation_indices:
+        advisories.append(
+            f'{len(excess_punctuation_indices)} caption(s) carry dense or trailing comma punctuation; '
+            'trim redundant subtitle punctuation for cleaner on-screen reading (never auto-rewritten).'
+        )
     if pace_outliers:
         advisories.append(
             f'{len(pace_outliers)} caption(s) exceed speaking pace threshold (median {median_cps} u/s); '
@@ -1657,12 +1677,18 @@ def _analyze_caption_qc(plan):
         'frame_collisions': frame_collisions,
         'trailing_period_count': len(trailing_period_indices),
         'trailing_period_indices': trailing_period_indices,
+        'excess_punctuation_count': len(excess_punctuation_indices),
+        'excess_punctuation_indices': excess_punctuation_indices,
         'ignored_font_path_indices': ignored_font_path_indices,
         'stroke_swallow_risks': stroke_swallow_risks,
         'median_cps': median_cps,
         'pace_outliers': pace_outliers,
         'advisories': advisories,
-        'pass_qc': len(frame_collisions) == 0 and len(stroke_swallow_risks) == 0,
+        'pass_qc': (
+            len(frame_collisions) == 0
+            and len(stroke_swallow_risks) == 0
+            and len(ignored_font_path_indices) == 0
+        ),
     }
 
 
@@ -1822,26 +1848,49 @@ def analyze_overlay_typography_hygiene(plan, *, plan_dir=None):
 _SCALE_RANK = {'ECU': 0, 'CU': 1, 'MCU': 2, 'MS': 3, 'FS': 4, 'WS': 5, 'EWS': 6}
 
 
-def analyze_dialogue_boundary_qc(plan):
-    """Detect mid-syllable head/tail cutoffs on local WAV dialogue/voiceover cues without fades."""
+def analyze_dialogue_boundary_qc(plan, *, plan_dir=None):
+    """Detect mid-syllable head/tail cutoffs on local WAV dialogue/voiceover cues without fades (chunked, unbounded length)."""
     issues = []
+    skipped = []
+    eligible = 0
     checked = 0
+    non_speech_tracks = {'bgm', 'music', 'score', 'soundtrack', 'sfx', 'foley', 'ambient', 'ambience', 'room_bridge', 'roomtone', 'atmo', 'bed'}
+
     for idx, item in enumerate(plan.get('audio') or []):
         if not isinstance(item, dict):
             continue
-        track = str(item.get('track') or '').lower()
-        role = str(item.get('role') or '').lower()
-        if not (any(k in track for k in ('dialogue', 'voice', 'vocal')) or role == 'dialogue'):
+        track = str(item.get('track') or '').strip().lower()
+        role = str(item.get('role') or '').strip().lower()
+        if track in non_speech_tracks:
             continue
-        dur = float(item.get('duration') or 0.0)
-        if dur < 0.35 or dur > 20.0:
+        is_dlg = any(k in track for k in ('dialogue', 'voice', 'vocal', 'narration', 'speech')) or track in ('vo', 'v1_vo', 'dub') or role == 'dialogue'
+        if not is_dlg:
             continue
+        if float(item.get('volume', 1.0)) <= 0.0:
+            continue
+
+        eligible += 1
         raw_path = item.get('path')
+        dur = float(item.get('duration') or 0.0)
+        speed = float(item.get('speed') or 1.0)
+        if dur < 0.35:
+            skipped.append({'audio_index': idx, 'path': Path(str(raw_path or '')).name if raw_path else None, 'reason': 'duration_too_short'})
+            continue
         if not raw_path:
+            skipped.append({'audio_index': idx, 'path': None, 'reason': 'missing_path'})
             continue
-        wav_path = Path(raw_path)
-        if not wav_path.is_file() or wav_path.suffix.lower() != '.wav':
+        wav_path = Path(str(raw_path))
+        if not wav_path.is_file() and plan_dir is not None and not wav_path.is_absolute():
+            cand = Path(plan_dir) / wav_path
+            if cand.is_file():
+                wav_path = cand
+        if not wav_path.is_file():
+            skipped.append({'audio_index': idx, 'path': wav_path.name, 'reason': 'missing_file'})
             continue
+        if wav_path.suffix.lower() != '.wav':
+            skipped.append({'audio_index': idx, 'path': wav_path.name, 'reason': 'unsupported_format_non_wav'})
+            continue
+
         try:
             with wave.open(str(wav_path), 'rb') as wf:
                 sr = wf.getframerate()
@@ -1849,36 +1898,75 @@ def analyze_dialogue_boundary_qc(plan):
                 sw = wf.getsampwidth()
                 nframes = wf.getnframes()
                 if sr <= 0 or nch <= 0 or sw not in (1, 2, 4) or nframes <= 0:
+                    skipped.append({'audio_index': idx, 'path': wav_path.name, 'reason': 'invalid_wav_header'})
                     continue
                 src_in = max(0.0, float(item.get('source_in') or 0.0))
+                src_span = dur * max(0.05, speed)
                 start_f = min(int(round(src_in * sr)), nframes)
-                want_f = min(int(round(dur * sr)), max(0, nframes - start_f))
+                want_f = min(int(round(src_span * sr)), max(0, nframes - start_f))
                 if want_f < int(0.15 * sr):
+                    skipped.append({'audio_index': idx, 'path': wav_path.name, 'reason': 'source_window_too_short'})
                     continue
+
                 wf.setpos(start_f)
-                raw = wf.readframes(want_f)
+                head_n = max(1, min(want_f, int(0.035 * sr)))
+                tail_n = max(1, min(want_f, int(0.045 * sr)))
+                chunk_frames = max(1, min(want_f, int(sr * 4)))
+                remaining = want_f
+                sum_sq = 0.0
+                total_n = 0
+                head_buf = []
+                head_got = 0
+                tail_buf = np.empty(0, dtype=np.float32)
+
+                while remaining > 0:
+                    to_read = min(chunk_frames, remaining)
+                    raw = wf.readframes(to_read)
+                    if not raw:
+                        break
+                    if sw == 1:
+                        chunk = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+                    elif sw == 2:
+                        chunk = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                    else:
+                        chunk = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
+                    if nch > 1:
+                        valid_len = (chunk.size // nch) * nch
+                        if valid_len == 0:
+                            break
+                        chunk = chunk[:valid_len].reshape(-1, nch).mean(axis=1)
+                    if chunk.size == 0:
+                        break
+                    sum_sq += float(np.dot(chunk.astype(np.float64), chunk.astype(np.float64)))
+                    total_n += int(chunk.size)
+                    if head_got < head_n:
+                        need = head_n - head_got
+                        head_buf.append(chunk[:need])
+                        head_got += min(need, int(chunk.size))
+                    if chunk.size >= tail_n:
+                        tail_buf = chunk[-tail_n:].copy()
+                    else:
+                        combined_tail = np.concatenate((tail_buf, chunk)) if tail_buf.size else chunk
+                        tail_buf = combined_tail[-tail_n:].copy()
+                    remaining -= int(chunk.size)
         except (wave.Error, OSError, EOFError):
+            skipped.append({'audio_index': idx, 'path': wav_path.name, 'reason': 'read_error'})
             continue
 
-        if sw == 1:
-            samples = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
-        elif sw == 2:
-            samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-        else:
-            samples = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
-        if nch > 1:
-            samples = samples.reshape(-1, nch).mean(axis=1)
-        if samples.size < int(0.15 * sr):
+        if total_n < int(0.15 * sr) or not head_buf or tail_buf.size == 0:
+            skipped.append({'audio_index': idx, 'path': wav_path.name, 'reason': 'short_read'})
+            continue
+        if total_n < int(want_f * 0.90):
+            skipped.append({'audio_index': idx, 'path': wav_path.name, 'reason': 'premature_eof'})
             continue
 
         checked += 1
-        clip_rms = float(np.sqrt(np.mean(samples * samples)))
+        clip_rms = float(math.sqrt(sum_sq / total_n))
         if clip_rms < 0.015:
             continue
-        head_n = max(1, min(samples.size, int(0.035 * sr)))
-        tail_n = max(1, min(samples.size, int(0.045 * sr)))
-        head_rms = float(np.sqrt(np.mean(samples[:head_n] * samples[:head_n])))
-        tail_rms = float(np.sqrt(np.mean(samples[-tail_n:] * samples[-tail_n:])))
+        head_arr = np.concatenate(head_buf) if len(head_buf) > 1 else head_buf[0]
+        head_rms = float(np.sqrt(np.mean(head_arr * head_arr)))
+        tail_rms = float(np.sqrt(np.mean(tail_buf * tail_buf)))
         fade_in = float(item.get('fade_in') or 0.0)
         fade_out = float(item.get('fade_out') or 0.0)
         thresh = max(0.025, clip_rms * 0.50)
@@ -1888,6 +1976,8 @@ def analyze_dialogue_boundary_qc(plan):
             issues.append({
                 'audio_index': idx,
                 'path': wav_path.name,
+                'duration_s': round(dur, 3),
+                'source_span_s': round(total_n / sr, 3),
                 'head_bad': head_bad,
                 'tail_bad': tail_bad,
                 'head_rms': round(head_rms, 4),
@@ -1901,10 +1991,226 @@ def analyze_dialogue_boundary_qc(plan):
             f'{len(issues)} dialogue/voiceover cue(s) show abrupt mid-syllable head/tail RMS energy without fades; '
             're-slice in natural pause valleys (<0.012 RMS) or add >=0.06s fades.'
         )
+    if eligible > 0 and skipped:
+        reasons_s = ', '.join(sorted({s['reason'] for s in skipped}))
+        warnings.append(
+            f'Dialogue boundary QC covered only {checked}/{eligible} audible dialogue cue(s) '
+            f'({len(skipped)} skipped: {reasons_s}); skipped cues remain unverified.'
+        )
+
+    if eligible == 0:
+        status = 'not_applicable'
+        pass_flag = None
+    elif checked == 0:
+        status = 'unverified'
+        pass_flag = False
+    elif issues:
+        status = 'attention'
+        pass_flag = False
+    elif skipped:
+        status = 'partial_unverified'
+        pass_flag = None
+    else:
+        status = 'passed'
+        pass_flag = True
+
     return {
+        'status': status,
+        'eligible_cues': eligible,
         'checked_cues': checked,
+        'skipped_cues': skipped,
+        'coverage_ratio': round(checked / eligible, 3) if eligible > 0 else None,
         'cutoff_risks': issues,
-        'pass_dialogue_boundary_qc': len(issues) == 0,
+        'pass_dialogue_boundary_qc': pass_flag,
+        'warnings': warnings,
+    }
+
+
+def _analyze_speech_pace_qc(plan, *, probes=None, export_probe=None, transcript_path=None):
+    """Detect global and consecutive-window speech/caption density risks without overclaiming source retime proof."""
+    import creative_review
+
+    probe_map = probes if isinstance(probes, dict) else {}
+
+    def _spoken_units(text):
+        cjk_d = len(re.findall(r'[\u3400-\u9fff\d]', str(text or '')))
+        en_w = len(re.findall(r'[A-Za-z]+', str(text or '')))
+        return cjk_d + en_w
+
+    def _eval_segments(segs):
+        valid = []
+        for s in segs:
+            t0, t1 = float(s.get('start', 0.0)), float(s.get('end', 0.0))
+            dur = t1 - t0
+            text = str(s.get('text') or '').strip()
+            units = _spoken_units(text)
+            if dur < 0.5 or units < 2:
+                continue
+            valid.append({
+                'start': round(t0, 3),
+                'end': round(t1, 3),
+                'duration': round(dur, 3),
+                'units': units,
+                'cps': round(units / dur, 2),
+            })
+        if not valid:
+            return {
+                'segments_checked': 0, 'total_units': 0, 'total_speech_sec': 0.0,
+                'median_cps': None, 'weighted_cps': None, 'fast_windows': [], 'rushed': False,
+            }
+        tot_u = sum(x['units'] for x in valid)
+        tot_d = sum(x['duration'] for x in valid)
+        med = round(statistics.median(x['cps'] for x in valid), 2)
+        w_cps = round(tot_u / tot_d, 2) if tot_d > 0 else None
+
+        fast_windows = []
+        n = len(valid)
+        i = 0
+        while i < n:
+            if valid[i]['cps'] < 6.8:
+                i += 1
+                continue
+            j = i
+            win_u = valid[i]['units']
+            win_d = valid[i]['duration']
+            while j + 1 < n and (valid[j + 1]['start'] - valid[j]['end']) <= 1.2 and valid[j + 1]['cps'] >= 6.5:
+                j += 1
+                win_u += valid[j]['units']
+                win_d += valid[j]['duration']
+            win_cps = round(win_u / win_d, 2) if win_d > 0 else 0.0
+            if (win_d >= 3.0 and win_u >= 24 and win_cps >= 7.0) or ((j - i + 1) >= 2 and win_u >= 18 and win_cps >= 7.2):
+                fast_windows.append({
+                    'start': valid[i]['start'],
+                    'end': valid[j]['end'],
+                    'duration_s': round(win_d, 2),
+                    'units': win_u,
+                    'cps': win_cps,
+                    'segment_count': j - i + 1,
+                })
+            i = j + 1
+
+        rushed = (
+            (len(valid) >= 4 and med >= 7.0)
+            or (tot_u >= 40 and w_cps is not None and w_cps >= 6.8)
+            or bool(fast_windows)
+        )
+        return {
+            'segments_checked': len(valid),
+            'total_units': tot_u,
+            'total_speech_sec': round(tot_d, 2),
+            'median_cps': med,
+            'weighted_cps': w_cps,
+            'fast_windows': fast_windows,
+            'rushed': rushed,
+        }
+
+    export_cfg = plan.get('export') if isinstance(plan.get('export'), dict) else {}
+    export_audio_enabled = (export_cfg.get('audio', True) is not False) and (
+        (export_probe or {}).get('has_audio', True) is not False
+    )
+
+    tr_info = creative_review._load_verified_transcript(transcript_path, export_probe=export_probe)
+    asr_stats = _eval_segments(tr_info['cues']) if (export_audio_enabled and tr_info['binding'] == 'matched_export_sha256') else None
+
+    # Only count captions overlapping explicit audible speech audio tracks, declared speech clips, or verified ASR spans.
+    speech_spans = []
+    if export_audio_enabled:
+        for a in (plan.get('audio') or []):
+            if not core.is_speech_audio_track(a):
+                continue
+            a0 = float(a.get('start') or 0.0)
+            a1 = a0 + float(a.get('duration') or 0.0)
+            if a1 > a0:
+                speech_spans.append((a0, a1))
+        for c in (plan.get('clips') or []):
+            pinfo = probe_map.get(c.get('path')) or {}
+            if not core.is_speech_video_clip(c, pinfo):
+                continue
+            c0 = float(c.get('start') or 0.0)
+            c1 = c0 + float(c.get('duration') or 0.0)
+            if c1 > c0:
+                speech_spans.append((c0, c1))
+        if tr_info['binding'] == 'matched_export_sha256':
+            for cue in tr_info['cues']:
+                q0, q1 = float(cue.get('start') or 0.0), float(cue.get('end') or 0.0)
+                if q1 > q0:
+                    speech_spans.append((q0, q1))
+
+    cap_segs = []
+    if export_audio_enabled and speech_spans:
+        for cap in (plan.get('captions') or []):
+            if not isinstance(cap, dict):
+                continue
+            c0 = float(cap.get('start') or 0.0)
+            cd = float(cap.get('duration') or 0.0)
+            c1 = c0 + cd
+            txt = str(cap.get('text') or '').strip()
+            if cd < 0.5 or not txt:
+                continue
+            min_ov = min(0.25, cd * 0.5)
+            if any(min(c1, s1) - max(c0, s0) >= min_ov for s0, s1 in speech_spans):
+                cap_segs.append({'start': c0, 'end': c1, 'text': txt})
+    caption_proxy = _eval_segments(cap_segs)
+
+    warnings = []
+    fast_windows = []
+    caption_reading_risk = False
+    if asr_stats is not None and asr_stats['segments_checked'] > 0:
+        evidence_source = 'verified_transcript_density'
+        transcript_density_available = True
+        fast_windows = list(asr_stats['fast_windows'])
+        rushed = bool(asr_stats['rushed'])
+        if rushed:
+            win_str = ', '.join(f'{w["start"]:.1f}–{w["end"]:.1f}s({w["cps"]}字/s)' for w in fast_windows[:4])
+            extra = f'；连续高密时段：{win_str}' if win_str else ''
+            warnings.append(
+                f'全局/窗口转写语速密度偏快风险（依据母片 SHA-256 绑定转写密度，非人耳实听验证）：'
+                f'中位 {asr_stats["median_cps"]} 单位/秒、加权 {asr_stats["weighted_cps"]} 单位/秒{extra}；请实听核查是否存在过度加速或赶词。'
+            )
+            status = 'attention_transcript'
+        elif caption_proxy['rushed']:
+            caption_reading_risk = True
+            fast_windows = list(caption_proxy['fast_windows'])
+            win_str = ', '.join(f'{w["start"]:.1f}–{w["end"]:.1f}s({w["cps"]}字/s)' for w in fast_windows[:4])
+            extra = f'；高密字幕段：{win_str}' if win_str else ''
+            warnings.append(
+                f'字幕阅读密度预警（绑定转写密度未超标，不可推断人声加速，仅提示字幕切分偏密）：'
+                f'字幕中位 {caption_proxy["median_cps"]} 单位/秒、加权 {caption_proxy["weighted_cps"]} 单位/秒{extra}。'
+            )
+            status = 'attention_caption_only'
+        else:
+            status = 'ok_transcript_density'
+    elif caption_proxy['segments_checked'] > 0:
+        evidence_source = 'caption_proxy_unverified'
+        transcript_density_available = False
+        fast_windows = list(caption_proxy['fast_windows'])
+        rushed = bool(caption_proxy['rushed'])
+        if rushed:
+            win_str = ', '.join(f'{w["start"]:.1f}–{w["end"]:.1f}s({w["cps"]}字/s)' for w in fast_windows[:4])
+            extra = f'；高密字幕段：{win_str}' if win_str else ''
+            warnings.append(
+                f'字幕密度提示语速偏快风险（未提供母片绑定转写，仅 caption_proxy 代理估算，不代表已证实人声倍率）：'
+                f'中位 {caption_proxy["median_cps"]} 单位/秒、加权 {caption_proxy["weighted_cps"]} 单位/秒{extra}；'
+                '请核对是否经过变速并亲自实听确认。'
+            )
+        status = 'attention_caption_proxy' if rushed else 'proxy_only_unverified'
+    else:
+        evidence_source = 'none'
+        transcript_density_available = False
+        rushed = False
+        status = 'not_applicable'
+
+    return {
+        'status': status,
+        'evidence_source': evidence_source,
+        'transcript_binding': tr_info['binding'],
+        'transcript_density_available': transcript_density_available,
+        'retime_verified': False,
+        'rushed_delivery_risk': rushed,
+        'caption_reading_risk': caption_reading_risk,
+        'asr_metrics': asr_stats,
+        'caption_proxy': caption_proxy,
+        'fast_windows': fast_windows,
         'warnings': warnings,
     }
 
@@ -2408,7 +2714,7 @@ def _analyze_editorial_qc(plan, v1_clips, probes, visual_qc, pacing_qc, connecti
 
     typo_qc = analyze_overlay_typography_hygiene(plan, plan_dir=plan_dir)
     warnings.extend(typo_qc['warnings'])
-    dlg_qc = analyze_dialogue_boundary_qc(plan)
+    dlg_qc = analyze_dialogue_boundary_qc(plan, plan_dir=plan_dir)
     warnings.extend(dlg_qc['warnings'])
     interleave_qc = analyze_subject_interleave_qc(plan, plan_dir=plan_dir)
     warnings.extend(interleave_qc['warnings'])
@@ -2489,7 +2795,10 @@ def _build_triage(strict_decode, overlaps, ai_residue_qc, audio_qc, visual_qc, c
                 'time_s': item['time_s'],
                 'frame': item['frame'],
                 'span_frames': item['span_frames'],
-                'action': 'cut around residue frames or cover with cutaway / 130% punch-in',
+                'action': (
+                    '仅边缘轻微残帧可安全剪除；若为错人错物、肢体/口型/时空因果异常或群演僵直等结构性穿帮，'
+                    '严禁放大裁切或遮挡，须回源定向重拍受影响镜头（正常静态片尾不判重生，不自动付费）'
+                ),
             })
         for item in ai_residue_qc.get('blend_cut_frames', []):
             trim_items.append({
@@ -2505,15 +2814,25 @@ def _build_triage(strict_decode, overlaps, ai_residue_qc, audio_qc, visual_qc, c
                 'kind': 'half_black_edge_frame',
                 'time_s': item['time_s'],
                 'side': item['side'],
-                'action': 'trim bad frame or 102%-200% reframe crop edge',
+                'action': '仅边缘极窄黑边可安全微裁或剪去异常帧；若主体构图受损或属生成硬伤，须回源定向重拍而非强行放大遮盖',
             })
         if ai_residue_qc.get('internal_cuts'):
-            keep_items.append({
-                'severity': 'note',
-                'kind': 'internal_cuts_detected',
-                'count': len(ai_residue_qc['internal_cuts']),
-                'action': 'keep if clean; verify in/out cuts stay >=1 frame clear of internal cut boundaries',
-            })
+            rev_cut_frames = {
+                int(c.get('frame'))
+                for c in (((connection_qc or {}).get('export_observed_cuts') or {}).get('untransitioned_review_cuts') or [])
+                if isinstance(c, dict) and c.get('frame') is not None
+            }
+            kept_internal = [
+                c for c in ai_residue_qc['internal_cuts']
+                if not (isinstance(c, dict) and c.get('frame') in rev_cut_frames)
+            ]
+            if kept_internal:
+                keep_items.append({
+                    'severity': 'note',
+                    'kind': 'internal_cuts_detected',
+                    'count': len(kept_internal),
+                    'action': 'keep if clean; verify in/out cuts stay >=1 frame clear of internal cut boundaries',
+                })
 
     if visual_qc:
         if visual_qc.get('blowout_frames'):
@@ -2563,6 +2882,15 @@ def _build_triage(strict_decode, overlaps, ai_residue_qc, audio_qc, visual_qc, c
             })
 
     if connection_qc and connection_qc.get('warnings'):
+        exp_rev_cuts = ((connection_qc.get('export_observed_cuts') or {}).get('untransitioned_review_cuts') or [])
+        if exp_rev_cuts:
+            post_fix_items.append({
+                'severity': 'major',
+                'kind': 'untransitioned_export_cut',
+                'count': len(exp_rev_cuts),
+                'times': [c['time_s'] for c in exp_rev_cuts[:8]],
+                'action': '复核成片无光学转场跳变（含源片内切镜与角标下硬切）：确属有意硬切须连看确认，否则补做转场/柔化过渡',
+            })
         post_fix_items.append({
             'severity': 'minor',
             'kind': 'cut_connections',
@@ -2927,8 +3255,12 @@ def run_audit(args):
         'warnings': vqc_warnings,
     }
     pacing_qc = _analyze_pacing_qc(v1_clips, plan)
-    connection_qc = _analyze_connection_qc(plan, v1_clips, (motion_qc or {}).get('cut_continuity'))
+    connection_qc = _analyze_connection_qc(
+        plan, v1_clips, (motion_qc or {}).get('cut_continuity'), ai_residue_qc=ai_residue_qc,
+    )
     attention_reasons.extend(connection_qc['warnings'])
+    ambience_loop_qc = revision_review.analyze_ambience_loop_qc(plan, probes, export_probe=export_probe)
+    attention_reasons.extend(ambience_loop_qc.get('warnings') or [])
     caption_qc = _analyze_caption_qc(plan)
     if caption_qc['frame_collisions']:
         first_c = caption_qc['frame_collisions'][0]
@@ -2936,6 +3268,17 @@ def run_audit(args):
             f'Detected {len(caption_qc["frame_collisions"])} graphic caption frame-rounding collision(s) '
             f'(e.g. track {first_c["track"]} #{first_c["index_a"]}->#{first_c["index_b"]} '
             f'f{first_c["end_frame_a"]} vs f{first_c["start_frame_b"]}).'
+        )
+    if caption_qc['ignored_font_path_indices']:
+        attention_reasons.append(
+            f'Detected {len(caption_qc["ignored_font_path_indices"])} graphic caption(s) setting font_path without font=; '
+            'FilmCraft graphics.newText ignores font_path and falls back to default font — set explicit font= and font_style/bold.'
+        )
+    if caption_qc['stroke_swallow_risks']:
+        first_sw = caption_qc['stroke_swallow_risks'][0]
+        attention_reasons.append(
+            f'Detected {len(caption_qc["stroke_swallow_risks"])} graphic caption(s) with heavy stroke_width={first_sw["stroke_width"]}px '
+            f'on size={first_sw["size"]}px (max recommended {first_sw["max_recommended_stroke"]}px).'
         )
 
     if export_path is not None and export_probe and export_probe.get('has_video'):
@@ -2978,6 +3321,16 @@ def run_audit(args):
         for w_msg in editorial_qc['interleave_qc']['warnings']:
             if w_msg not in attention_reasons:
                 attention_reasons.append(w_msg)
+    dlg_b_qc = editorial_qc.get('dialogue_boundary_qc') or {}
+    for w_msg in (dlg_b_qc.get('warnings') or []):
+        if w_msg not in attention_reasons:
+            attention_reasons.append(w_msg)
+    speech_pace_qc = _analyze_speech_pace_qc(
+        plan, probes=probes, export_probe=export_probe, transcript_path=getattr(args, 'transcript', None),
+    )
+    for w_msg in (speech_pace_qc.get('warnings') or []):
+        if w_msg not in attention_reasons:
+            attention_reasons.append(w_msg)
     profile_name = getattr(args, 'profile', None) or plan.get('style_profile')
     if profile_name:
         import style_profiles
@@ -2995,6 +3348,9 @@ def run_audit(args):
 
     review_gate = _build_review_gate(
         export_path, export_probe, review_sheets, ai_residue_qc, visual_qc, cut_boundaries, motion_qc,
+        connection_qc=connection_qc,
+        speech_pace_qc=speech_pace_qc,
+        ambience_loop_qc=ambience_loop_qc,
         profile_name=profile_name,
         build_dir=Path(args.build_dir).resolve() if getattr(args, 'build_dir', None) else None,
         out_dir=out_dir,
@@ -3047,13 +3403,146 @@ def run_audit(args):
             'items': [],
         }
 
+    try:
+        import creative_review
+        bv = edit_review_summary.get('build_verification') if isinstance(edit_review_summary, dict) else {}
+        creative_review_summary = creative_review.build_creative_review(
+            plan=plan,
+            probes=probes,
+            plan_path=plan_path,
+            connection_qc=connection_qc,
+            caption_qc=caption_qc,
+            visual_qc=visual_qc,
+            editorial_qc=editorial_qc,
+            audio_qc=audio_qc,
+            speech_pace_qc=speech_pace_qc,
+            build_dir=build_dir,
+            audit_out_dir=out_dir,
+            inspect_frames=inspect_frames,
+            export_probe=export_probe,
+            strict_decode=strict_decode,
+            transcript_path=getattr(args, 'transcript', None),
+            profile_name=profile_name,
+            is_draft=bool((bv or {}).get('is_draft')),
+            export_scale=(bv or {}).get('export_scale'),
+            ambience_loop_qc=ambience_loop_qc,
+            has_export=(export_path is not None),
+        )
+        for msg in list(creative_review_summary.get('hard_blockers') or []):
+            if msg not in attention_reasons:
+                attention_reasons.append(msg)
+        rr_sum = creative_review_summary.get('revision_review') if isinstance(creative_review_summary.get('revision_review'), dict) else {}
+        for msg in list(rr_sum.get('warnings') or []):
+            if msg not in attention_reasons:
+                attention_reasons.append(msg)
+    except Exception as exc:
+        err_msg = f'creative_review 降级失败：{type(exc).__name__}'
+        creative_review_summary = {
+            'schema': 'openedit.creative_review.v1',
+            'status': 'degraded',
+            'delivery_ready': False,
+            'release_stage': 'blocked',
+            'error': type(exc).__name__,
+            'hard_blockers': [err_msg],
+        }
+        if err_msg not in attention_reasons:
+            attention_reasons.append(err_msg)
+
+    if isinstance(edit_review_summary, dict) and edit_review_summary.get('status') == 'degraded':
+        er_err = f'edit_review 降级失败：{edit_review_summary.get("error") or "unknown"}'
+        if er_err not in attention_reasons:
+            attention_reasons.append(er_err)
+    attention_reasons = list(dict.fromkeys(attention_reasons))
+
+    sound_c = creative_review_summary.get('sound_completeness') if isinstance(creative_review_summary.get('sound_completeness'), dict) else {}
+    sc_clips = [c for c in (sound_c.get('clips') or []) if isinstance(c, dict)]
+    sc_verified = sum(1 for c in sc_clips if c.get('status') == 'transcript_verified')
+    vis_sampled = int((visual_qc or {}).get('sampled_frames') or 0) if isinstance(visual_qc, dict) else 0
+    if not isinstance(visual_qc, dict):
+        vis_status = 'not_run'
+    elif visual_qc.get('pass_qc') is False:
+        vis_status = 'failed'
+    elif vis_sampled == 0:
+        vis_status = 'not_run'
+    else:
+        vis_status = 'passed'
+    cap_total = int((caption_qc or {}).get('total_captions') or 0) if isinstance(caption_qc, dict) else 0
+    if not isinstance(caption_qc, dict):
+        cap_status = 'not_run'
+    elif cap_total == 0:
+        cap_status = 'not_applicable'
+    else:
+        cap_status = 'passed' if caption_qc.get('pass_qc') else 'failed'
+
+    evidence_summary = {
+        'technical_checks': {
+            'strict_decode': strict_decode if strict_decode else 'not_run',
+            'audio_qc': ('passed' if audio_qc.get('pass_qc') else 'failed') if isinstance(audio_qc, dict) else 'not_run',
+            'visual_qc': vis_status,
+            'visual_sampled_frames': vis_sampled,
+            'caption_qc': cap_status,
+            'dialogue_boundary_qc': {
+                'status': dlg_b_qc.get('status'),
+                'eligible_cues': dlg_b_qc.get('eligible_cues', 0),
+                'checked_cues': dlg_b_qc.get('checked_cues', 0),
+                'skipped_cues': len(dlg_b_qc.get('skipped_cues') or []),
+            },
+            'speech_retime': (creative_review_summary.get('speech_retime_qc') or {}).get('status', 'not_run'),
+            'ambience_loop_qc': ambience_loop_qc.get('status', 'not_run'),
+            'export_observed_cuts': (connection_qc.get('export_observed_cuts') or {}).get('status', 'not_run'),
+            'shot_density_qc': ((creative_review_summary.get('revision_review') or {}).get('shot_density_motion') or {}).get('status', 'not_run'),
+            'av_alignment_qc': ((creative_review_summary.get('revision_review') or {}).get('av_alignment') or {}).get('status', 'not_run'),
+            'cloud_review': review_gate.get('cloud_review_status', 'unverified'),
+        },
+        'transcript_asr': {
+            'binding': sound_c.get('transcript_binding', 'none'),
+            'asr_segments_checked': int(((speech_pace_qc.get('asr_metrics') or {}).get('segments_checked')) or 0),
+            'required_speech_clips_checked': len(sc_clips),
+            'required_speech_verified_clips': sc_verified,
+            'speech_pace_source': speech_pace_qc.get('evidence_source'),
+            'speech_pace_status': speech_pace_qc.get('status'),
+            'transcript_density_available': bool(speech_pace_qc.get('transcript_density_available')),
+            'retime_verified': False,
+        },
+        'machine_visual_artifacts': {
+            'contact_sheet_generated': bool(contact_sheet),
+            'review_sheets_count': int((review_sheets or {}).get('sheet_count') or 0),
+            'inspect_frames_count': len((inspect_frames or {}).get('frames') or []),
+            'flagged_seconds': list(review_gate.get('flagged_seconds') or []),
+            'note': '仅代表已生成本地审片图与机器指标，不代表已完成人工目视核验。',
+        },
+        'human_visual_inspection': 'unverified',
+        'human_audio_listening': 'unverified',
+        'continuous_audiovisual_playback': 'unverified',
+        'user_final_acceptance': 'unverified',
+        'release_stage': creative_review_summary.get('release_stage', 'review_only'),
+        'attention_count': len(attention_reasons),
+        'hard_blocker_count': len(creative_review_summary.get('hard_blockers') or []),
+    }
+
     report = {
-        'status': 'attention' if attention_reasons else 'passed',
+        'status': 'attention' if (
+            attention_reasons
+            or creative_review_summary.get('status') == 'degraded'
+            or bool(creative_review_summary.get('hard_blockers'))
+            or not review_gate.get('pass_gate', True)
+        ) else 'passed',
+        'delivery_ready': False,
+        'release_stage': creative_review_summary.get('release_stage', 'review_only'),
+        'evidence_summary': evidence_summary,
         'operation': 'audit',
         'effective_profile': profile_name,
         'knowledge_review': knowledge_review,
         'edit_review': edit_review_summary,
+        'creative_review': creative_review_summary,
         'plan': str(plan_path),
+        'plan_file_sha256': file_hash.sha256(plan_path),
+        'build_dir': str(build_dir) if build_dir is not None else None,
+        'build_report_sha256': (
+            file_hash.sha256(build_dir / 'build-report.json')
+            if (build_dir is not None and (build_dir / 'build-report.json').is_file() and not (build_dir / 'build-report.json').is_symlink())
+            else None
+        ),
         'plan_warnings': plan_warnings,
         'plan_stats': plan_stats,
         'source_overlaps_count': len(overlaps),
@@ -3063,9 +3552,11 @@ def run_audit(args):
         'export_probe': export_probe,
         'strict_decode': strict_decode,
         'audio_qc': audio_qc,
+        'ambience_loop_qc': ambience_loop_qc,
         'visual_qc': visual_qc,
         'pacing_qc': pacing_qc,
         'viral_pacing_qc': viral_pacing_qc,
+        'speech_pace_qc': speech_pace_qc,
         'connection_qc': connection_qc,
         'caption_qc': caption_qc,
         'editorial_qc': editorial_qc,
@@ -3215,6 +3706,9 @@ def _build_review_gate(
     cut_boundaries,
     motion_qc,
     *,
+    connection_qc=None,
+    speech_pace_qc=None,
+    ambience_loop_qc=None,
     profile_name=None,
     build_dir=None,
     out_dir=None,
@@ -3242,6 +3736,22 @@ def _build_review_gate(
         for seg in (motion_qc.get('frozen_segments') or []):
             if isinstance(seg, dict) and seg.get('start') is not None:
                 flagged_secs.add(max(0, int(float(seg['start']))))
+    if isinstance(connection_qc, dict):
+        for jump in (connection_qc.get('jarring_hard_cuts') or []):
+            if isinstance(jump, dict) and jump.get('time') is not None:
+                flagged_secs.add(max(0, int(float(jump['time']))))
+        for cut_item in ((connection_qc.get('export_observed_cuts') or {}).get('untransitioned_review_cuts') or []):
+            if isinstance(cut_item, dict) and cut_item.get('time_s') is not None:
+                flagged_secs.add(max(0, int(float(cut_item['time_s']))))
+    if isinstance(ambience_loop_qc, dict):
+        for tr_item in (ambience_loop_qc.get('flagged_tracks') or []):
+            win = tr_item.get('timeline_window') if isinstance(tr_item, dict) else None
+            if isinstance(win, list) and win and win[0] is not None:
+                flagged_secs.add(max(0, int(float(win[0]))))
+    if isinstance(speech_pace_qc, dict):
+        for win in (speech_pace_qc.get('fast_windows') or []):
+            if isinstance(win, dict) and win.get('start') is not None:
+                flagged_secs.add(max(0, int(float(win['start']))))
 
     sheet_map = {}
     sheet_count = 0
@@ -3280,6 +3790,8 @@ def _build_review_gate(
     enforce_cloud_gate = bool(require_cloud_review or (auto_gate and cloud_ready))
 
     warnings = []
+    if rejected:
+        warnings.append(f'Review gate: cloud QA found blocking issues ({", ".join(rejected)}).')
     if enforce_cloud_gate:
         if sheet_count == 0:
             warnings.append(
@@ -3291,8 +3803,6 @@ def _build_review_gate(
                 f'Review gate: missing or unverified cloud QA report(s) ({", ".join(unverified)}). '
                 'Pass reports for this export with --blooper-report / --vlm-report.'
             )
-        if rejected:
-            warnings.append(f'Review gate: cloud QA found blocking issues ({", ".join(rejected)}).')
 
     return {
         'enforce_cloud_gate': enforce_cloud_gate,

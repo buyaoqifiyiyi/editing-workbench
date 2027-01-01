@@ -811,6 +811,26 @@ class KnowledgeRoutingTests(unittest.TestCase):
                 self.assertEqual(len(cat_supp), 2, cat_supp)
                 self._assert_guides_verified(with_domain)
 
+    def test_character_modeling_routing_and_anti_false_positive(self):
+        for brief in (
+            '3D 角色建模，梳理 AnyHair 并布线绑骨',
+            '检查四边面变形笼与 VRM1 人形骨稀疏权重',
+        ):
+            with self.subTest(brief=brief):
+                routed = knowledge_router.route_knowledge(brief=brief, stage='edit')
+                self.assertIn('character_modeling', routed['active_topics'], routed)
+                self.assertEqual(routed['primary_guides'][0]['guide'], 'reference/character-modeling', routed)
+                self._assert_guides_verified(routed)
+
+        for neg_brief in (
+            'AE 3D 摄像机 空对象绑骨 光感合成',
+            'Live2D 2D 立绘 头发飘动 眨眼 呼吸',
+            '3C 产品金属外壳 3D 渲染与棚拍高光',
+        ):
+            with self.subTest(neg_brief=neg_brief):
+                routed = knowledge_router.route_knowledge(brief=neg_brief, stage='edit')
+                self.assertNotIn('character_modeling', routed['active_topics'], routed)
+
 
 if __name__ == '__main__':
     unittest.main()

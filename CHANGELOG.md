@@ -1,5 +1,18 @@
 # 更新日志
 
+## 1.7.4（2027-01-01）
+
+- **制片预检、换资产反查与定向重拍门禁**：
+  - 新增 `production_preflight.py` 与 `asset_change.py`，默认接入 `prompt-craft route` / `lint` / `compile` 与 `canvas` 发单前预检：提供自然原速台词容量预演、换景/换人/换品资产变更识别、`canvas progress --impact-asset` 关联镜头反查、`--replaces` 显式替代登记，以及 `canvas update-node --review-action reshoot` / `--confirm-assets` 定向重拍与锁镜保护。
+  - 新增 `creative_review.py` 与 `editorial-ops finalize` 严格交付终验门禁，分离技术通过、实渲染样张校验与人工终审结论，默认保护人声 `1.0x` 原速（禁用本机机械 TTS 冒充商业终版人声），并同步标准 [制片 SOP](adapters/skills/editing-workbench/modules/production/SOP.md) 与制片单模板。
+- **七轮返工复查机制、成片实测跳变与环境声循环核查**：
+  - 新增 `revision_review.py`（`openedit.revision_review.v1`），接入既有 `route --stage edit/review`、`validate`、`build`、`audit`、`edit_review`、`finalize` 与 `canvas_store`，新增可选 `plan.revision_checks` 与 `clips[].editorial.{action_beat,on_screen_cue,voice_direction}`（旧计划缺省保持既有规范化哈希兼容）。
+  - 落地静图动作硬阻断（`action_beat` 配静态图含推拉运镜在 `creative_review` 与 `finalize` 现场硬拦截）、商业/宣传片正文静图与 >6.0s 信息/动作长停留核查、转场清晰窗出镜首字对位（绑定母片 SHA-256 词级转写优先，无转写明确标为字幕时间代理）及全量 `dialogue_cue_scene_map` 定位、`audit` 实测无光学转场跳变（含源片内跳变且不被角标叠层或同源切片遮蔽）、独立环境声轨 4kHz 单声道归一化 FFT 自相关循环检测（0.7–10s 周期连续 ≥3 次），以及 `edit_review` / `finalize` 共用反伪证据拦截（拦截仅 MIME、`Showing binary file` 与仅凭波形/ASR/退出码充当实看实听）。
+  - 能力边界明确：所有机器与时码指标仅辅助复查，不替代真人对配音音色情绪、口型吻合度、真实主体动作及整片连续视听的审美确认；环境声检测仅检验独立环境轨波形周期重复，不识别具体语义声源。
+- **只读任务账本加固与可选本地 3D 角色建模扩展**：
+  - 加固 `generation_ledger.py` 只读查询路径（SQLite `?mode=ro` + `PRAGMA query_only=ON`），确保查询任务状态与画布进度不创建文件、不建表、不触碰账本文件时间戳。
+  - 新增可选纯本地扩展 `modeling-workbench` 与 `openedit modeling`（`workflow` / `inspect` / `groom` / `loft` / `rig-check` / `verify`）及脱敏参考文档（`character-modeling.md`、`cases/character-modeling-a2.md`），明确区分 `executable`（GLB/VRM 预检、发丝曲线诊断、四边笼放样、稀疏权重重算、交付核验与官方 Blender Lab MCP 隔离笼架装配）、`approximation` 与 `reference` 能力边界。
+
 ## 1.7.3（2026-12-29）
 
 - **FilmCraft 六类 36 套可执行裸剪剪法与自主试剪/同项目复盘**：

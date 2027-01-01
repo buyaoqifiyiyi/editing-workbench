@@ -274,6 +274,52 @@ class GenerationLedgerTests(unittest.TestCase):
         self.assertEqual(resumed['primary_path'], result['primary_path'])
         self.http.assert_called_once()
 
+    def test_readonly_ledger_queries_do_not_create_or_touch_mtime(self):
+        import os
+        from openedit_engine.runtime.scripts import canvas_store
+        from openedit_engine.runtime.scripts.generation_ledger import GenerationLedger
+
+        ledger = GenerationLedger(self.root)
+        # Missing ledger: read returns empty and does not create file
+        self.assertEqual(ledger.jobs(), [])
+        self.assertEqual(ledger.jobs('project'), [])
+        with self.assertRaisesRegex(ValueError, 'Unknown local generation job ID'):
+            ledger.get('missing-id')
+        self.assertFalse(ledger.path.exists())
+
+        # Racing empty file before DDL: returns empty without mutating mtime
+        ledger.path.write_bytes(b'')
+        old_ts = 1700000000
+        os.utime(ledger.path, (old_ts, old_ts))
+        empty_mtime_ns = ledger.path.stat().st_mtime_ns
+        self.assertEqual(ledger.jobs(), [])
+        with self.assertRaisesRegex(ValueError, 'Unknown local generation job ID'):
+            ledger.get('missing-id')
+        self.assertEqual(ledger.path.stat().st_mtime_ns, empty_mtime_ns)
+        ledger.path.unlink()
+
+        # Seed a real local job and canvas project, then pin an old baseline mtime
+        self.http.return_value = {'id': 'remote-ro', 'status': 'completed'}
+        gen = self.generate(project_id='project', node_id='shot-ro')
+        canvas_store.create_project('RO Probe', project_id='project', engine_dir=self.root)
+        os.utime(ledger.path, (old_ts, old_ts))
+        baseline_mtime_ns = ledger.path.stat().st_mtime_ns
+
+        self.assertEqual(len(ledger.jobs()), 1)
+        self.assertEqual(len(ledger.jobs('project')), 1)
+        self.assertEqual(ledger.jobs('other'), [])
+        self.assertEqual(ledger.get(gen['job_id'])['id'], gen['job_id'])
+        shown = canvas_store.load_canvas('project', engine_dir=self.root)
+        self.assertEqual(len(shown['canvas']['jobs']), 1)
+        progress = canvas_store.production_progress('project', engine_dir=self.root)
+        self.assertIn('estimated_project_cost', progress)
+        self.assertEqual(ledger.path.stat().st_mtime_ns, baseline_mtime_ns)
+
+        # Subsequent write still succeeds and is visible immediately to read-only readers
+        ledger.update(gen['job_id'], status='completed', error='post-read-note')
+        self.assertEqual(ledger.get(gen['job_id'])['error'], 'post-read-note')
+        self.assertEqual(ledger.jobs('project')[0]['error'], 'post-read-note')
+
 
 if __name__ == '__main__':
     unittest.main()

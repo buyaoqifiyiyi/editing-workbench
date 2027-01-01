@@ -852,6 +852,7 @@ def _validate_captions(plan, base_dir, tracks, track_types, warnings=None):
     captions = plan.setdefault('captions', [])
     if not isinstance(captions, list):
         raise ValueError('captions must be an array')
+    ignored_font_path_indices = []
     for index, item in enumerate(captions):
         label = f'captions[{index}]'
         allowed = {
@@ -917,6 +918,8 @@ def _validate_captions(plan, base_dir, tracks, track_types, warnings=None):
                             'use a solid color or border=false')
         if 'font_path' in item:
             item['font_path'] = local_media_path(item['font_path'], base_dir, f'{label}.font_path')
+            if kind == 'graphic' and not str(item.get('font') or '').strip():
+                ignored_font_path_indices.append(index)
         if 'highlights' in item:
             spans = item['highlights']
             if not isinstance(spans, list) or not spans:
@@ -933,6 +936,13 @@ def _validate_captions(plan, base_dir, tracks, track_types, warnings=None):
                 raise ValueError(f'{label}.highlights spans must not overlap')
         if 'keyframes' in item:
             _validate_keyframes(item['keyframes'], duration, label=label)
+    if ignored_font_path_indices and warnings is not None:
+        sample = ', '.join(str(i) for i in ignored_font_path_indices[:6])
+        warnings.append(
+            f'captions: {len(ignored_font_path_indices)} graphic caption(s) set font_path without font= '
+            f'(indices: {sample}); FilmCraft graphics.newText ignores font_path and falls back to default font — '
+            'set explicit font= (e.g. "Microsoft YaHei") + font_style/bold.'
+        )
 
 
 def resolve_effectcraft_project(spec, base_dir, label='overlay'):
@@ -1408,6 +1418,108 @@ def _resolve_auto_tracks(plan):
     return lanes_by_prefix
 
 
+_SPEECH_RETIME_TOL = 1e-3
+_SPEECH_RETIME_NON_SPEECH_TRACKS = frozenset({
+    'bgm', 'music', 'score', 'soundtrack', 'sfx', 'foley', 'ambient', 'ambience', 'room_bridge', 'roomtone', 'atmo', 'bed',
+})
+_SPEECH_RETIME_PLACEHOLDER_RE = re.compile(
+    r'^(?:ok|okay|pass|passed|yes|true|false|none|n/?a|auto|default|通过|同意|确认|默认|无|略)\s*[。.!！]?$',
+    re.IGNORECASE,
+)
+
+
+def _validate_speech_retime(obj, label):
+    fields(obj, {'baked_speed', 'original_duration', 'user_authorized', 'reason'}, label)
+    if 'baked_speed' in obj:
+        number(obj['baked_speed'], f'{label}.baked_speed', 0.25, 4.0)
+    if 'original_duration' in obj:
+        number(obj['original_duration'], f'{label}.original_duration', 0.05, 86400.0)
+    if 'user_authorized' in obj:
+        if type(obj['user_authorized']) is not bool:
+            raise ValueError(f'{label}.user_authorized must be a boolean')
+    if 'reason' in obj:
+        check_text(obj['reason'], f'{label}.reason', 240)
+    if obj.get('user_authorized') is True:
+        reason = str(obj.get('reason') or '').strip()
+        if len(reason) < 4 or _SPEECH_RETIME_PLACEHOLDER_RE.match(reason):
+            raise ValueError(
+                f'{label}.reason must provide substantive authorization rationale (>=4 chars, non-placeholder) when user_authorized is true'
+            )
+    return obj
+
+
+def speech_retime_effective_speed(item, *, duration):
+    """Shared speech retime detector: flags any explicit deviation from 1.0x (>0.1%) or speed_curve."""
+    speed = float(item.get('speed', 1.0))
+    if abs(speed - 1.0) > _SPEECH_RETIME_TOL:
+        return round(speed, 4), 'plan_speed'
+    if 'speed_curve' in item:
+        return None, 'plan_speed_curve'
+    sr = item.get('speech_retime')
+    if isinstance(sr, dict):
+        if 'baked_speed' in sr and type(sr['baked_speed']) in (int, float) and math.isfinite(sr['baked_speed']):
+            bs = float(sr['baked_speed'])
+            if abs(bs - 1.0) > _SPEECH_RETIME_TOL:
+                return round(bs, 4), 'declared_baked_speed'
+        if (
+            'original_duration' in sr
+            and type(sr['original_duration']) in (int, float)
+            and math.isfinite(sr['original_duration'])
+            and duration > 0
+        ):
+            ratio = float(sr['original_duration']) / float(duration)
+            if abs(ratio - 1.0) > _SPEECH_RETIME_TOL:
+                return round(ratio, 4), 'declared_original_duration'
+    return None, None
+
+
+def is_speech_audio_track(item):
+    """Shared predicate for audible speech/dialogue audio tracks (excludes BGM/SFX/ambience/muted)."""
+    if not isinstance(item, dict) or float(item.get('volume', 1.0)) <= 0.0:
+        return False
+    track = str(item.get('track') or 'voice').strip().lower()
+    role = str(item.get('role') or '').strip().lower()
+    if track in _SPEECH_RETIME_NON_SPEECH_TRACKS:
+        return False
+    return (
+        role == 'dialogue'
+        or any(k in track for k in ('voice', 'dialogue', 'vocal', 'narration', 'speech'))
+        or track in ('vo', 'v1_vo', 'dub')
+        or isinstance(item.get('speech_retime'), dict)
+    )
+
+
+def is_speech_video_clip(clip, info):
+    """Shared predicate for audible speech video clips across any video track (excludes silent_intentional/muted)."""
+    if not isinstance(clip, dict):
+        return False
+    if not (isinstance(info, dict) and info.get('has_audio') and float(clip.get('volume', 0.0)) > 0.0):
+        return False
+    ed = clip.get('editorial') if isinstance(clip.get('editorial'), dict) else {}
+    vs = str(ed.get('voice_source') or '').strip().lower()
+    if vs == 'silent_intentional':
+        return False
+    return bool(ed.get('required_speech') or vs or isinstance(clip.get('speech_retime'), dict))
+
+
+def _validate_clip_speech_retime_warning(clip, info, duration, label, warnings):
+    if 'speech_retime' in clip:
+        _validate_speech_retime(clip['speech_retime'], f'{label}.speech_retime')
+    if not is_speech_video_clip(clip, info):
+        return
+    eff_speed, src = speech_retime_effective_speed(clip, duration=duration)
+    if src is None:
+        return
+    sr = clip.get('speech_retime') if isinstance(clip.get('speech_retime'), dict) else {}
+    if sr.get('user_authorized') is True:
+        return
+    desc = f'{eff_speed:.2f}x' if eff_speed is not None else 'variable speed_curve'
+    warnings.append(
+        f'{label}: audible speech clip retimed ({desc}, via {src}) without user_authorized speech_retime; '
+        'keep dialogue at 1.0x natural speed unless the user explicitly approves retiming.'
+    )
+
+
 def validate_plan(plan_path, user_data=None):
     """Validate an open edit-plan.json (v1/v2) and probe all referenced local media files."""
     del user_data  # Pure open-source engine does not bind external proprietary user data.
@@ -1420,12 +1532,57 @@ def validate_plan(plan_path, user_data=None):
         'schema_version', 'name', 'mode', 'backend', 'canvas', 'clips', 'audio', 'captions',
         'overlays', 'motion_graphics', 'effects', 'filters', 'composites', 'layer_order',
         'notes', 'missing_assets', 'export', 'allow_vip_effects', 'main_track', 'emotion_curve',
-        'style_profile', 'impact_flash_windows',
+        'style_profile', 'impact_flash_windows', 'art_direction', 'revision_checks',
     }
     fields(plan, allowed_root, 'edit-plan', ('schema_version', 'name', 'canvas', 'clips'))
     if type(plan['schema_version']) is not int or plan['schema_version'] not in (1, 2):
         raise ValueError('Edit plan requires integer schema_version 1 or 2')
     check_text(plan['name'], 'plan.name', 200)
+    if 'revision_checks' in plan and plan['revision_checks'] is not None:
+        import revision_review
+        plan['revision_checks'] = revision_review.validate_revision_checks(plan['revision_checks'], 'plan.revision_checks')
+    if 'art_direction' in plan and plan['art_direction'] is not None:
+        ad = plan['art_direction']
+        allowed_ad = {
+            'motif', 'theme', 'palette', 'palette_mood', 'typography',
+            'layout_margins', 'motion_logic', 'visual_signature', 'avoid_cliches', 'sample_times',
+        }
+        fields(ad, allowed_ad, 'plan.art_direction')
+        if not ad:
+            raise ValueError('plan.art_direction must specify at least one visual design field')
+        for skey, max_len in (
+            ('motif', 200), ('theme', 64), ('palette_mood', 200),
+            ('layout_margins', 200), ('motion_logic', 200), ('visual_signature', 240), ('avoid_cliches', 240),
+        ):
+            if skey in ad:
+                check_text(ad[skey], f'plan.art_direction.{skey}', max_len)
+        if 'palette' in ad:
+            pal = ad['palette']
+            if isinstance(pal, dict):
+                fields(pal, {'primary', 'secondary', 'accent', 'background', 'text'}, 'plan.art_direction.palette')
+                if not pal:
+                    raise ValueError('plan.art_direction.palette object must not be empty')
+                for pk, pv in pal.items():
+                    if not isinstance(pv, str) or not re.fullmatch(r'#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?', pv):
+                        raise ValueError(f'plan.art_direction.palette.{pk} must be #RRGGBB or #RRGGBBAA')
+            else:
+                check_text(pal, 'plan.art_direction.palette', 200)
+        if 'typography' in ad:
+            ty = ad['typography']
+            if isinstance(ty, dict):
+                fields(ty, {'title_font', 'body_font', 'subtitle_font', 'scale_hierarchy'}, 'plan.art_direction.typography')
+                if not ty:
+                    raise ValueError('plan.art_direction.typography object must not be empty')
+                for tk, tv in ty.items():
+                    check_text(tv, f'plan.art_direction.typography.{tk}', 120)
+            else:
+                check_text(ty, 'plan.art_direction.typography', 240)
+        if 'sample_times' in ad:
+            stimes = ad['sample_times']
+            if not isinstance(stimes, list) or not (1 <= len(stimes) <= 16):
+                raise ValueError('plan.art_direction.sample_times must be an array of 1..16 timestamps')
+            for si, sv in enumerate(stimes):
+                number(sv, f'plan.art_direction.sample_times[{si}]', 0, 86400)
     if 'style_profile' in plan and plan['style_profile'] is not None:
         sp = check_text(plan['style_profile'], 'plan.style_profile', 64)
         import style_profiles
@@ -1480,7 +1637,7 @@ def validate_plan(plan_path, user_data=None):
         'path', 'start', 'duration', 'source_in', 'speed', 'reverse', 'volume', 'track', 'fit',
         'transform', 'keyframes', 'motion_easing', 'camera_motion', 'mix_mode', 'blend_mode', 'transition',
         'grading', 'effects', 'filters', 'mask', 'background', 'animations', 'reason', 'notes',
-        'loudness', 'denoise', 'chroma', 'shader_fx', 'speed_curve', 'sticker', 'editorial',
+        'loudness', 'denoise', 'chroma', 'shader_fx', 'speed_curve', 'sticker', 'editorial', 'speech_retime',
     }
     for index, clip in enumerate(clips):
         label = f'clips[{index}]'
@@ -1551,7 +1708,11 @@ def validate_plan(plan_path, user_data=None):
         if 'editorial' in clip:
             ed = clip['editorial']
             ed_label = f'{label}.editorial'
-            fields(ed, {'role', 'scene_id', 'shot_scale', 'camera_id', 'state_group', 'info_weight', 'track_mode'}, ed_label)
+            fields(ed, {
+                'role', 'scene_id', 'shot_scale', 'camera_id', 'state_group', 'info_weight', 'track_mode',
+                'shot_id', 'entry_bridge', 'audio_bridge', 'cut_motivation', 'bridge_track',
+                'required_speech', 'voice_source', 'action_beat', 'on_screen_cue', 'voice_direction',
+            }, ed_label)
             if 'track_mode' in ed:
                 valid_track_modes = ('quiet_drama', 'action_burst')
                 if ed['track_mode'] not in valid_track_modes:
@@ -1567,13 +1728,36 @@ def validate_plan(plan_path, user_data=None):
             if 'info_weight' in ed:
                 if ed['info_weight'] not in ('low', 'medium', 'high'):
                     raise ValueError(f'{ed_label}.info_weight must be low|medium|high, got {ed["info_weight"]!r}')
-            for skey in ('scene_id', 'camera_id', 'state_group'):
+            for skey in ('scene_id', 'camera_id', 'state_group', 'shot_id', 'bridge_track'):
                 if skey in ed:
                     check_text(ed[skey], f'{ed_label}.{skey}', 64)
+            for bkey in ('entry_bridge', 'audio_bridge', 'cut_motivation', 'action_beat'):
+                if bkey in ed:
+                    check_text(ed[bkey], f'{ed_label}.{bkey}', 240)
+            for ckey in ('on_screen_cue', 'voice_direction'):
+                if ckey in ed:
+                    check_text(ed[ckey], f'{ed_label}.{ckey}', 200)
+            if 'required_speech' in ed:
+                rs = ed['required_speech']
+                if isinstance(rs, str):
+                    check_text(rs, f'{ed_label}.required_speech', 240)
+                elif isinstance(rs, list) and 1 <= len(rs) <= 32:
+                    for ri, item_s in enumerate(rs):
+                        check_text(item_s, f'{ed_label}.required_speech[{ri}]', 200)
+                else:
+                    raise ValueError(f'{ed_label}.required_speech must be a non-empty string or array of 1..32 non-empty strings')
+            if 'voice_source' in ed:
+                import creative_review
+                vs = check_text(ed['voice_source'], f'{ed_label}.voice_source', 64)
+                if vs not in creative_review.VALID_VOICE_SOURCES:
+                    raise ValueError(
+                        f'{ed_label}.voice_source must be one of {creative_review.VALID_VOICE_SOURCES}, got {vs!r}'
+                    )
         if 'loudness' in clip:
             _validate_loudness(clip['loudness'], label)
             if not (info.get('has_audio') and float(clip.get('volume', 0)) > 0):
                 warnings.append(f'{label}.loudness: clip has no active audio stream (volume=0 or no audio track); loudness matching skipped')
+        _validate_clip_speech_retime_warning(clip, info, duration, label, warnings)
         for legacy_key in ('denoise', 'animations', 'background'):
             if legacy_key in clip:
                 warnings.append(f'{label}.{legacy_key}: not compiled on timeline; use offline denoise-audio or EffectCraft overlays')
@@ -1620,7 +1804,7 @@ def validate_plan(plan_path, user_data=None):
         raise ValueError('audio must be an array')
     allowed_audio = {
         'path', 'start', 'duration', 'source_in', 'speed', 'volume', 'track',
-        'fade_in', 'fade_out', 'keyframes', 'beat_marks', 'loudness', 'denoise',
+        'fade_in', 'fade_out', 'keyframes', 'beat_marks', 'loudness', 'denoise', 'speech_retime',
     }
     for index, item in enumerate(audio_list):
         label = f'audio[{index}]'
@@ -1664,6 +1848,17 @@ def validate_plan(plan_path, user_data=None):
             warnings.append(f'{label}.denoise: use offline denoise-audio command to generate cleaned WAV before build')
         if 'keyframes' in item:
             validate_parameter_keys(item['keyframes'], duration, label, 0, 10, source_in, speed)
+        if 'speech_retime' in item:
+            _validate_speech_retime(item['speech_retime'], f'{label}.speech_retime')
+        if is_speech_audio_track(item):
+            eff_speed, src = speech_retime_effective_speed(item, duration=duration)
+            sr = item.get('speech_retime') if isinstance(item.get('speech_retime'), dict) else {}
+            if src is not None and sr.get('user_authorized') is not True:
+                desc = f'{eff_speed:.2f}x' if eff_speed is not None else 'variable'
+                warnings.append(
+                    f'{label}: audible speech track {item.get("track")!r} retimed ({desc}, via {src}) '
+                    'without user_authorized speech_retime; preserve 1.0x natural speech speed unless explicitly approved.'
+                )
 
     _validate_captions(plan, base_dir, tracks, track_types, warnings)
     _validate_overlays(plan, base_dir, canvas, tracks, track_types)
@@ -1732,5 +1927,15 @@ def validate_plan(plan_path, user_data=None):
         if not isinstance(plan['main_track'], str) or plan['main_track'] not in clip_tracks:
             raise ValueError(f'main_track must name a track that has clips; got {plan["main_track"]!r}, '
                              f'clip tracks: {", ".join(sorted(clip_tracks))}')
+
+    if isinstance(plan.get('art_direction'), dict) and 'sample_times' in plan['art_direction']:
+        tl_ends = [float(c['start']) + float(c['duration']) for c in plan['clips']]
+        tl_ends += [float(o['start']) + float(o['duration']) for o in plan['overlays']]
+        tl_dur = max(tl_ends, default=0.0)
+        for si, sv in enumerate(plan['art_direction']['sample_times']):
+            if float(sv) >= tl_dur - 1e-9:
+                raise ValueError(
+                    f'plan.art_direction.sample_times[{si}]={sv} must be strictly less than timeline duration ({tl_dur:.3f}s)'
+                )
 
     return plan, probes, warnings

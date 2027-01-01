@@ -96,7 +96,7 @@ OpenEdit 纯开源三段协同（无闭源/分辨率/时长限制）：
 
 音乐主导先定实际 BGM 源段，配合 `music-structure`（下行拍/Drop）、`separate`（人声分离）、`sfx`/`sfx-search`（音效床与 CC0 拟音）与 `ducking`/`audio-master --sidechain`（闪避与母带）。**演唱 MV** 先分离人声 + `transcribe` 对歌词（乱码直接问用户），**纯音乐**跳过分离/转写/问歌词，由配器、能量起伏与旋律动机定落点（疑似无人声先看 `separate` 后 `vocals` RMS 是否静音，禁直接 `transcribe` 器乐出幻觉）；绝不直抄未经核对的平台 LRC 时码。原声主导保留因果、完整口型与反应（详见 [混剪声音策略](../references/styles/anime-mix.md#bgm-与原声并置)）。指定自动卡点需按 [原生视听与音乐编排](../references/music-edit.md) 核查授权与配置，严禁均匀每 N 拍切镜冒充内容匹配。
 
-**双 Skill 借力与旁白红线**：先自研 6 维主稿，已接 `LibTV` 按主领域 0 积分跑**双 Skill（1 垂类导演 + 1 光影，`autoGenerate: false` 分两轮，以真实回执为准）**融合清洗；**禁本机机械 TTS（Edge/Piper `voiceover`）作旁白**，必用真人或 `LibTV` `synthesize_speech` 并留呼吸气口。
+**双 Skill 借力与人声红线**：先自研 6 维主稿，已接 `LibTV` 跑垂类导演 + 光影双 Skill（`autoGenerate: false`，留回执，扣费以回执为准）；**人声默认原速禁擅自加速**，禁机械 TTS，必用真人或高表现力配音留气口。
 
 完成条件：段落与声音变化对应合理，留足阅读与反应时长，未试听标清未核实。
 
@@ -138,7 +138,7 @@ OpenEdit 纯开源三段协同（无闭源/分辨率/时长限制）：
 
 ## 交付与两类验收分离
 
-交付区分**技术可运行 / 可见实物成效 / 人工审美认可**，不把自动指标当连续视听合格：
+交付区分**技术验证 / 真实目视 / 真实实听 / 连续播放 / 用户认可**，禁以 binary、ASR、波形或退出码代视听：
 
 1. **内容与视听表达**：交代剧情推进与剪辑取舍（选段、声桥、转场与动效、`connection_qc` 硬切占比与跨镜延续、调色与字幕分工）及待确认审美风险。
 2. **技术验证**：分层报出 `validate`、`ffmpeg -v error -xerror` 全解码、预览 PNG、`audit`（含 `caption_qc`/`motion_qc` 及 `subject_interleave_stage` 默认 `interleave_qc` 与 `unverifiable` 抽帧边界）、`qc_contact_sheet.jpg`、已授权 `music-edit review`，可开 `.fcproj` 精修并作 `continuous_audiovisual_review`。
